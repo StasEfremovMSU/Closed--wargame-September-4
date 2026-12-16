@@ -2,6 +2,7 @@
 
 #include "RegimentBattlePlayback.h"
 #include "RegimentMergon.h"
+#include "RegimentOfficerOrders.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
@@ -92,7 +93,11 @@ FRegimentMissionProgress::FRegimentMissionProgress(const FMissionPreset& Preset,
 {
     ScheduleReinforcements(Preset.Roster, World);
     if (Preset.Tutorial != ERegimentTutorial::None)
+    {
         Tutorial.Emplace(Preset.Tutorial, World);
+        if (Preset.Tutorial == ERegimentTutorial::Mage)
+            ReserveCommander = RegimentOfficerOrders::MagicPickerNode(MissionIndividualId(0, 0));
+    }
     else if (Objective.Goal == EMissionGoal::Crossing)
     {
         const float Direction = Objective.CrossingTeam == 0 ? 1.f : -1.f;

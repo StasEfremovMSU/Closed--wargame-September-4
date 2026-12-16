@@ -11165,11 +11165,31 @@ FText MagicRange(float Range)
         : FText::Format(LOCTEXT("MagicMetres", "{0} м"), FText::AsNumber(Range));
 }
 
+FText FireSpellEffect(battle::SpellKind Spell)
+{
+    using S = battle::SpellKind;
+    switch (Spell)
+    {
+    case S::BookFireWall: return LOCTEXT("FireWallEffect", "Точка на земле · огонь обжигает при пересечении.");
+    case S::FireBolt: return LOCTEXT("FireBoltEffect", "Враг · удар по ближнему ряду или герою.");
+    case S::FireRing: return LOCTEXT("FireRingEffect", "Враг · до трёх ударов по ряду или герою.");
+    case S::BookFireArmor: return LOCTEXT("FireArmorEffect", "Союзник · защита и ответный огонь вблизи.");
+    case S::FireEdge: return LOCTEXT("FireEdgeEffect", "Союзник · сильнее удары в ближнем бою.");
+    case S::BookFirePillar: return LOCTEXT("FirePillarEffect", "Только круг · удар по одной фигуре.");
+    case S::BookFireLightImmunity: return LOCTEXT("FireImmunityEffect", "Союзник · выше устойчивость к магии.");
+    case S::BookFireDispel: return LOCTEXT("FireDispelEffect", "Цель под чарами · попытка снять их.");
+    case S::BookFireSerpent: return LOCTEXT("FireSerpentEffect", "Враг · огонь переходит на соседних врагов.");
+    default: return {};
+    }
+}
+
 FText MagicSpellHelp(battle::SpellKind Spell)
 {
     using S = battle::SpellKind;
     switch (Spell)
     {
+    case S::BookFireWall: case S::BookFireArmor: case S::BookFirePillar: case S::BookFireLightImmunity:
+    case S::BookFireDispel: case S::BookFireSerpent: return FireSpellEffect(Spell);
     case S::BookTimeRift: return LOCTEXT("TimeRiftHelp", "Выберите вражеского мага во время произнесения. Дальность его заклинания уменьшается на 10 шагов.");
     case S::BookTimeLoop: return LOCTEXT("TimeLoopHelp", "Даёт союзной цели дополнительное действие: движение, выстрел или удар.");
     case S::BookTimeStasis: return LOCTEXT("TimeStasisHelp", "Останавливает действия в области и блокирует выстрелы через неё. Нельзя накрыть бойца в рукопашной.");
@@ -11220,8 +11240,8 @@ FText MagicSpellHelp(battle::SpellKind Spell)
     case battle::SpellKind::GraveRaise: return LOCTEXT("HelpGraveRaise", "Возвращает недавно павшего скелета в его полк при броске D20 до 13 включительно.");
     case battle::SpellKind::GraveGloom: return LOCTEXT("HelpGraveGloom", "Снижает боевой дух вражеского полка.");
     case battle::SpellKind::GraveSurge: return LOCTEXT("HelpGraveSurge", "Усиливает удары союзного полка ценой его защиты.");
-    case battle::SpellKind::FireBolt: return LOCTEXT("HelpFireBolt", "Поражает одного бойца в ближайшем к источнику ряду или героя. Кольцо Власти даёт до двух попаданий с отдельными проверками устойчивости.");
-    case battle::SpellKind::FireRing: return LOCTEXT("HelpFireRing", "Поражает до трёх бойцов ближайшего к источнику ряда или до трёх раз героя. Кольцо Власти даёт до пяти попаданий с отдельными проверками устойчивости.");
+    case battle::SpellKind::FireBolt: return LOCTEXT("HelpFireBolt", "Враг · поражает одного бойца ближайшего ряда или героя. Кольцо Власти даёт до двух попаданий с отдельными проверками устойчивости.");
+    case battle::SpellKind::FireRing: return LOCTEXT("HelpFireRing", "Враг · поражает до трёх бойцов ближайшего ряда или до трёх раз героя. Кольцо Власти даёт до пяти попаданий с отдельными проверками устойчивости.");
     case battle::SpellKind::FireEdge: return LOCTEXT("HelpFireEdge", "Усиливает ближний бой союзного полка.");
     case battle::SpellKind::NatureSnare: return LOCTEXT("HelpNatureSnare", "Вдвое замедляет врага, если он провалил проверку устойчивости.");
     case battle::SpellKind::NatureBark: return LOCTEXT("HelpNatureBark", "Повышает защиту союзного полка.");
@@ -11387,6 +11407,9 @@ void ARegimentBattleField::UpdatePreparedMagic()
     State.PreparedMagicDetails = FText::Format(
         LOCTEXT("PreparedMagicDetails", "Мана {0} · Дальность {1}"),
         FText::AsNumber(Preview.mana_cost), MagicRange(Preview.range_m));
+    if (const auto Effect = FireSpellEffect(Spell); !Effect.IsEmpty())
+        State.PreparedMagicDetails = FText::Format(LOCTEXT("PreparedFireTarget", "{0}\n{1}"),
+            State.PreparedMagicDetails, Effect);
     if (Preview.power_ring)
         State.PreparedMagicDetails = FText::Format(LOCTEXT("PreparedPowerRing", "{0} · Кольцо Власти"),
             State.PreparedMagicDetails);
@@ -11642,12 +11665,20 @@ void ARegimentBattleField::RefreshMagicPicker(ERegimentMagicPicker Mode, bool bS
             return;
         const auto Preview = battle::PreviewSpellCast(World, Caster->id, Spell);
         const auto Price = FText::Format(bSharedMana
-            ? LOCTEXT("SpellChoiceCirclePrice", "{0} маны кольца · {1}")
-            : LOCTEXT("SpellChoicePrice", "{0} маны · {1}"),
+            ? LOCTEXT("SpellChoiceCirclePrice", "Мана кольца {0} · {1}")
+            : LOCTEXT("SpellChoicePrice", "Мана {0} · {1}"),
             FText::AsNumber(Preview.mana_cost), MagicRange(Preview.range_m));
+        FText Cost = Price;
+        if (Profile->school == battle::MagicSchool::Fire)
+        {
+            if (const auto* Card = battle::FindBookSpell(Spell); Card && Card->circle_only && !Preview.boost_valid)
+                Cost = FText::Format(LOCTEXT("PickerCircleNeeded", "{0} · нужен круг"), Price);
+            else if (Preview.mana < Preview.mana_cost)
+                Cost = FText::Format(LOCTEXT("PickerManaNeeded", "{0} · не хватает маны"), Price);
+        }
         MagicPickerSpells.Add(Spell);
         State.MagicPickerEntries.Add({MagicSpellName(Spell),
-            FText::Format(LOCTEXT("MagicPickerSpellEffect", "{0}\n{1}"), Price, MagicSpellHelp(Spell))});
+            FText::Format(LOCTEXT("MagicPickerSpellEffect", "{0}\n{1}"), Cost, MagicSpellHelp(Spell))});
     };
     if (Mode == ERegimentMagicPicker::Recent)
     {
@@ -12387,6 +12418,107 @@ bool FRegimentTutorialDeckTest::RunTest(const FString&)
             }
         }
         TestTrue(TEXT("The map has a physical bridge"), Decks > 0);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialSkillsTest, "RegimentBattle.Tutorials.SkillControls",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialSkillsTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Fixture;
+    if (!TestTrue(TEXT("Input fixture"), Fixture.Start()))
+        return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(Fixture.World);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(Fixture.World); };
+    auto* Field = Fixture.Field;
+    auto* Controller = Fixture.Controller;
+    Controller->PlayerInput = NewObject<UPlayerInput>(Controller);
+    auto& Bindings = RegimentOfficerSettings();
+    TGuardValue<FRegimentOfficerSettings> ResetBindings(Bindings, FRegimentOfficerSettings{});
+    const auto Key = [&](const FKey& Button, EInputEvent Edge)
+    {
+        Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Button, Edge,
+            Edge == IE_Released ? 0.f : 1.f, 0, INPUTDEVICEID_NONE));
+        Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
+        Field->ProcessOfficerInput(Controller, Bindings, true);
+    };
+    for (auto Lesson : {ERegimentTutorial::Mage, ERegimentTutorial::Heroism})
+    {
+        Field->Mission.Reset(new FRegimentMissionRuntime(*Field, false,
+            Lesson == ERegimentTutorial::Mage ? TEXT("-RegimentTutorial=5") : TEXT("-RegimentTutorial=7")));
+        const auto& Preset = Field->Mission->GetPreset();
+        if (!TestTrue(TEXT("The command line opens the correct lesson"), Preset.Tutorial == Lesson))
+            return false;
+        auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+        if (!Created)
+            return false;
+        Field->Session.Reset(new FRegimentBattleSession(MoveTemp(Created.value), true, Preset.Field, Preset.Terrain));
+        auto& Session = Fixture.Session();
+        auto& Simulation = Session.Simulation;
+        Session.HistoricalFigures.Init(ERegimentHistoricalFigure::None, int32(Simulation.units.size()));
+        auto& Progress = Session.MissionProgress.Emplace(Preset, Simulation);
+        const auto Officer = RegimentOfficerOrders::ResolvePickerUnit(Simulation, Progress.InitialCommander());
+        if (!TestTrue(TEXT("The lesson starts in direct control"), battle::AcquireControl(Simulation, Officer) == battle::Status::Ok))
+            return false;
+        // Deliver the opening hold before sampling player input, as in the actual field session.
+        if (!battle::Step(Simulation, {}, {}, *Session.Navigation))
+            return false;
+        Progress.Update(Simulation);
+        Field->UpdateOfficerCamera(.1f);
+        const auto& State = Field->GetOfficerControlState();
+        if (Lesson == ERegimentTutorial::Mage)
+        {
+            Key(EKeys::MiddleMouseButton, IE_Pressed);
+            Key(EKeys::MiddleMouseButton, IE_Released);
+            if (!TestTrue(TEXT("Middle mouse opens fire spells directly"), State.bMage &&
+                State.MagicPicker == ERegimentMagicPicker::Spells && State.MagicPickerEntries.Num() >= 3))
+                return false;
+            const int32 Wall = Field->MagicPickerSpells.IndexOfByKey(battle::SpellKind::BookFireWall);
+            const int32 Bolt = Field->MagicPickerSpells.IndexOfByKey(battle::SpellKind::FireBolt);
+            if (!TestTrue(TEXT("Wall and fireball are offered"), State.MagicPickerEntries.IsValidIndex(Wall) &&
+                State.MagicPickerEntries.IsValidIndex(Bolt)))
+                return false;
+            TestTrue(TEXT("An unaffordable wall explains the mana shortage"),
+                State.MagicPickerEntries[Wall].Detail.ToString().Contains(TEXT("не хватает")));
+            TestTrue(FString::Printf(TEXT("The fireball card explains the target and scaled range (%s)"),
+                *State.MagicPickerEntries[Bolt].Detail.ToString()),
+                State.MagicPickerEntries[Bolt].Detail.ToString().Contains(TEXT("Враг")) &&
+                State.MagicPickerEntries[Bolt].Detail.ToString().Contains(TEXT("120")));
+            Field->ChooseMagicPickerEntry(Bolt);
+            TestTrue(TEXT("Choosing the card enters targeted aiming and keeps effect help"),
+                State.PreparedSpellKind == battle::SpellKind::FireBolt && State.PreparedMagicDetails.ToString().Contains(TEXT("ряд")));
+            Key(EKeys::RightMouseButton, IE_Pressed);
+            Key(EKeys::RightMouseButton, IE_Released);
+            TestTrue(TEXT("Cancel clears the aim without a cast"), State.PreparedMagic.IsEmpty() && Session.PendingCommands.empty());
+        }
+        else
+        {
+            Key(EKeys::Tab, IE_Pressed);
+            Key(EKeys::Tab, IE_Released);
+            TestTrue(TEXT("The hero can inspect current influence"), Field->OfficerCommandsOpen() && !State.PresenceSummary.IsEmpty());
+            Key(EKeys::Tab, IE_Pressed);
+            Key(EKeys::Tab, IE_Released);
+            Key(EKeys::LeftAlt, IE_Pressed);
+            Key(EKeys::Two, IE_Pressed);
+            Key(EKeys::Two, IE_Released);
+            Key(EKeys::LeftAlt, IE_Released);
+            TestTrue(TEXT("Left Alt+2 addresses the first line"), std::ranges::any_of(Session.PendingCommands,
+                [&](const auto& Packet)
+                {
+                    const auto& Order = Packet.command;
+                    return Order.kind == battle::CommandKind::OfficerOrder && Order.regiment == battle::RegimentId{1} &&
+                        Order.officer_order == battle::OfficerOrderAction::HoldFormation && Order.unit == Officer;
+                }));
+        }
+        Key(EKeys::G, IE_Pressed);
+        Key(EKeys::G, IE_Released);
+        TestTrue(TEXT("G queues an explicit exit, without opening the picker"),
+            !Field->IsChoosingOfficer() && std::ranges::any_of(Session.PendingCommands, [&](const auto& Packet)
+            { return Packet.command.kind == battle::CommandKind::ReleaseControl && Packet.command.unit == Officer; }));
+        battle::ReleaseControl(Simulation, Officer);
+        Field->UpdateOfficerCamera(.1f);
     }
     return true;
 }
@@ -13459,6 +13591,21 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         OfficerHudState.DragonBreaths = int32(Unit->ammunition_remaining);
         OfficerHudState.DragonBreathCapacity = int32(Unit->ammunition);
         OfficerHudState.DragonHeight = Unit->pose.position.z;
+        const auto Breath = std::ranges::find_if(World.attacks, [&](const auto& Attack)
+        { return Attack.source == Unit->id && Attack.projectile; });
+        if (Session->MissionProgress && Session->MissionProgress->AwaitingTutorialReport())
+            OfficerHudState.DragonBreathState = LOCTEXT("DragonBreathCredit", "Выдох засчитан · G — отчёт");
+        else if (Breath != World.attacks.end())
+            OfficerHudState.DragonBreathState = LOCTEXT("DragonBreathFlying", "Выдох · ждите попадания");
+        else if (!Unit->ammunition_remaining)
+            OfficerHudState.DragonBreathState = LOCTEXT("DragonBreathSpent", "Дыхание исчерпано · остаются когти");
+        else if (Unit->ranged_ready_tick == std::numeric_limits<battle::Tick>::max())
+            OfficerHudState.DragonBreathState = LOCTEXT("DragonWaitLesson", "Для атаки пролетите через метку");
+        else if (Unit->ranged_ready_tick > World.tick)
+            OfficerHudState.DragonBreathState = FText::Format(LOCTEXT("DragonBreathRest", "До выдоха · {0} с"),
+                FMath::CeilToInt((Unit->ranged_ready_tick - World.tick) * FRegimentBattlePlayback::StepSeconds));
+        else
+            OfficerHudState.DragonBreathState = FText::GetEmpty();
     }
     if (bNewOfficer || !Session->LastIncomingOrderTick.IsSet() || *Session->LastIncomingOrderTick != World.tick)
     {
@@ -13606,6 +13753,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             if (Caster)
             {
                 const auto Pool = battle::PreviewSpellCast(World, Caster->id, Book.front());
+                if (School == battle::MagicSchool::Fire && OfficerHudState.Mana != Pool.mana &&
+                    (OfficerHudState.MagicPicker == ERegimentMagicPicker::Spells ||
+                     OfficerHudState.MagicPicker == ERegimentMagicPicker::Recent))
+                    RefreshMagicPicker(OfficerHudState.MagicPicker);
                 OfficerHudState.Mana = Pool.mana;
                 OfficerHudState.ManaCap = Pool.mana_cap;
                 OfficerHudState.LanternMana = Pool.lantern_mana;
@@ -13639,13 +13790,14 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 PresentedMagicSchool = School;
                 OfficerHudState.MagicSpells.Reset(int32(Book.size()));
                 for (const auto Spell : Book)
-                    if (const auto* Profile = battle::FindSpellSpec(Spell))
+                    if (battle::FindSpellSpec(Spell))
                     {
                         auto& Listed = OfficerHudState.MagicSpells.AddDefaulted_GetRef();
                         Listed.Name = MagicSpellName(Spell);
                         const auto Preview = battle::PreviewSpellCast(World, Caster ? Caster->id : Unit->id, Spell);
                         Listed.ManaCost = Preview.mana_cost;
-                        Listed.Difficulty = Profile->upkeep;
+                        Listed.Effect = FireSpellEffect(Spell);
+                        Listed.Range = MagicRange(Preview.range_m);
                         Listed.Details = FText::Format(LOCTEXT("MagicSpellRangeTooltip", "{0}\nДальность · {1}"),
                             MagicSpellHelp(Spell), MagicRange(Preview.range_m));
                     }
@@ -13662,7 +13814,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                     ? battle::PreviewSpellCast(World, AvailableCaster->id, Book[Slot]) : battle::SpellCastPreview{};
                 if (AvailableCaster)
                     Listed.ManaCost = Preview.mana_cost;
+                const auto* Card = battle::FindBookSpell(Book[Slot]);
+                Listed.bNeedsCircle = Card && Card->circle_only && !Preview.boost_valid;
                 Listed.bHasMana = Preview.boost_valid && Preview.mana >= Preview.mana_cost;
+                Listed.Range = MagicRange(Preview.range_m);
             }
             const battle::MagicCastState* Cast = nullptr;
             for (const auto& Attempt : World.magic_casts)
@@ -13677,6 +13832,13 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 ? FText::Format(LOCTEXT("MagicCastingTarget", "Цель заклинания · {0}"), RegimentName(*CastTarget))
                 : OfficerHudState.bTimeSpellBook ? FText::GetEmpty()
                 : LOCTEXT("MagicTargetHint", "Выберите заклинание, чтобы указать цель.");
+            if (!bCasting && School == battle::MagicSchool::Fire)
+            {
+                const auto Cycle = battle::MagicCycleTicks(World);
+                if (Cycle && !OfficerHudState.bMagicCircle && OfficerHudState.Mana < OfficerHudState.ManaCap)
+                    OfficerHudState.MagicTarget = FText::Format(LOCTEXT("FireManaRecharge", "Мана +1 через {0} с"),
+                        FMath::CeilToInt((Cycle - World.tick % Cycle) * FRegimentBattlePlayback::StepSeconds));
+            }
             const auto TimeLeft = [&](battle::Tick Deadline)
             {
                 FNumberFormattingOptions Format;
@@ -13954,7 +14116,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         }
     }
     OfficerHudState.Regiment = OfficerHudState.bMagicCircle ? MagicSchoolName(ControlledMagicSchool(World))
-        : Regiment ? RegimentName(*Regiment) : LOCTEXT("NoSubordinateRegiment", "Нет боеспособных полков");
+        : Regiment ? RegimentName(*Regiment) : OfficerHudState.bMage ? LOCTEXT("IndependentMage", "Самостоятельный маг")
+        : LOCTEXT("NoSubordinateRegiment", "Нет боеспособных полков");
     OfficerHudState.RegimentCondition = Regiment ? FText::Format(LOCTEXT("OfficerRegimentCondition",
         "{0}/{1} в строю  ·  Дух {2}  ·  Усталость {3}"), int32(Regiment->units.size()), int32(Regiment->initial_count),
         FText::AsPercent(Regiment->morale), FText::AsPercent(Regiment->fatigue)) : FText::GetEmpty();
@@ -14461,6 +14624,13 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         {
             if (Event.kind == battle::EventKind::HeroicDeed || Event.kind == battle::EventKind::PersonalCombat)
                 Session->HeroResponse.Observe(Simulation, Event);
+            if (Event.projectile && Event.source == Simulation.controlled && OfficerHudState.DragonTorsoLimit)
+            {
+                if (Event.kind == battle::EventKind::Hit && Event.amount > 0.f)
+                    ShowOfficerNotice(LOCTEXT("BreathImpact", "Дыхание попало в цель"));
+                else if (Event.kind == battle::EventKind::Miss)
+                    ShowOfficerNotice(LOCTEXT("BreathMissed", "Промах · дождитесь восстановления"));
+            }
             if (Event.source && Event.source == Session->PreviousControlledOfficer &&
                 (Event.kind == battle::EventKind::StandardDropped ||
                  (Event.kind == battle::EventKind::StandardCaptured && Simulation.scenario.rules.hero_era == battle::HeroEra::None) ||

@@ -27,6 +27,10 @@ public:
     FRegimentTutorialProgress(ERegimentTutorial Id, battle::World& World);
 
     bool StartsPossessed() const;
+    bool AwaitingReport() const
+    {
+        return Step == EStep::MageReview || Step == EStep::DragonReview || Step == EStep::HeroReview;
+    }
     bool AwaitsReserveRelease(battle::RegimentId Regiment) const;
     bool HidesRegiment(battle::RegimentId Regiment) const;
     void Update(battle::World& World, bool bOfficerCommandsOpen,
@@ -43,8 +47,9 @@ private:
         ReservePossess, ReserveLine, ReserveShoot,
         ArtilleryEnter, ArtilleryShoot,
         GroupPossess, GroupPanel, GroupOrder, ArmyPossess, ArmyPanel, ArmyOrder,
-        MagePossess, MageCast,
-        DragonPossess, DragonClimb, DragonFly, DragonAttack
+        MagePossess, MageCast, MageReview,
+        DragonPossess, DragonClimb, DragonFly, DragonAttack, DragonReview,
+        HeroPresence, HeroOrder, HeroHold, HeroReview
     };
 
     void Advance(EStep Next, const battle::World& World);
@@ -56,6 +61,7 @@ private:
     void UpdateCommand(battle::World& World, bool bOfficerCommandsOpen);
     void UpdateMage(battle::World& World);
     void UpdateDragon(battle::World& World);
+    void UpdateHeroism(battle::World& World, bool bOfficerCommandsOpen);
     FText Instruction() const;
 
     ERegimentTutorial Lesson;
@@ -65,6 +71,11 @@ private:
     std::optional<battle::ScenarioObjective> TargetZone;
     TSet<uint64> CrossedBridge;
     TSet<uint64> ArtilleryLaunches;
+    battle::EventId Breath;
+    bool bTooHigh = false;
+    bool bOnGround = false;
+    bool bMissed = false;
+    bool bAway = false;
     bool bRearAttackOrdered = false;
     bool bFollowing = false;
     FText Result;

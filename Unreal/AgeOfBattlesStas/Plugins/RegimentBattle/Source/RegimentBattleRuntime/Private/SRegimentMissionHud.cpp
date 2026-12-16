@@ -1,4 +1,4 @@
-﻿#include "SRegimentMissionHud.h"
+#include "SRegimentMissionHud.h"
 #include "RegimentAudioSettings.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentFigureEquipment.h"
@@ -2962,9 +2962,11 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeTutorialPanel()
                             case ERegimentTutorial::Command:
                                 return LOCTEXT("CommandLessonOutline", "Принять командование группой и армией\nОткрыть панели приказов\nПередать приказы подчинённым");
                             case ERegimentTutorial::Mage:
-                                return LOCTEXT("MageLessonOutline", "Вселиться в мага огня\nВыбрать заклинание в книге\nНавести и бросить огненный шар");
+                                return LOCTEXT("MageLessonOutline", "Открыть книгу мага огня\nПроверить цену и дальность\nПоразить отряд огненным шаром");
                             case ERegimentTutorial::Dragon:
-                                return LOCTEXT("DragonLessonOutline", "Взять управление драконом\nПодняться и пролететь к отметке\nАтаковать учебный отряд");
+                                return LOCTEXT("DragonLessonOutline", "Взять управление драконом\nПодняться и пролететь к отметке\nПоразить отряд огненным дыханием");
+                            case ERegimentTutorial::Heroism:
+                                return LOCTEXT("HeroismLessonOutline", "Проверить влияние офицера на полк\nОтдать голосовой приказ\nУкрепить два полка «Стеной щитов»");
                             default:
                                 return FText::GetEmpty();
                             }

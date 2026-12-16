@@ -11,6 +11,8 @@
 THIRD_PARTY_INCLUDES_START
 #include "battle/Combat.h"
 #include "battle/Control.h"
+#include "battle/OfficerPresence.h"
+#include "battle/Magic.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -82,7 +84,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialDeploymentTest, "RegimentBattl
 bool FRegimentTutorialDeploymentTest::RunTest(const FString&)
 {
     const auto Lessons = RegimentMissionTutorial::Lessons();
-    TestEqual(TEXT("The academy offers six lessons"), Lessons.Num(), 6);
+    TestEqual(TEXT("The academy offers seven lessons"), Lessons.Num(), 7);
     for (const auto& Lesson : Lessons)
     {
         FMissionPreset Preset;
@@ -706,7 +708,7 @@ bool FRegimentTutorialMageTest::RunTest(const FString&)
             Commands.push_back({World.tick, Sequence++, *Command});
         if (!battle::Step(World, Commands, {}, Nav))
             return false;
-        Progress.Update(World);
+        Progress.Update(World, false, {}, Commands);
         return true;
     };
     const auto Opening = Progress.Status(World).ToString();
@@ -719,18 +721,62 @@ bool FRegimentTutorialMageTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The real mage can be possessed"), battle::AcquireControl(World, Mage->id) == battle::Status::Ok) ||
         !Step() || !TestTrue(TEXT("Possessing the mage reveals the casting target"), Progress.TutorialMarker().has_value()))
         return false;
+    TestTrue(TEXT("The lesson starts on the actual fire mage"), Progress.StartsPossessed() &&
+        RegimentOfficerOrders::ResolvePickerUnit(World, Progress.InitialCommander()) == Mage->id);
+    // A lone mage starts with two mana. Accrue enough for a ring and a subsequent fireball.
+    while (World.tick < 2 * battle::MagicCycleTicks(World))
+        if (!Step())
+            return false;
+    const auto Wrong = RegimentTacticalSpellTarget(World, *Mage, battle::SpellKind::FireRing,
+        Targets->pose.position, 0.f, 0);
+    if (!TestTrue(TEXT("A different offensive spell is usable"), Wrong.has_value()) || !Step(&*Wrong))
+        return false;
+    bool bWrongHit = false;
+    for (int32 Tick = 0; Tick < 200; ++Tick)
+    {
+        if (!Step())
+            return false;
+        bWrongHit |= std::ranges::any_of(World.events, [](const auto& Event)
+        { return Event.kind == battle::EventKind::SpellResolved && Event.hit; });
+    }
+    TestTrue(TEXT("A real ring hit cannot replace the fireball"), bWrongHit && Progress.TutorialMarker() &&
+        World.outcome == battle::BattleOutcome::Running);
     const auto Cast = RegimentTacticalSpellTarget(World, *Mage, battle::SpellKind::FireBolt,
         Targets->pose.position, 0.f, 0);
     if (!TestTrue(TEXT("Fireball can be aimed at the marked squad through the tactical spell targeting path"),
         Cast && Cast->regiment == Targets->id) || !Step(&*Cast))
         return false;
     TestTrue(TEXT("Queueing the cast still leaves the lesson running"), World.outcome == battle::BattleOutcome::Running);
-    for (int32 Tick = 0; Tick < 60 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+    {
+        auto Departed = World;
+        auto Delayed = Progress;
+        if (!TestTrue(TEXT("The mage can be released during windup"),
+            battle::ReleaseControl(Departed, Mage->id) == battle::Status::Ok))
+            return false;
+        for (int32 Tick = 0; Tick < 60 && Delayed.TutorialMarker(); ++Tick)
+        {
+            if (!battle::Step(Departed, {}, {}, Nav))
+                return false;
+            Delayed.Update(Departed);
+        }
+        TestTrue(TEXT("Leaving in windup interrupts the fireball without granting credit"),
+            !Delayed.AwaitingTutorialReport() && Departed.outcome == battle::BattleOutcome::Running &&
+            std::ranges::any_of(Departed.events, [](const auto& Event)
+            { return Event.kind == battle::EventKind::SpellResolved && !Event.hit && Event.reason == "spell cancelled"; }));
+        if (battle::AcquireControl(Departed, Mage->id) != battle::Status::Ok)
+            return false;
+        Delayed.Update(Departed);
+        TestTrue(TEXT("Re-entering the mage after interruption restores the marker"), Delayed.TutorialMarker().has_value());
+    }
+    for (int32 Tick = 0; Tick < 60 && Progress.TutorialMarker(); ++Tick)
         if (!Step())
             return false;
-    TestTrue(TEXT("The player's resolved Fireball completes the exercise"), World.outcome == battle::BattleOutcome::Victory &&
-        World.winner_team == 0 && std::ranges::any_of(World.events, [Mage](const auto& Event)
+    TestTrue(TEXT("Only a resolved fireball opens the review"), World.outcome == battle::BattleOutcome::Running &&
+        !Progress.TutorialMarker() && std::ranges::any_of(World.events, [Mage](const auto& Event)
         { return Event.kind == battle::EventKind::SpellResolved && Event.source == Mage->id && Event.hit; }));
+    const battle::Command Release{.kind = battle::CommandKind::ReleaseControl, .unit = Mage->id};
+    TestTrue(TEXT("Leaving the mage after success ends the lesson"), Step(&Release) &&
+        World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
     return true;
 }
 
@@ -762,7 +808,7 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
             Commands.push_back({World.tick, Sequence++, *Command});
         if (!battle::Step(World, Commands, {}, Nav))
             return false;
-        Progress.Update(World);
+        Progress.Update(World, false, {}, Commands);
         return true;
     };
     const auto Ammo = Dragon->ammunition_remaining;
@@ -776,6 +822,13 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
         !Step())
         return false;
 
+    const battle::Command Early{.kind = battle::CommandKind::AttackControlledUnit, .unit = Dragon->id,
+        .target = RegimentOfficerOrders::PersonalTarget(World, Dragon->pose.yaw, true)};
+    for (int32 Tick = 0; Tick < 40; ++Tick)
+        if (!Step(&Early))
+            return false;
+    TestTrue(TEXT("Breath cannot rout the targets during takeoff training"),
+        Early.target && Dragon->ammunition_remaining == Ammo);
     battle::Command Altitude;
     Altitude.kind = battle::CommandKind::SetFlightAltitude;
     Altitude.unit = Dragon->id;
@@ -804,17 +857,152 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
         return false;
     TestTrue(TEXT("Flying alone does not complete the lesson"), World.outcome == battle::BattleOutcome::Running);
 
+    Move.velocity = {};
+    if (!Step(&Move))
+        return false;
     battle::Command Attack;
     Attack.kind = battle::CommandKind::AttackControlledUnit;
     Attack.unit = Dragon->id;
     Attack.target = RegimentOfficerOrders::PersonalTarget(World, Dragon->pose.yaw);
     if (!TestTrue(TEXT("Direct aim can select a target at the real breath range"), bool(Attack.target)) || !Step(&Attack))
         return false;
-    for (int32 Tick = 0; Tick < 60 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+    for (int32 Tick = 0; Tick < 60 && Dragon->ammunition_remaining == Ammo; ++Tick)
         if (!Step())
             return false;
-    TestTrue(TEXT("The player's breath launch completes the lesson"),
-        World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0 && Dragon->ammunition_remaining < Ammo);
+    if (!TestTrue(TEXT("Launching a breath is not a hit"), Dragon->ammunition_remaining < Ammo &&
+        Progress.TutorialMarker() && World.outcome == battle::BattleOutcome::Running && !World.attacks.empty()))
+        return false;
+    const auto Breath = World.attacks.front();
+    auto Probe = Progress;
+    auto Copy = World;
+    battle::BattleEvent Impact{.tick = World.tick, .kind = battle::EventKind::Hit, .source = Dragon->id,
+        .target = Breath.target, .regiment = Targets->id, .amount = 1.f, .projectile = true, .cause = Breath.id};
+    for (int32 Fault = 0; Fault < 6; ++Fault)
+    {
+        auto Invalid = Impact;
+        if (Fault == 0) Invalid.projectile = false;
+        if (Fault == 1) Invalid.amount = 0.f;
+        if (Fault == 2) Invalid.source = Breath.target;
+        if (Fault == 3) Invalid.target = Dragon->id;
+        if (Fault == 4) Invalid.cause = {};
+        if (Fault == 5) Invalid.kind = battle::EventKind::Miss;
+        Copy.events = {Invalid};
+        Probe.Update(Copy);
+        TestTrue(TEXT("A claw, deflection, wrong source, target or cause, or miss earns no credit"),
+            Probe.TutorialMarker().has_value() && Copy.outcome == battle::BattleOutcome::Running);
+    }
+    bool bHit = false;
+    for (int32 Tick = 0; Tick < 300 && Progress.TutorialMarker(); ++Tick)
+    {
+        if (!Step(&Attack))
+            return false;
+        bHit |= std::ranges::any_of(World.events, [&](const auto& Event)
+        {
+            return Event.kind == battle::EventKind::Hit && Event.projectile && Event.source == Dragon->id &&
+                Event.regiment == Targets->id && Event.amount > 0.f && Event.cause;
+        });
+        if (!bHit && !TestTrue(TEXT("Only real damage clears the marker"), Progress.TutorialMarker().has_value()))
+            return false;
+    }
+    TestTrue(TEXT("A damaging breath opens review"), bHit && !Progress.TutorialMarker() && Progress.AwaitingTutorialReport());
+    for (int32 Tick = 0; Tick < 600; ++Tick)
+        if (!Step(&Attack))
+            return false;
+    TestTrue(TEXT("Holding attack or the target regiment routing cannot dismiss review"),
+        World.outcome == battle::BattleOutcome::Running && Progress.AwaitingTutorialReport());
+    const battle::Command Release{.kind = battle::CommandKind::ReleaseControl, .unit = Dragon->id};
+    TestTrue(TEXT("The player leaves the dragon to reach the report"), Step(&Release) &&
+        World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialHeroismTest, "RegimentBattle.Tutorials.Heroism",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialHeroismTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Startup lesson 7 loads"), RegimentMissionTutorial::Load(ERegimentTutorial(7), Preset)))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The shield lines deploy"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    FRegimentMissionProgress Progress(Preset, World);
+    auto Nav = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    const auto Officer = RegimentOfficerOrders::ResolvePickerUnit(World, Progress.InitialCommander());
+    const auto* Lead = battle::FindRegiment(World, {1});
+    const auto* Ally = battle::FindRegiment(World, {2});
+    if (!TestTrue(TEXT("The commander starts beside two ancient lines"), Progress.StartsPossessed() &&
+        World.scenario.rules.hero_era == battle::HeroEra::Ancient && Lead && Ally &&
+        battle::AcquireControl(World, Officer) == battle::Status::Ok))
+        return false;
+    uint64 Sequence = 1;
+    const auto Step = [&](bool bOpen = false, const battle::Command* Command = nullptr)
+    {
+        std::vector<battle::CommandEnvelope> Commands;
+        if (Command)
+            Commands.push_back({World.tick, Sequence++, *Command});
+        if (!battle::Step(World, Commands, {}, Nav))
+            return false;
+        Progress.Update(World, bOpen, {}, Commands);
+        return true;
+    };
+    // Start promptly while both lines still have morale to recover.
+    if (!Step())
+        return false;
+    const auto Opening = Progress.Status(World).ToString();
+    if (!TestTrue(TEXT("Inspecting presence unlocks the voice exercise"), Step(true) &&
+        battle::InspectOfficerPresence(World, Lead->id).influence > 0.f &&
+        Opening != Progress.Status(World).ToString()))
+        return false;
+    const auto BeforeOrder = Progress.Status(World).ToString();
+    const battle::Command Hold{.kind = battle::CommandKind::OfficerOrder, .regiment = Lead->id, .unit = Officer,
+        .officer_order = battle::OfficerOrderAction::HoldFormation};
+    if (!Step(false, &Hold))
+        return false;
+    if (!TestTrue(TEXT("The command reaches the selected line"),
+        Lead->officer_order.issuer == Officer && Lead->officer_order.action == Hold.officer_order &&
+        Progress.Status(World).ToString() != BeforeOrder))
+        return false;
+    for (int32 Tick = 0; Tick < 18; ++Tick)
+        if (!Step())
+            return false;
+    const auto Waiting = Progress.Status(World).ToString();
+    const auto BeforeMorale = Ally->morale;
+    const auto BeforeLead = Lead->morale;
+    auto Probe = Progress;
+    if (!Step())
+        return false;
+    if (!TestTrue(TEXT("The real pair earns Shield Line after one second"),
+        Lead->hero.push_until == World.tick + 80 && Ally->hero.push_until == World.tick + 80 &&
+        Ally->morale > BeforeMorale + .07f && Lead->morale > BeforeLead + .07f &&
+        Progress.Status(World).ToString() != Waiting && World.outcome == battle::BattleOutcome::Running))
+        return false;
+    auto Deed = std::ranges::find(World.events, battle::HeroicDeed::ShieldLine, &battle::BattleEvent::deed);
+    if (!TestTrue(TEXT("The officer supports the other regiment"), Deed != World.events.end() &&
+        Deed->source == Officer && Deed->regiment == Ally->id))
+        return false;
+    for (int32 Fault = 0; Fault < 5; ++Fault)
+    {
+        auto Invalid = World;
+        auto Event = *Deed;
+        if (Fault == 0) Event.deed = battle::HeroicDeed::FirstOnWall;
+        if (Fault == 1) Event.source = {};
+        if (Fault == 2) Event.regiment = Lead->id;
+        if (Fault == 3) Event.tick = 0;
+        if (Fault == 4) battle::FindRegiment(Invalid, Ally->id)->hero.push_until = 0;
+        Invalid.events = {Event};
+        auto Attempt = Probe;
+        Attempt.Update(Invalid);
+        TestTrue(TEXT("Unrelated or ineffective deeds cannot earn credit"), Attempt.Status(Invalid).ToString() == Waiting);
+    }
+    for (int32 Tick = 0; Tick < 300; ++Tick)
+        if (!Step())
+            return false;
+    const battle::Command Release{.kind = battle::CommandKind::ReleaseControl, .unit = Officer};
+    TestTrue(TEXT("The debrief waits even after support expires"), World.outcome == battle::BattleOutcome::Running &&
+        Step(false, &Release) && World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
     return true;
 }
 #endif

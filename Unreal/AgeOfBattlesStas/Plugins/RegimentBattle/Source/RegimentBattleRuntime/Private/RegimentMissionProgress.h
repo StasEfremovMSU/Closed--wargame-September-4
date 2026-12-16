@@ -18,6 +18,7 @@ public:
     void Update(battle::World& World, bool bOfficerCommandsOpen = false,
         battle::UnitId Station = {}, std::span<const battle::CommandEnvelope> Commands = {});
     bool StartsPossessed() const { return (Tutorial && Tutorial->StartsPossessed()) || IsHillDefense(); }
+    bool AwaitingTutorialReport() const { return Tutorial && Tutorial->AwaitingReport(); }
     uint64 InitialCommander() const { return ReserveCommander; }
     bool IsHillDefense() const { return Objective.Goal == EMissionGoal::HillDefense; }
     FLinearColor CrestTint() const;

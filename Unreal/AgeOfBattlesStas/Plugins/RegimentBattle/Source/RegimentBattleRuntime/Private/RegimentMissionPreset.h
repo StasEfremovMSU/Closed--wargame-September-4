@@ -12,7 +12,7 @@ THIRD_PARTY_INCLUDES_START
 THIRD_PARTY_INCLUDES_END
 
 enum class EMissionGoal : uint8 { Eliminate, Crossing, ReserveExercise, HillHold, Breakthrough, HillDefense };
-enum class ERegimentTutorial : uint8 { None, Infantry, Cavalry, Artillery, Command, Mage, Dragon };
+enum class ERegimentTutorial : uint8 { None, Infantry, Cavalry, Artillery, Command, Mage, Dragon, Heroism };
 inline constexpr float MissionStartMaxX = battle::MarchHalfWidth - 4.f;
 inline constexpr float MissionStartMaxY = battle::MarchHalfHeight - 4.f;
 inline constexpr int32 MissionMinTimeLimit = 10;

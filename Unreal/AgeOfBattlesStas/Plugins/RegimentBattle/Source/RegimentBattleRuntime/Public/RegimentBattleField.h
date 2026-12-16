@@ -232,7 +232,9 @@ struct FRegimentMagicHudSpell
     FText Name;
     FText Details;
     int32 ManaCost = 0;
-    int32 Difficulty = 0;
+    FText Range;
+    FText Effect;
+    bool bNeedsCircle = false;
     bool bHasMana = false;
 };
 
@@ -351,6 +353,7 @@ struct FRegimentOfficerHudState
     int32 DragonTorsoLimit = 0;
     int32 DragonWoundCounts[5] = {};
     int32 DragonBreaths = 0;
+    FText DragonBreathState;
     int32 DragonBreathCapacity = 0;
     float DragonHeight = 0.f;
     ERegimentPlayerOrder FlightOrder = ERegimentPlayerOrder::FlightGround;
@@ -610,6 +613,7 @@ private:
     friend class FRegimentFieldCardPresentationTest;
     friend class FRegimentVoiceOrdersInputContextTest;
     friend class FRegimentTutorialStationTest;
+    friend class FRegimentTutorialSkillsTest;
     friend class FRegimentOfficerShieldViewTest;
     friend struct FRegimentCrisisAutomationFixture;
 #endif

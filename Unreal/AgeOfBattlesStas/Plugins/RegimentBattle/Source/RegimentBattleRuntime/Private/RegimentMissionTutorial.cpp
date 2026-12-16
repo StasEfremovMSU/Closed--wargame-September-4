@@ -8,6 +8,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/OfficerPresence.h"
 THIRD_PARTY_INCLUDES_END
 
 #define LOCTEXT_NAMESPACE "RegimentMissionTutorial"
@@ -24,8 +25,8 @@ constexpr float LongShotDistance = 80.f;
 constexpr battle::Vec3 BridgeEntry{-12.f, BridgeY, 0.f};
 constexpr battle::Vec3 BridgeExit{24.f, BridgeY, 0.f};
 constexpr battle::UnitId TrainingMage = MissionIndividualId(0, 0);
-constexpr battle::Vec3 DragonFlightPoint{-8.f, 0.f, 0.f};
-constexpr float DragonFlightRadius = 3.f;
+constexpr battle::Vec3 DragonFlightPoint{-11.f, 0.f, 0.f};
+constexpr float DragonFlightRadius = 4.f;
 
 bool IsMagicLesson(ERegimentTutorial Id)
 {
@@ -182,9 +183,11 @@ TConstArrayView<RegimentMissionTutorial::FLesson> RegimentMissionTutorial::Lesso
         { ERegimentTutorial::Command, LOCTEXT("Command", "Группа и армия"),
           LOCTEXT("CommandDescription", "Откройте панели группы и армии и передайте приказы нескольким полкам.") },
         { ERegimentTutorial::Mage, LOCTEXT("Mage", "Маг огня"),
-          LOCTEXT("MageDescription", "Возьмите мага Медного Двора, выберите заклинание и поразите учебный отряд.") },
+          LOCTEXT("MageDescription", "Изучите книгу мага Медного Двора и поразите учебный отряд огненным шаром.") },
         { ERegimentTutorial::Dragon, LOCTEXT("Dragon", "Огненный дракон"),
-          LOCTEXT("DragonDescription", "Взлетите на драконе, подведите его к цели и отработайте атаку.") },
+          LOCTEXT("DragonDescription", "Взлетите на драконе, на малой высоте пролетите к отметке и поразите мишени огненным дыханием.") },
+        { ERegimentTutorial::Heroism, LOCTEXT("Heroism", "Подвиг офицера"),
+          LOCTEXT("HeroismDescription", "Античность. Поддержите соседний полк голосовым приказом и заслужите «Стену щитов».") },
     };
     return MakeArrayView(Catalogue);
 }
@@ -192,7 +195,8 @@ TConstArrayView<RegimentMissionTutorial::FLesson> RegimentMissionTutorial::Lesso
 bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
 {
     const auto* Lesson = Lessons().FindByPredicate([Id](const auto& Entry) { return Entry.Id == Id; });
-    const auto* Era = RegimentEraCatalog::Find(IsMagicLesson(Id) ? MagicalMedievalEraId : TEXT("napoleonic"));
+    const auto* Era = RegimentEraCatalog::Find(IsMagicLesson(Id) ? MagicalMedievalEraId :
+        Id == ERegimentTutorial::Heroism ? TEXT("ancient") : TEXT("napoleonic"));
     if (!Lesson || !Era)
         return false;
 
@@ -251,6 +255,13 @@ bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
                     float(Group - 2) * 37.f, Group);
             }
         break;
+    case ERegimentTutorial::Heroism:
+        Preset.Field = {120, 80};
+        Preset.bRegimentTactics = true;
+        Place(Preset, Lead, {16, 0}, -20.f, 0.f);
+        Place(Preset, Reserve, {16, 0}, -20.f, 12.f);
+        Place(Preset, FirstEnemy, {16, 0}, 35.f, 0.f);
+        break;
     case ERegimentTutorial::Mage:
         Preset.Era.BlueFaction = Preset.Era.OrangeFaction = TEXT("humans");
         Preset.Field = {96, 72};
@@ -271,6 +282,11 @@ bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
     case ERegimentTutorial::None:
         return false;
     }
+    // When the marked squad flees after an impact, the field must stay open for
+    // the player to inspect the effect and leave explicitly. Keep a second squad
+    // off the firing axis, subject to the same exercise restrictions.
+    if (IsMagicLesson(Id))
+        Place(Preset, SecondEnemy, {8, 0}, 32.f, 24.f);
     Out = MoveTemp(Preset);
     return true;
 }
@@ -300,6 +316,19 @@ void RegimentMissionTutorial::PrepareScenario(ERegimentTutorial Id, battle::Scen
     }
     else if (Id == ERegimentTutorial::Artillery)
         Rename(Scenario, Lead, LOCTEXT("TrainingBattery", "Учебная полевая батарея"));
+    else if (Id == ERegimentTutorial::Heroism)
+    {
+        Scenario.rules.local_player_signals = true;
+        Rename(Scenario, Lead, LOCTEXT("TrainingShields", "Первый полк"));
+        Rename(Scenario, Reserve, LOCTEXT("TrainingSupport", "Соседний полк"));
+        for (auto& Regiment : Scenario.regiments)
+            if (Regiment.id == Lead || Regiment.id == Reserve)
+            {
+                Regiment.initial_morale = .65f;
+                Regiment.formation.spacing_m = 1.2f;
+                Regiment.formation.columns = 5;
+            }
+    }
     else if (IsMagicLesson(Id))
     {
         Scenario.rules.automatic_magic = false;
@@ -309,6 +338,7 @@ void RegimentMissionTutorial::PrepareScenario(ERegimentTutorial Id, battle::Scen
         if (Id == ERegimentTutorial::Dragon)
             Rename(Scenario, Lead, LOCTEXT("TrainingDragon", "Огненный дракон"));
         Rename(Scenario, FirstEnemy, LOCTEXT("MagicPracticeTargets", "Учебные мишени"));
+        Rename(Scenario, SecondEnemy, LOCTEXT("ReserveTargets", "Запасные мишени"));
         for (auto& Unit : Scenario.units)
             if (Unit.regiment == FirstEnemy)
             {
@@ -343,6 +373,9 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
     case ERegimentTutorial::Command:
         Step = EStep::GroupPossess;
         return;
+    case ERegimentTutorial::Heroism:
+        Step = EStep::HeroPresence;
+        break;
     case ERegimentTutorial::Mage:
         Step = EStep::MagePossess;
         break;
@@ -364,7 +397,8 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
 
 bool FRegimentTutorialProgress::StartsPossessed() const
 {
-    return Lesson == ERegimentTutorial::Infantry || Lesson == ERegimentTutorial::Artillery;
+    return Lesson == ERegimentTutorial::Infantry || Lesson == ERegimentTutorial::Artillery ||
+        Lesson == ERegimentTutorial::Mage || Lesson == ERegimentTutorial::Heroism;
 }
 
 bool FRegimentTutorialProgress::AwaitsReserveRelease(battle::RegimentId Regiment) const
@@ -406,6 +440,16 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
 {
     if (!Result.IsEmpty())
         return;
+    if (AwaitingReport())
+    {
+        // Only a new release command after the effect counts. Death, changing control,
+        // a spell resolving on the map or a held attack must not dismiss the explanation.
+        bAway = !World.controlled;
+        if (bAway && World.tick > StepStarted && std::ranges::any_of(Commands, [](const auto& Entry)
+            { return Entry.command.kind == battle::CommandKind::ReleaseControl; }))
+            Finish(World);
+        return;
+    }
     switch (Lesson)
     {
     case ERegimentTutorial::Infantry: UpdateInfantry(World); break;
@@ -414,6 +458,7 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
     case ERegimentTutorial::Command: UpdateCommand(World, bOfficerCommandsOpen); break;
     case ERegimentTutorial::Mage: UpdateMage(World); break;
     case ERegimentTutorial::Dragon: UpdateDragon(World); break;
+    case ERegimentTutorial::Heroism: UpdateHeroism(World, bOfficerCommandsOpen); break;
     case ERegimentTutorial::None: return;
     }
     if (Result.IsEmpty() && World.outcome != battle::BattleOutcome::Running)
@@ -797,20 +842,27 @@ void FRegimentTutorialProgress::UpdateMage(battle::World& World)
     if (Step != EStep::MageCast)
         return;
 
-    // This scenario disables automatic magic. The caster can be out of the player's
-    // control when a spell that they already set in motion resolves.
+    // Fireball needs a controlled caster through resolution. Leaving during
+    // windup cancels the cast and allows a fresh attempt after re-entry.
     const auto Cast = std::ranges::find(World.magic_casts, TrainingMage, &battle::MagicCastState::caster);
-    if (Cast != World.magic_casts.end() && Cast->spell == battle::SpellKind::FireBolt && Cast->target == FirstEnemy &&
+    if (World.controlled == TrainingMage && Cast != World.magic_casts.end() &&
+        Cast->spell == battle::SpellKind::FireBolt && Cast->target == FirstEnemy &&
         std::ranges::any_of(World.events, [this](const auto& Event)
         {
             return Event.kind == battle::EventKind::SpellResolved && Event.tick >= StepStarted &&
                 Event.source == TrainingMage && Event.regiment == FirstEnemy && Event.hit;
         }))
     {
-        Finish(World);
+        Advance(EStep::MageReview, World);
+    }
+    else if (Targets->units.empty() || Targets->panic)
+    {
+        Fail(World);
     }
     else if (World.controlled != TrainingMage && (Cast == World.magic_casts.end() || !Cast->due_tick))
     {
+        bMissed = std::ranges::any_of(World.events, [](const auto& Event)
+        { return Event.kind == battle::EventKind::SpellResolved && Event.source == TrainingMage && !Event.hit; });
         Advance(EStep::MagePossess, World);
     }
 }
@@ -827,16 +879,22 @@ void FRegimentTutorialProgress::UpdateDragon(battle::World& World)
     }
 
     const bool bControlled = World.controlled == Dragon->id;
-    SetExerciseWeapons(*Dragon, World.tick, bControlled);
+    // Do not let a premature breath rout the exercise targets before the attack stage.
+    SetExerciseWeapons(*Dragon, World.tick, bControlled && Step == EStep::DragonAttack);
     if (!bControlled)
     {
+        Breath = {};
+        bMissed = false;
         if (Step != EStep::DragonPossess)
             Advance(EStep::DragonPossess, World);
         return;
     }
 
     const auto Position = Dragon->pose.position;
-    const bool bFlying = Position.z >= battle::FlightHeight(battle::FlightAltitude::Low);
+    const auto Low = battle::FlightHeight(battle::FlightAltitude::Low);
+    bTooHigh = Position.z > Low + .05f;
+    bOnGround = Position.z < Low - .05f;
+    const bool bFlying = !bTooHigh && !bOnGround;
     switch (Step)
     {
     case EStep::DragonPossess:
@@ -856,21 +914,83 @@ void FRegimentTutorialProgress::UpdateDragon(battle::World& World)
             std::hypot(Position.x - DragonFlightPoint.x, Position.y - DragonFlightPoint.y) <= DragonFlightRadius)
         {
             Advance(EStep::DragonAttack, World);
+            SetExerciseWeapons(*Dragon, World.tick, true);
             TargetZone = Zone(Targets->pose.position, 4.f);
         }
         break;
     case EStep::DragonAttack:
-        if (Dragon->attack_target && std::ranges::any_of(World.events, [&](const auto& Event)
+        for (const auto& Event : World.events)
         {
-            if (Event.kind != battle::EventKind::AttackLaunched || Event.tick < StepStarted || Event.source != Dragon->id)
-                return false;
-            const auto* Target = battle::FindUnit(World, Event.target);
-            return Target && Target->regiment == FirstEnemy;
-        }))
-            Finish(World);
+            if (Event.tick < StepStarted || Event.source != Dragon->id || !Event.projectile)
+                continue;
+            if (Event.kind == battle::EventKind::AttackLaunched && Event.id &&
+                FiredOn(World, Event, Lead, FirstEnemy, true))
+            {
+                Breath = Event.id;
+                bMissed = false;
+            }
+            if (Breath && Event.cause == Breath && Event.kind == battle::EventKind::Hit && Event.amount > 0.f &&
+                FiredOn(World, Event, Lead, FirstEnemy, true))
+            {
+                SetExerciseWeapons(*Dragon, World.tick, false);
+                Advance(EStep::DragonReview, World);
+                return;
+            }
+        }
+        // A breath can hit several figures. Examine all impacts before declaring a miss.
+        if (Breath && std::ranges::find(World.attacks, Breath, &battle::PendingAttack::id) == World.attacks.end())
+        {
+            Breath = {};
+            bMissed = true;
+        }
+        if (!Breath && (!Dragon->ammunition_remaining || Targets->units.empty() || Targets->panic))
+            Fail(World);
         break;
     default: break;
     }
+}
+
+void FRegimentTutorialProgress::UpdateHeroism(battle::World& World, bool bOfficerCommandsOpen)
+{
+    const auto* Officer = ControlledOfficer(World, Lead);
+    const auto* Line = battle::FindRegiment(World, Lead);
+    const auto* Ally = battle::FindRegiment(World, Reserve);
+    if (!Line || !Ally || Line->units.empty() || Ally->units.empty())
+    {
+        Fail(World);
+        return;
+    }
+    bAway = !Officer || battle::InspectOfficerPresence(World, Lead, false).influence <= 0.f;
+    if (bAway)
+    {
+        if (Step != EStep::HeroPresence)
+            Advance(EStep::HeroPresence, World);
+        return;
+    }
+    using Order = battle::OfficerOrderAction;
+    const auto& Active = Line->officer_order;
+    const bool bHolding = Active.issuer == Officer->id && Active.action == Order::HoldFormation &&
+        Active.active_until > World.tick;
+    if (Step == EStep::HeroPresence && bOfficerCommandsOpen)
+        Advance(EStep::HeroOrder, World);
+    if (Step == EStep::HeroOrder && bHolding && std::ranges::any_of(World.events, [&](const auto& Event)
+        {
+            return Event.kind == battle::EventKind::OfficerOrder && Event.tick >= StepStarted &&
+                Event.source == Officer->id && Event.regiment == Lead && Event.officer_order == Order::HoldFormation;
+        }))
+        Advance(EStep::HeroHold, World);
+    if (Step != EStep::HeroHold)
+        return;
+    if (!bHolding)
+        Advance(EStep::HeroOrder, World);
+    else if (Line->hero.push_until > World.tick && Ally->hero.push_until > World.tick &&
+        std::ranges::any_of(World.events, [&](const auto& Event)
+        {
+            return Event.kind == battle::EventKind::HeroicDeed && Event.tick > StepStarted && Event.tick == World.tick &&
+                Event.deed == battle::HeroicDeed::ShieldLine && Event.source == Officer->id &&
+                Event.regiment == Reserve && Event.amount > 0.f;
+        }))
+        Advance(EStep::HeroReview, World);
 }
 
 FText FRegimentTutorialProgress::Status() const
@@ -889,8 +1009,9 @@ FText FRegimentTutorialProgress::Status() const
     case ERegimentTutorial::Cavalry: First = EStep::CavalryPossess; Last = EStep::ReserveShoot; break;
     case ERegimentTutorial::Artillery: First = EStep::ArtilleryEnter; Last = EStep::ArtilleryShoot; break;
     case ERegimentTutorial::Command: First = EStep::GroupPossess; Last = EStep::ArmyOrder; break;
-    case ERegimentTutorial::Mage: First = EStep::MagePossess; Last = EStep::MageCast; break;
-    case ERegimentTutorial::Dragon: First = EStep::DragonPossess; Last = EStep::DragonAttack; break;
+    case ERegimentTutorial::Mage: First = EStep::MagePossess; Last = EStep::MageReview; break;
+    case ERegimentTutorial::Dragon: First = EStep::DragonPossess; Last = EStep::DragonReview; break;
+    case ERegimentTutorial::Heroism: First = EStep::HeroPresence; Last = EStep::HeroReview; break;
     default: break;
     }
     return FText::Format(LOCTEXT("LessonProgress", "{0} · {1}/{2}\n{3}"),
@@ -968,19 +1089,45 @@ FText FRegimentTutorialProgress::Instruction() const
     case EStep::ArmyOrder:
         return LOCTEXT("ArmyOrder", "Нажмите K, чтобы приказать крылу армии удерживать позицию. Дождитесь, пока адъютант доставит приказ.");
     case EStep::MagePossess:
-        return LOCTEXT("ChooseMage", "Нажмите G, выберите «Маг огня» и нажмите «Взять управление».");
+        return bMissed ? LOCTEXT("MageInterrupted", "Заклинание прервано. Возьмите мага снова и дождитесь попадания перед выходом.")
+            : LOCTEXT("ChooseMage", "На карте справа выберите «Маг огня» и нажмите «К офицеру». G — вернуться на карту.");
     case EStep::MageCast:
-        return LOCTEXT("AimFireball", "Нажмите колёсико мыши и выберите «Огненный шар». Щёлкните ЛКМ по отряду на золотой отметке и дождитесь попадания.");
+        return LOCTEXT("AimFireball", "СКМ — книга. Выберите «Огненный шар». Нажмите ЛКМ по отряду в золотом круге. Оставайтесь магом до попадания.");
+    case EStep::MageReview:
+        return bAway ? LOCTEXT("MageReturn", "Шар попал! Снова возьмите мага и нажмите G для отчёта.")
+            : LOCTEXT("MageDone", "Огненный шар попал! Следите за восстановлением. U — недавние чары. G — к отчёту.");
     case EStep::DragonPossess:
-        return LOCTEXT("ChooseDragon", "Выберите карточку «Огненный дракон» и нажмите H или «Вселиться в монстра».");
+        return LOCTEXT("ChooseDragon", "На карте выберите «Огненный дракон» и нажмите H.");
     case EStep::DragonClimb:
-        return LOCTEXT("ClimbDragon", "Нажмите пробел, чтобы поднять дракона над землёй. Нажмите Ctrl, чтобы снизиться.");
+        return bTooHigh ? LOCTEXT("DragonDescend", "Слишком высоко. Нажмите Ctrl до высоты «Низко» (1 м).")
+            : LOCTEXT("ClimbDragon", "Коротко нажмите пробел. Поднимитесь на 1 м до высоты «Низко».");
     case EStep::DragonFly:
-        return FText::Format(LOCTEXT("FlyDragon", "Поверните к золотой отметке мышью и летите к ней клавишей {0}. Держитесь над землёй."),
+        if (bTooHigh)
+            return LOCTEXT("DragonDescend", "Слишком высоко. Нажмите Ctrl до высоты «Низко» (1 м).");
+        if (bOnGround)
+            return LOCTEXT("ClimbDragon", "Коротко нажмите пробел. Поднимитесь на 1 м до высоты «Низко».");
+        return FText::Format(LOCTEXT("FlyDragon", "Поверните мышью и летите {0} в золотой круг на высоте 1 м. Атака откроется у метки."),
             TutorialKey(Keys.Key(Action::Forward)));
     case EStep::DragonAttack:
-        return FText::Format(LOCTEXT("AttackDragon", "Держите малую высоту. Направьте дракона на отмеченный отряд и удерживайте {0} для огненного выдоха. Вблизи той же клавишей можно укусить цель."),
-            TutorialKey(Keys.Key(Action::Attack)));
+        if (Breath)
+            return LOCTEXT("DragonInFlight", "Огонь в полёте. Отпустите кнопку и дождитесь попадания.");
+        if (bTooHigh)
+            return LOCTEXT("DragonDescend", "Слишком высоко. Нажмите Ctrl до высоты «Низко» (1 м).");
+        return FText::Format(bMissed
+            ? LOCTEXT("DragonRetry", "Промах. Дождитесь восстановления. С расстояния более 5 м наведитесь и повторите выдох — {0}.")
+            : LOCTEXT("AttackDragon", "Остановитесь. Наведитесь на отряд дальше 5 м и удерживайте {0} до выдоха. Вблизи {1} — когти."),
+            TutorialKey(Keys.Key(Action::Parry)), TutorialKey(Keys.Key(Action::Attack)));
+    case EStep::DragonReview:
+        return LOCTEXT("DragonDone", "Огненное дыхание попало в цель! Атака завершена. Отпустите кнопку и нажмите G для отчёта.");
+    case EStep::HeroPresence:
+        return bAway ? LOCTEXT("HeroReturn", "Вернитесь к строю «Первого полка». На карте G — выбор командира полка.")
+            : LOCTEXT("HeroInspect", "Ваше место в строю меняет усиление полка. Откройте Tab и проверьте влияние командира.");
+    case EStep::HeroOrder:
+        return LOCTEXT("HeroVoice", "Выберите «Первый полк». Отдайте «Держать строй!» в панели или закройте её и нажмите левый Alt+2.");
+    case EStep::HeroHold:
+        return LOCTEXT("HeroMaintain", "Приказ действует. Останьтесь у строя 1 с. Оба полка должны стоять сомкнуто рядом.");
+    case EStep::HeroReview:
+        return LOCTEXT("HeroDone", "«Стена щитов»! Оба полка получили усиление натиска на 4 с. G — к отчёту.");
     }
     return FText::GetEmpty();
 }

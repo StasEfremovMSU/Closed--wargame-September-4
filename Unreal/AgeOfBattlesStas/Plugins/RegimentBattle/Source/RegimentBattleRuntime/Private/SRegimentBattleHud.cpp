@@ -1030,7 +1030,10 @@ FText CenterOrderMessage(TWeakObjectPtr<ARegimentBattleField> Field)
             return Preview.IsEmpty() ? State.TargetInstruction
                 : FText::Format(LOCTEXT("TargetPickerMessage", "{0}\n{1}"), State.TargetInstruction, Preview);
         }
-        if (!State.Notice.IsEmpty() || State.DragonTorsoLimit)
+        // The dragon panel owns these notices so they do not cover the target or battle alerts.
+        if (State.DragonTorsoLimit)
+            return FText::GetEmpty();
+        if (!State.Notice.IsEmpty())
             return State.Notice;
         if (!State.SignalWarning.IsEmpty() && RegimentOfficerDisplay::GetMode(Battle) == RegimentOfficerLayout::Mode::Hidden)
             return State.SignalWarning;
@@ -2172,7 +2175,7 @@ private:
                     [
                         SNew(STextBlock).Text(Entry.Detail).AutoWrapText(true)
                         .Visibility(Entry.Detail.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible)
-                        .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                        .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                     ]
                 ]
             ];
@@ -2504,7 +2507,7 @@ TSharedRef<SWidget> MakeMagicAimOverlay(TWeakObjectPtr<ARegimentBattleField> Fie
                         + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)
                         [
                             SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).PreparedMagicDetails; })
-                            .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                            .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                         ]
                         + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 3, 0)
                         [MakeMagicBoostControl(Field, battle::SpellBoost::Power)]
@@ -2847,15 +2850,32 @@ TSharedRef<SWidget> MakeMageHud(TWeakObjectPtr<ARegimentBattleField> Field)
                         const auto* Spell = FindSpell();
                         if (!Spell)
                             return FText::GetEmpty();
-                        return FText::Format(LOCTEXT("MagicSpellCost", "Сложность {0} · Цена {1} маны"),
-                            FText::AsNumber(Spell->Difficulty), FText::AsNumber(Spell->ManaCost));
+                        const auto Cost = FText::Format(LOCTEXT("MagicSpellCost", "Мана {0} · {1}"),
+                            FText::AsNumber(Spell->ManaCost), Spell->Range);
+                        if (Spell->bNeedsCircle)
+                            return FText::Format(LOCTEXT("MagicNeedCircle", "{0} · нужен круг"), Cost);
+                        return Spell->bHasMana ? Cost : FText::Format(LOCTEXT("MagicNeedMana", "{0} · не хватает"), Cost);
                     })
                     .ColorAndOpacity_Lambda([FindSpell]() -> FSlateColor
                     {
                         const auto* Spell = FindSpell();
                         return Spell && !Spell->bHasMana ? Orange : MagicInk;
                     })
-                    .AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                    .AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text_Lambda([FindSpell]
+                    {
+                        const auto* Spell = FindSpell();
+                        return Spell ? Spell->Effect : FText::GetEmpty();
+                    })
+                    .Visibility_Lambda([FindSpell]
+                    {
+                        const auto* Spell = FindSpell();
+                        return Spell && !Spell->Effect.IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                    })
+                    .AutoWrapText(true).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                 ]
             ];
     };
@@ -2951,12 +2971,12 @@ TSharedRef<SWidget> MakeMageHud(TWeakObjectPtr<ARegimentBattleField> Field)
                 + SVerticalBox::Slot().AutoHeight()
                 [
                     SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).MagicTarget; })
-                    .AutoWrapText(true).ColorAndOpacity(Ink)
+                    .AutoWrapText(true).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                 ]
                 + SVerticalBox::Slot().AutoHeight()
                 [
                     SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).MagicActivity; })
-                    .AutoWrapText(true).ColorAndOpacity(MagicInk)
+                    .AutoWrapText(true).ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                 ]
                 + SVerticalBox::Slot().AutoHeight()
                 [
@@ -2965,7 +2985,7 @@ TSharedRef<SWidget> MakeMageHud(TWeakObjectPtr<ARegimentBattleField> Field)
                     {
                         return OfficerState(Field).MagicRoll.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
                     })
-                    .AutoWrapText(true).ColorAndOpacity(Muted)
+                    .AutoWrapText(true).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                 ]
             ]
         ];
@@ -3060,19 +3080,19 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)
                 [
-                    SNew(STextBlock).Text(LOCTEXT("DragonAltitudeKeys", "Пробел — выше · Ctrl — ниже"))
-                    .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                    SNew(STextBlock).Text(LOCTEXT("DragonAltitudeKeys", "Пробел — выше · Ctrl — ниже. Сядьте в 4 м от пехоты, чтобы сбить врагов с ног."))
+                    .AutoWrapText(true).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
                 [
                     SNew(STextBlock).Text_Lambda([]
                     {
                         return FText::Format(LOCTEXT("DragonAttackControls",
-                            "Удерживайте {0} для когтей или дыхания. {1} — дыхание вдаль."),
+                            "{0} — когти до 5 м, дальше выдох. {1} — только выдох за 5 м. Отпустите для остановки."),
                             OfficerKeyHint(ERegimentOfficerInputAction::Attack),
                             OfficerKeyHint(ERegimentOfficerInputAction::Parry));
                     }).AutoWrapText(true).ColorAndOpacity(Ink)
-                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
                 [
@@ -3081,15 +3101,17 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
                         const auto& State = OfficerState(Field);
                         if (State.DragonHeight > battle::FlightHeight(battle::FlightAltitude::Low) + .05f)
                             return LOCTEXT("DragonHudTooHigh", "Снизьтесь для атаки · Ctrl");
+                        if (!State.DragonBreathState.IsEmpty())
+                            return State.DragonBreathState;
+                        if (!State.Notice.IsEmpty())
+                            return State.Notice;
                         if (!State.bAttackReady)
                             return LOCTEXT("DragonHudRecovery", "Восстановление после атаки");
                         if (State.AimPoint)
                             return LOCTEXT("DragonHudTargetReady", "Цель в пределах досягаемости");
-                        if (!State.DragonBreaths)
-                            return LOCTEXT("DragonHudEmptyBreath", "Дыхание исчерпано · подлетите для удара когтями");
                         return LOCTEXT("DragonHudAim", "Наведитесь на цель · дыхание за пределами удара когтями");
-                    }).AutoWrapText(true).ColorAndOpacity(Muted)
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+                    }).AutoWrapText(true).ColorAndOpacity(Brass)
+                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                 ]
             ]
         ];
@@ -3492,7 +3514,7 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                         if (Item == Action::Attack)
                         {
                             if (State.DragonTorsoLimit)
-                                return LOCTEXT("DragonAttackHint", "Укус / дыхание");
+                                return LOCTEXT("DragonAttackHint", "Когти / дыхание");
                             if (Combat.Counter > 0.f && (State.bAttackReady || Combat.bCharging))
                                 return CombatWait(Combat.bCharging ? LOCTEXT("PersonalCounterRelease", "Отпустите для ответа")
                                     : LOCTEXT("PersonalCounterHint", "Ответьте ударом"), Combat.Counter);
@@ -4734,7 +4756,9 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             .Visibility(EVisibility::SelfHitTestInvisible)
             + SHorizontalBox::Slot().FillWidth(1.f).Padding(TAttribute<FMargin>::CreateLambda([Field]
             {
-                return FMargin(0, ReadBattleCrisis(Field) ? 82.f - CrisisCardTop : 0.f, 8.f, 0);
+                const auto& State = OfficerState(Field);
+                const float Top = State.bActive && State.bMage && !State.bTimeSpellBook ? 122.f : 82.f;
+                return FMargin(0, Top - (ReadBattleCrisis(Field) ? CrisisCardTop : 82.f), 8.f, 0);
             }))
             [
                 SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)

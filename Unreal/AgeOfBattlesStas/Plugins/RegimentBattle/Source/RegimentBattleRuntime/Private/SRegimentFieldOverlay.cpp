@@ -510,6 +510,8 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
     for (int32 Index = Followed ? -1 : 0; Index < Units.Num(); ++Index)
     {
         const auto& Card = Index < 0 ? *Followed : Units[Index];
+        if (Card.bInCommand && Battle && Battle->GetOfficerControlState().DragonTorsoLimit)
+            continue;
         if (Card.Living <= 0 || (Index >= 0 && Card.Id == Focus))
             continue;
         FVector2D Point;
