@@ -4277,6 +4277,11 @@ struct FRegimentBattleSession
             static_cast<unsigned long long>(Simulation.tick), 2 * Width[0], 2 * Width[1]);
     }
 
+    bool OfficerKeyHeld(const APlayerController& Controller, const FKey& Key) const
+    {
+        return !(bStationKeyConsumed && Key == EKeys::E) && Controller.IsInputKeyDown(Key);
+    }
+
     const battle::UnitState* NearbyStation() const
     {
         using Status = battle::ManualFieldGunStatus;
@@ -11884,7 +11889,7 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
     const bool bDragon = Officer && Officer->dragon_body_wound_limit;
     if (bDirect && bSoloFigure)
         if (const auto* Controller = GetWorld()->GetFirstPlayerController())
-            OfficerInput.RememberActions(Controller->IsInputKeyDown(
+            OfficerInput.RememberActions(Session->OfficerKeyHeld(*Controller,
                 RegimentOfficerSettings().Key(ERegimentOfficerInputAction::Attack)), false, false);
     const auto Actions = OfficerInput.ConsumeActions(bDirect);
     if (Actions.bJump && !bDragon)
@@ -11963,7 +11968,8 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
     const bool bControlHeld = Controller->IsInputKeyDown(EKeys::LeftControl) ||
         Controller->IsInputKeyDown(EKeys::RightControl);
     const bool bOrdersOpen = OfficerCommandsOpen() || Controller->WasInputKeyJustPressed(EKeys::Tab);
-    if (!Controller->IsInputKeyDown(EKeys::E))
+    const bool bStationPressed = Controller->WasInputKeyJustPressed(EKeys::E);
+    if (bStationPressed || !Controller->IsInputKeyDown(EKeys::E))
         Session->bStationKeyConsumed = false;
     const auto& World = Session->Simulation;
     const bool bLeftAlt = Controller->IsInputKeyDown(EKeys::LeftAlt) || Controller->WasInputKeyJustPressed(EKeys::LeftAlt) ||
@@ -12090,7 +12096,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         using Action = ERegimentOfficerInputAction;
         const auto Held = [&](Action Key, const FKey& Arrow)
         {
-            return int32(Controller->IsInputKeyDown(Bindings.Key(Key)) || Controller->IsInputKeyDown(Arrow));
+            return int32(Session->OfficerKeyHeld(*Controller, Bindings.Key(Key)) || Controller->IsInputKeyDown(Arrow));
         };
         Session->SpellTargetMovement = FVector2D(Held(Action::Right, EKeys::Right) - Held(Action::Left, EKeys::Left),
             Held(Action::Forward, EKeys::Up) - Held(Action::Backward, EKeys::Down));
@@ -12151,19 +12157,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         {EKeys::F, bShift ? ERegimentPlayerOrder::FollowRearRank : ERegimentPlayerOrder::Follow}, {EKeys::R, ERegimentPlayerOrder::NextRegiment},
         {EKeys::J, ERegimentPlayerOrder::CommandHold}, {EKeys::K, ERegimentPlayerOrder::WingHold}
     };
-    const auto& CameraKey = Bindings.Key(InputAction::Camera);
-    if (Controller->WasInputKeyJustPressed(CameraKey) && !ConsumedByVoice(CameraKey) && !Session->PlotOrder &&
-        !(bPilotAltitude && CameraKey == EKeys::SpaceBar) &&
-        !(OfficerCommandsOpen() && std::ranges::any_of(Keys, [&CameraKey](const auto& Entry)
-        {
-            return Entry.Key == CameraKey;
-        })))
-    {
-        ToggleOfficerView();
-        return;
-    }
-    const bool bDirectAtStart = CanDirectControlOfficer();
-    if (Controller->WasInputKeyJustPressed(EKeys::E) && CanUsePersonalOfficerInput(bViewportFocused))
+    if (bStationPressed && CanUsePersonalOfficerInput(bViewportFocused))
     {
         if (Session->Station)
         {
@@ -12185,6 +12179,19 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
             return;
         }
     }
+    const auto& CameraKey = Bindings.Key(InputAction::Camera);
+    if (!Session->Station && Controller->WasInputKeyJustPressed(CameraKey) &&
+        !ConsumedByVoice(CameraKey) && !Session->PlotOrder &&
+        !(bPilotAltitude && CameraKey == EKeys::SpaceBar) &&
+        !(OfficerCommandsOpen() && std::ranges::any_of(Keys, [&CameraKey](const auto& Entry)
+        {
+            return Entry.Key == CameraKey;
+        })))
+    {
+        ToggleOfficerView();
+        return;
+    }
+    const bool bDirectAtStart = CanDirectControlOfficer();
     if (Controller->WasInputKeyJustPressed(EKeys::Escape))
     {
         if (Session->PlotOrder)
@@ -12255,7 +12262,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         const auto& Key = Bindings.Key(Action);
         return !(bPilotAltitude && Key == EKeys::SpaceBar) && Controller->WasInputKeyJustPressed(Key);
     };
-    if (bViewportFocused && !bOrdersOpen && ActionPressed(InputAction::PickUpStandard))
+    if (!Session->Station && bViewportFocused && !bOrdersOpen && ActionPressed(InputAction::PickUpStandard))
         QueueStandardPickup();
     const bool bPrimaryPressed = ActionPressed(InputAction::Attack);
     const bool bSecondaryPressed = ActionPressed(InputAction::Parry);
@@ -12264,7 +12271,8 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         if (!CanUsePersonalOfficerInput(bViewportFocused))
             return;
         const std::array<FKey, RegimentPersonalCombat::Count> CombatKeys{
-            Bindings.Key(InputAction::Attack), Bindings.Key(InputAction::Parry),
+            Session->Station ? Bindings.StationPrimary() : Bindings.Key(InputAction::Attack),
+            Bindings.Key(InputAction::Parry),
             Bindings.Key(InputAction::Shove), Bindings.Key(InputAction::BattleCry),
             Bindings.Key(InputAction::Forward), Bindings.Key(InputAction::Backward),
             Bindings.Key(InputAction::Left), Bindings.Key(InputAction::Right)};
@@ -12284,7 +12292,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
             if (Frame.bGun && Index != RegimentPersonalCombat::Primary)
                 continue;
             const auto& Key = CombatKeys[Index];
-            Frame.Keys[Index] = {Controller->IsInputKeyDown(Key), Controller->WasInputKeyJustPressed(Key),
+            Frame.Keys[Index] = {Session->OfficerKeyHeld(*Controller, Key), Controller->WasInputKeyJustPressed(Key),
                 Controller->WasInputKeyJustReleased(Key)};
         }
         Session->PersonalInput.Sample(Frame);
@@ -12414,7 +12422,8 @@ bool FRegimentTutorialStationTest::RunTest(const FString&)
     if (!TestNotNull(TEXT("The officer has a station"), Gun))
         return false;
     TestTrue(TEXT("The initial station is within reach"), Session.NearbyStation() == Gun);
-    const FRegimentOfficerSettings Bindings;
+    auto& Bindings = RegimentOfficerSettings();
+    TGuardValue<FRegimentOfficerSettings> ResetBindings(Bindings, FRegimentOfficerSettings{});
     auto* Camera = Fixture.World->SpawnActor<ACameraActor>();
     Field->OfficerCamera = Camera;
     Field->PossessedOfficer = Officer.value;
@@ -12455,6 +12464,67 @@ bool FRegimentTutorialStationTest::RunTest(const FString&)
     Key(EKeys::LeftMouseButton, IE_Released);
     Field->QueueOfficerMotion();
     TestTrue(TEXT("A held click cannot become an officer strike on exit"), Session.PendingCommands.empty());
+
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    Key(EKeys::Q, IE_Pressed);
+    Key(EKeys::E, IE_Pressed);
+    Field->QueueOfficerMotion();
+    TestTrue(TEXT("Consuming E leaves simultaneous Q turning available"), Field->OfficerCameraYaw < 16.);
+    Key(EKeys::E, IE_Released);
+    Key(EKeys::Q, IE_Released);
+    Session.PendingCommands.clear();
+    Field->OfficerCameraYaw = 16.;
+
+    using Action = ERegimentOfficerInputAction;
+    if (!TestTrue(TEXT("Camera can be rebound to E"), Bindings.Bind(Action::TurnRight, EKeys::Z) &&
+        Bindings.Bind(Action::Camera, EKeys::E)))
+        return false;
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    TestTrue(TEXT("Contextual entry takes precedence over the camera key"), Session.Station == Gun->id);
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    TestTrue(TEXT("Contextual exit takes precedence over the camera key"), !Session.Station);
+
+    if (!TestTrue(TEXT("Movement can also be rebound to E"), Bindings.Bind(Action::Camera, EKeys::V) &&
+        Bindings.Bind(Action::Forward, EKeys::E)))
+        return false;
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    Key(EKeys::E, IE_Pressed);
+    Field->QueueOfficerMotion();
+    TestTrue(TEXT("Held exit E cannot move the officer"), !Session.Station && Session.PendingCommands.empty());
+    Key(EKeys::E, IE_Released);
+    Leader->pose.position = Gun->pose.position + battle::Vec3{0.f, 9.f, 0.f};
+    Key(EKeys::E, IE_Pressed);
+    Field->QueueOfficerMotion();
+    TestTrue(TEXT("After release E moves the officer away from the station"), Session.PendingCommands.size() == 1 &&
+        Session.PendingCommands.front().command.kind == battle::CommandKind::MoveControlledUnit);
+    Key(EKeys::E, IE_Released);
+    Leader->pose.position = Gun->pose.position + battle::Vec3{0.f, 2.f, 0.f};
+    Session.PendingCommands.clear();
+    if (!TestTrue(TEXT("E and the primary button can be assigned to attack and camera"),
+        Bindings.Bind(Action::Forward, EKeys::W) && Bindings.Bind(Action::Attack, EKeys::E) &&
+        Bindings.Bind(Action::Camera, EKeys::LeftMouseButton)))
+        return false;
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    Field->UpdateOfficerCamera(.1f);
+    Key(EKeys::LeftMouseButton, IE_Pressed);
+    Field->QueueOfficerMotion();
+    TestTrue(TEXT("E still toggles and primary still fires when attack is remapped to E"),
+        Session.Station == Gun->id && Session.PendingCommands.size() == 1 &&
+        Session.PendingCommands.front().command.kind == battle::CommandKind::FireFieldGun &&
+        Bindings.Key(Action::Attack) == EKeys::E);
+    FRegimentTutorialProgress Progress(ERegimentTutorial::Artillery, Simulation);
+    Progress.Update(Simulation, false, Session.Station);
+    TestTrue(TEXT("The lesson shows the station binding"), Progress.Status().ToString().Contains(TEXT("ЛКМ")));
+    Key(EKeys::LeftMouseButton, IE_Released);
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    Session.PendingCommands.clear();
+    Bindings = FRegimentOfficerSettings{};
     Key(EKeys::E, IE_Pressed);
     Key(EKeys::E, IE_Released);
     Gun->alive = false;
@@ -12706,18 +12776,17 @@ void ARegimentBattleField::QueueOfficerMotion()
             return;
         }
     }
-    const auto Axis = [Controller, bMovingAllowed](const FKey& Positive, const FKey& Negative, int32 Tap)
+    const auto Axis = [this, Controller, bMovingAllowed](const FKey& Positive, const FKey& Negative, int32 Tap)
     {
         if (!bMovingAllowed)
             return 0;
-        const bool bPositive = Controller->IsInputKeyDown(Positive);
-        const bool bNegative = Controller->IsInputKeyDown(Negative);
+        const bool bPositive = Session->OfficerKeyHeld(*Controller, Positive);
+        const bool bNegative = Session->OfficerKeyHeld(*Controller, Negative);
         return bPositive || bNegative ? int32(bPositive) - int32(bNegative) : Tap;
     };
     using InputAction = ERegimentOfficerInputAction;
     const auto& Bindings = RegimentOfficerSettings();
-    const int32 Turn = Session->bStationKeyConsumed && Bindings.Key(InputAction::TurnRight) == EKeys::E ? 0 :
-        Axis(Bindings.Key(InputAction::TurnRight), Bindings.Key(InputAction::TurnLeft), OfficerMotionTap.Z);
+    const int32 Turn = Axis(Bindings.Key(InputAction::TurnRight), Bindings.Key(InputAction::TurnLeft), OfficerMotionTap.Z);
     const bool bDragon = Unit->dragon_body_wound_limit > 0;
     const bool bFirstPerson = Bindings.IsFirstPerson();
     const bool bIntactMagicCircle = bool(battle::ControlledMagicCircleRegiment(World));
@@ -12750,7 +12819,7 @@ void ARegimentBattleField::QueueOfficerMotion()
         battle::Right(Yaw) * float(Strafe);
     OfficerMotionTap = FIntVector(0, 0, 0);
     const FKey& Run = Bindings.Key(InputAction::Run);
-    const bool bRunning = bOfficerRunTap || Controller->IsInputKeyDown(Run) ||
+    const bool bRunning = bOfficerRunTap || Session->OfficerKeyHeld(*Controller, Run) ||
         (Run == EKeys::LeftShift && Controller->IsInputKeyDown(EKeys::RightShift));
     bOfficerRunTap = false;
     battle::Command Command;

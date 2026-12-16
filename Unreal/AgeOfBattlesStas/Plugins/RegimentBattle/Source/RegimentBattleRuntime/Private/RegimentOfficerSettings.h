@@ -17,6 +17,12 @@ public:
 
     FRegimentOfficerSettings();
     const FKey& Key(ERegimentOfficerInputAction Action) const { return Keys[int32(Action)]; }
+    const FKey& StationPrimary() const
+    {
+        // E leaves the station, even if the officer uses it for attack on foot.
+        const auto& Attack = Key(ERegimentOfficerInputAction::Attack);
+        return Attack == EKeys::E ? EKeys::LeftMouseButton : Attack;
+    }
     bool HasBinding(const FKey& Key) const;
     bool Bind(ERegimentOfficerInputAction Action, const FKey& Key);
     float Mouse() const { return MouseMultiplier; }

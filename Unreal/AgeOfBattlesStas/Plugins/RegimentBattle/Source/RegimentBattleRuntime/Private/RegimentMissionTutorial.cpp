@@ -954,7 +954,7 @@ FText FRegimentTutorialProgress::Instruction() const
         return LOCTEXT("ArtilleryEnter", "Подойдите к отмеченному орудию и нажмите E. Камера переключится на него.");
     case EStep::ArtilleryShoot:
         return FText::Format(LOCTEXT("ArtilleryShoot", "Наведите прицел на отмеченный отряд и нажмите {0}. Зачёт после попадания. При промахе повторите. E — выйти."),
-            TutorialKey(Keys.Key(Action::Attack)));
+            TutorialKey(Keys.StationPrimary()));
     case EStep::GroupPossess:
         return LOCTEXT("ChooseGroup", "Нажмите G и возьмите офицера одной из синих групп. В списке видны его навыки и черты.");
     case EStep::GroupPanel:

@@ -1872,9 +1872,8 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         ];
 }
 
-FText OfficerKeyHint(ERegimentOfficerInputAction Item)
+FText OfficerKeyHint(const FKey& Key)
 {
-    const auto& Key = RegimentOfficerSettings().Key(Item);
     if (Key == EKeys::LeftMouseButton)
         return LOCTEXT("LeftMouseShort", "ЛКМ");
     if (Key == EKeys::RightMouseButton)
@@ -1884,6 +1883,11 @@ FText OfficerKeyHint(ERegimentOfficerInputAction Item)
     if (Key == EKeys::LeftShift || Key == EKeys::RightShift)
         return LOCTEXT("ShiftShort", "Shift");
     return Key.GetDisplayName(false);
+}
+
+FText OfficerKeyHint(ERegimentOfficerInputAction Item)
+{
+    return OfficerKeyHint(RegimentOfficerSettings().Key(Item));
 }
 
 TSharedRef<SWidget> MakeStandardPickup(TWeakObjectPtr<ARegimentBattleField> Field)
@@ -3377,7 +3381,7 @@ TSharedRef<SWidget> MakeOfficerCombatReticle(TWeakObjectPtr<ARegimentBattleField
                             return State.CombatText;
                         return State.bOperatingFieldGun && State.bAttackReady
                             ? FText::Format(LOCTEXT("ArtilleryReadyPrompt", "{0} · {1} — огонь из орудия"),
-                                State.FieldGunStatus, OfficerKeyHint(ERegimentOfficerInputAction::Attack))
+                                State.FieldGunStatus, OfficerKeyHint(RegimentOfficerSettings().StationPrimary()))
                             : State.FieldGunStatus;
                     })
                     .ColorAndOpacity_Lambda(Tint)
