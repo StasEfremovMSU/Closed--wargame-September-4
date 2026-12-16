@@ -73,6 +73,7 @@
 #include "RegimentFigureIdle.h"
 #include "RegimentFigureEquipment.h"
 #include "RegimentFieldGunFigure.h"
+#include "RegimentFieldScenery.h"
 #include "RegimentFigureLod.h"
 #include "RegimentFallenPresentation.h"
 #include "RegimentFallenArchive.h"
@@ -2342,6 +2343,11 @@ struct FRegimentBattleSession
         battle::MarchTerrain Terrain)
         : Simulation(std::move(InWorld)), bCampaign(bInCampaign)
     {
+        if (Terrain == battle::MarchTerrain::River || Terrain == battle::MarchTerrain::StirlingBridge ||
+            Terrain == battle::MarchTerrain::Bouvines)
+            for (const auto& Area : Simulation.scenario.obstacles)
+                if (Area.feature == battle::TerrainFeature::Bridge)
+                    Bridges.Emplace(Area, GetHill());
         if (Terrain == battle::MarchTerrain::Palaepaphos)
             for (const auto& Area : Simulation.scenario.obstacles)
                 if (Area.feature == battle::TerrainFeature::RedoubtRamp || Area.feature == battle::TerrainFeature::RedoubtBank)
@@ -2434,6 +2440,7 @@ struct FRegimentBattleSession
 
     battle::World Simulation;
     TArray<battle::Obstacle, TInlineAllocator<2>> PalaepaphosEarthworks;
+    TArray<FRegimentBridgeDeck, TInlineAllocator<2>> Bridges;
     const FRegimentEraFaction* Factions[2] = {};
     const FRegimentEraFaction* RosterFactions[MissionRosterCapacity] = {};
     TMap<uint64, const FRegimentEraFaction*> GroupOfficerFactions;
@@ -3268,6 +3275,9 @@ struct FRegimentBattleSession
 
     FVector WorldLocation(const battle::Vec3& Position, const FVector& Origin) const
     {
+        for (const auto& Bridge : Bridges)
+            if (const auto Surface = Bridge.Surface({100. * Position.x, 100. * Position.y}))
+                return Origin + FVector(100. * Position.x, 100. * Position.y, 100. * Position.z + *Surface);
         FVector Location = RegimentTerrainLocation(Position, Origin, GetHill());
         if (!PalaepaphosEarthworks.IsEmpty())
             Location.Z += RegimentPalaepaphosReliefCm(
@@ -4034,7 +4044,7 @@ struct FRegimentBattleSession
 
     FVector FallenGroundNormal(const FVector& Point, const FVector& Origin) const
     {
-        if (!GetHill() && PalaepaphosEarthworks.IsEmpty())
+        if (!GetHill() && PalaepaphosEarthworks.IsEmpty() && Bridges.IsEmpty())
             return FVector::UpVector;
         constexpr double Reach = 55.;
         const auto Grade = [&](const FVector& Offset)
@@ -12240,6 +12250,70 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialDeckTest, "RegimentBattle.Tutorials.CrossingDeck",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialDeckTest::RunTest(const FString&)
+{
+    using Map = battle::MarchTerrain;
+    const FVector Origin(300., 200., -50.);
+    for (auto Terrain : {Map::River, Map::StirlingBridge, Map::Bouvines})
+    {
+        battle::World World;
+        World.scenario.hill = battle::MarchHill(Terrain, {});
+        World.scenario.obstacles = battle::MarchTerrainAreas(Terrain);
+        FRegimentBattleSession Session(std::move(World), false, {}, Terrain);
+        int32 Decks = 0;
+        for (const auto& Area : Session.Simulation.scenario.obstacles)
+        {
+            if (Area.feature != battle::TerrainFeature::Bridge && Area.feature != battle::TerrainFeature::Ford)
+                continue;
+            const float X = .5f * (Area.min_x + Area.max_x);
+            const float Y = .5f * (Area.min_y + Area.max_y);
+            if (Area.feature == battle::TerrainFeature::Ford)
+            {
+                TestEqual(TEXT("The ford stays at original ground level"), Session.WorldLocation({X, Y, 0.f}, Origin).Z, Origin.Z);
+                continue;
+            }
+            ++Decks;
+            FRegimentFieldScenery Scenery;
+            if (Terrain == Map::Bouvines)
+                FRegimentBridgeDeck(Area, Session.GetHill()).Place(Scenery);
+            else
+                Scenery.Crossing({Y, .5f * (Area.max_y - Area.min_y), false});
+            const auto& Span = Scenery.Instances.FindChecked(TEXT("BridgeSpan"))[1];
+            TestTrue(TEXT("Rail posts clear the entire traversable width"),
+                Span.TransformPosition({0., 169., 0.}).Y - 100. * Y >= 50. * (Area.max_y - Area.min_y));
+            const auto Bank = [&](float Side)
+            {
+                return RegimentTerrainLocation({Side, Y, 0.f}, Origin, Session.GetHill()).Z;
+            };
+            const double MidHeight = Origin.Z + Span.TransformPosition({0., 0., 102.5}).Z;
+            const auto& Ramps = Scenery.Instances.FindChecked(TEXT("BridgeApproach"));
+            for (float Row : {Area.min_y + .15f, Y, Area.max_y - .15f})
+            {
+                battle::UnitState Figure;
+                Figure.pose.position = {X, Row, 0.f};
+                TestTrue(TEXT("The figure stands on the span, including the outer files"),
+                    FMath::Abs(Session.VisualUnitLocation(Figure, Origin).Z - MidHeight) < 1.);
+                for (float Side : {-1.f, 1.f})
+                {
+                    const float Edge = Side < 0.f ? Area.min_x : Area.max_x;
+                    const auto Z = [&](float Offset) { return Session.WorldLocation({Edge + Side * Offset, Row, 0.f}, Origin).Z; };
+                    const auto& Ramp = Ramps[Side < 0.f ? 0 : 1];
+                    const double RampCenter = Origin.Z + Ramp.TransformPosition({0., 0., 58.25}).Z;
+                    TestTrue(TEXT("Both ramps join the deck and follow the bank without inverted boards"),
+                        Ramp.GetScale3D().Z > 0. && Z(0.f) > Bank(Edge) + 50. &&
+                        FMath::Abs(Z(.01f) - Z(-.01f)) < 2. && FMath::Abs(Z(1.45f) - RampCenter) < 1. &&
+                        FMath::Abs(Z(2.9f) - Bank(Edge + Side * 2.9f)) < 6.);
+                }
+            }
+        }
+        TestTrue(TEXT("The map has a physical bridge"), Decks > 0);
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVoiceOrdersInputContextTest, "RegimentBattle.VoiceOrders.InputContext",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

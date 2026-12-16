@@ -868,36 +868,6 @@ TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::Ma
     return Batches;
 }
 
-void AddBouvinesBridge(FRegimentFieldScenery& Scenery, const battle::Obstacle& Area,
-    FRegimentFieldScenery::FHeight Height)
-{
-    const double Start = Cm * Area.min_x, End = Cm * Area.max_x;
-    const double Y = Cm * .5 * (Area.min_y + Area.max_y);
-    constexpr int32 Spans = 3;
-    const double Span = (End - Start) / Spans;
-    const double Width = FMath::Min(475., Cm * .34 * (Area.max_y - Area.min_y));
-    const double West = Height({Start, Y}), East = Height({End, Y});
-    for (int32 Index = 0; Index < Spans; ++Index)
-    {
-        const double T = (Index + .5) / Spans;
-        const double X = FMath::Lerp(Start, End, T);
-        Scenery.Place(TEXT("BridgeSpan"), {X, Y, FMath::Lerp(West, East, T) + 22.}, 0.,
-            {Span / 400., Width / 365., .54});
-        if (Index > 0)
-        {
-            const double PierX = Start + Index * Span;
-            const double PierZ = FMath::Lerp(West, East, double(Index) / Spans);
-            Scenery.Place(TEXT("BridgeSupport"), {PierX, Y, PierZ}, 0., {1., Width / 365., .72});
-        }
-    }
-    for (const double Side : {-1., 1.})
-    {
-        const double X = (Side < 0. ? Start : End) + Side * 131.;
-        Scenery.Place(TEXT("BridgeApproach"), {X, Y, Height({X, Y}) + 12.}, Side < 0. ? 0. : 180.,
-            {.71, Width / 380., .47});
-    }
-}
-
 void DressKalkaWoods(FRegimentFieldScenery& Scenery, battle::MarchField Field,
     std::span<const battle::Obstacle> Areas, FRegimentFieldScenery::FHeight Height)
 {
@@ -1011,7 +981,7 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         {
         case T::Bridge:
             if (Scenery && Terrain == battle::MarchTerrain::Bouvines)
-                AddBouvinesBridge(*Scenery, Area, [&](const FVector2D& P) { return Ground(P.X, P.Y); });
+                FRegimentBridgeDeck(Area, Hill ? &*Hill : nullptr).Place(*Scenery);
             break;
         case T::Forest:
         {
@@ -2062,7 +2032,7 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
     const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
     bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false,
-    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None)
+    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None, bool bPracticeField = false)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -2450,7 +2420,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     if (bFieldScenery)
     {
         const bool bSaltFlat = RingSite == ERegimentRingMapScenery::SaltPillars;
-        if (!bSaltFlat)
+        if (!bSaltFlat && !bPracticeField)
             Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
         AddRegimentRingExteriorScenery(Result.Scenery, RingSite, HalfExtent, RenderedHeight);
         if (!bSaltFlat)
@@ -4257,13 +4227,13 @@ struct FRegimentMarchBoard::FScene
     }
 
     void SetTerrain(battle::MarchTerrain Choice, const battle::MarchField& Field, const FGuid& MissionId = {},
-        TConstArrayView<battle::Obstacle> PaintedTerrain = {})
+        TConstArrayView<battle::Obstacle> PaintedTerrain = {}, bool bPracticeField = false)
     {
         AActor* Actor = Owner.Get();
         using S = ERegimentRingMapScenery;
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
         if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite && Terrain.Root.IsValid() &&
-            ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
+            bPracticeField == bActivePracticeField && ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
             (PaintedTerrain.IsEmpty() || std::equal(ActivePaintedTerrain.GetData(),
                 ActivePaintedTerrain.GetData() + ActivePaintedTerrain.Num(), PaintedTerrain.GetData()))))
             return;
@@ -4278,6 +4248,7 @@ struct FRegimentMarchBoard::FScene
         ActiveTerrain = Choice;
         ActiveField = Field;
         ActiveRingSite = RingSite;
+        bActivePracticeField = bPracticeField;
         ActivePaintedTerrain.Reset();
         if (!PaintedTerrain.IsEmpty())
             ActivePaintedTerrain.Append(PaintedTerrain.GetData(), PaintedTerrain.Num());
@@ -4447,7 +4418,7 @@ struct FRegimentMarchBoard::FScene
                 PlantMeadow(&Mesh);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
-                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
+                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite, bPracticeField), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
@@ -4678,6 +4649,7 @@ struct FRegimentMarchBoard::FScene
     bool bStockMap = false;
     FBoardVisual RoutePreview;
     TArray<FMarchBoardRouteSegment> RouteSegments;
+    bool bActivePracticeField = false;
     battle::MarchTerrain ActiveTerrain = battle::MarchTerrain::River;
     battle::MarchField ActiveField;
     TArray<battle::Obstacle> ActivePaintedTerrain;
@@ -4711,9 +4683,9 @@ TUniquePtr<FRegimentMarchBoard> FRegimentMarchBoard::CreateStandalone(AActor& Ow
 }
 
 void FRegimentMarchBoard::SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId,
-    TConstArrayView<battle::Obstacle> PaintedTerrain)
+    TConstArrayView<battle::Obstacle> PaintedTerrain, bool bPracticeField)
 {
-    Scene->SetTerrain(Terrain, Field, MissionId, PaintedTerrain);
+    Scene->SetTerrain(Terrain, Field, MissionId, PaintedTerrain, bPracticeField);
 }
 
 bool FRegimentMarchBoard::HasDaykanScenery() const
@@ -6064,6 +6036,22 @@ bool FRegimentSekigaharaValleyTest::RunTest(const FString&)
     TestTrue(TEXT("The slopes have tree cover within the original exterior instance budget"),
         GroveInstances > 0 && GroveInstances <= 140);
     return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPracticeHorizonTest, "RegimentBattle.Tutorials.PracticeHorizon",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPracticeHorizonTest::RunTest(const FString&)
+{
+    for (bool bPractice : {false, true})
+    {
+        const auto Surroundings = MakeSurroundingLandscape(battle::MarchTerrain::OpenField, {12000., 4500.},
+            nullptr, {}, false, false, false, true, ERegimentRingMapScenery::None, bPractice);
+        for (const FName Mesh : {FName(TEXT("CliffLedge")), FName(TEXT("CliffCorner"))})
+            TestEqual(TEXT("Only the ordinary map has the cliff assembly"),
+                Surroundings.Scenery.Instances.Contains(Mesh), !bPractice);
+    }
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSceneryKitTest, "RegimentBattle.Presentation.FieldScenery",

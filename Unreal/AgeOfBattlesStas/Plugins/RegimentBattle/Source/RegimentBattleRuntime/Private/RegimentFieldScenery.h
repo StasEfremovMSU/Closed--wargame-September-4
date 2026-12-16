@@ -7,6 +7,20 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
 THIRD_PARTY_INCLUDES_END
 
+struct FRegimentFieldScenery;
+
+// One profile for the board meshes, moving figures and the officer camera, in local centimetres.
+struct FRegimentBridgeDeck
+{
+    explicit FRegimentBridgeDeck(const battle::Obstacle& Area, const battle::TerrainHill* Hill);
+    void Place(FRegimentFieldScenery& Scenery) const;
+    TOptional<double> Surface(const FVector2D& Point) const;
+
+private:
+    double Start, End, CenterY, WidthScale;
+    double West, East, WestFoot, EastFoot;
+};
+
 // Locations and mesh pivots are in board-local centimetres; the simulation owns all collision.
 struct FRegimentFieldScenery
 {

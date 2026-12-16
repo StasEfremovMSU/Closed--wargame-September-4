@@ -307,16 +307,71 @@ void FRegimentFieldScenery::Crossing(const battle::MarchCrossing& Opening)
         Place(TEXT("Ford"), {0, Y, -19.}, 90., {Width / 600., Channel / 550., .48});
         return;
     }
-    const double WidthScale = Width / 365.;
+    const battle::Obstacle Area{-battle::MarchRiverHalfWidth, Opening.y - Opening.half_width,
+        battle::MarchRiverHalfWidth, Opening.y + Opening.half_width, false, Feature::Bridge};
+    FRegimentBridgeDeck(Area, nullptr).Place(*this);
+}
+
+namespace
+{
+// BridgeSpan has a 102.5 cm walking surface and the inner faces of the rail posts are 338 cm apart.
+// BridgeApproach rises 97 cm in local mesh space before scaling.
+constexpr double SpanScaleZ = .53;
+constexpr double DeckRise = 102.5 * SpanScaleZ;
+constexpr double RampLength = 290.;
+}
+
+FRegimentBridgeDeck::FRegimentBridgeDeck(const battle::Obstacle& Area, const battle::TerrainHill* Hill)
+    : Start(100. * Area.min_x), End(100. * Area.max_x), CenterY(50. * (Area.min_y + Area.max_y)),
+      WidthScale(100. * (Area.max_y - Area.min_y) / 330.)
+{
+    const auto Ground = [&](double X)
+    {
+        return Hill ? 100. * battle::HillHeight(*Hill, {float(X / 100.), float(CenterY / 100.), 0.f}) : 0.;
+    };
+    West = Ground(Start) + DeckRise;
+    East = Ground(End) + DeckRise;
+    WestFoot = Ground(Start - RampLength);
+    EastFoot = Ground(End + RampLength);
+}
+
+TOptional<double> FRegimentBridgeDeck::Surface(const FVector2D& Point) const
+{
+    if (Point.X < Start - RampLength || Point.X > End + RampLength ||
+        FMath::Abs(Point.Y - CenterY) > 190. * WidthScale)
+        return {};
+    if (Point.X < Start)
+        return FMath::Lerp(West, WestFoot, (Start - Point.X) / RampLength);
+    if (Point.X > End)
+        return FMath::Lerp(East, EastFoot, (Point.X - End) / RampLength);
+    return FMath::Lerp(West, East, (Point.X - Start) / (End - Start));
+}
+
+void FRegimentBridgeDeck::Place(FRegimentFieldScenery& Scenery) const
+{
     constexpr int32 Spans = 3;
-    constexpr double Span = Channel / Spans;
+    const FVector A(Start, CenterY, West), B(End, CenterY, East);
+    const auto Rotation = (B - A).Rotation();
+    const auto Offset = Rotation.RotateVector(FVector(0., 0., DeckRise));
+    const FVector Scale((B - A).Length() / (400. * Spans), WidthScale, SpanScaleZ);
+    auto& Deck = Scenery.Instances.FindOrAdd(TEXT("BridgeSpan"));
     for (int32 I = 0; I < Spans; ++I)
-        Place(TEXT("BridgeSpan"), {(I + .5) * Span - Channel * .5, Y, 0.}, 0., {Span / 400., WidthScale, .53});
+        Deck.Emplace(Rotation, FMath::Lerp(A, B, (I + .5) / Spans) - Offset, Scale);
     for (int32 I = 0; I <= Spans; ++I)
-        Place(TEXT("BridgeSupport"), {I * Span - Channel * .5, Y, -5.}, 0., {1., WidthScale, .67});
+        Scenery.Place(TEXT("BridgeSupport"), FMath::Lerp(A, B, double(I) / Spans) - FVector(0., 0., 61.),
+            0., {1., WidthScale, .67});
     for (const double Side : {-1., 1.})
-        Place(TEXT("BridgeApproach"), {Side * (Channel * .5 + 145.), Y, 0.}, Side < 0 ? 0. : 180.,
-              {.725, Width / 380., .52});
+    {
+        const auto& Bank = Side < 0. ? A : B;
+        const double Foot = Side < 0. ? WestFoot : EastFoot;
+        // On compact Bouvines maps a steep bank can be higher than the span.
+        // Reverse the approach instead of turning its boards upside down.
+        const bool bRisesToDeck = Bank.Z >= Foot;
+        const double RiseScale = FMath::Max(.01, FMath::Abs(Bank.Z - Foot) / 97.);
+        Scenery.Place(TEXT("BridgeApproach"),
+            {Bank.X + Side * RampLength * .5, CenterY, FMath::Min(Foot, Bank.Z) - 9.75 * RiseScale},
+            (Side < 0.) == bRisesToDeck ? 0. : 180., {RampLength / 400., WidthScale, RiseScale});
+    }
 }
 
 bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
