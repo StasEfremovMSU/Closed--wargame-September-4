@@ -957,7 +957,7 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
     if (r.following_officer) {
         j["following_officer"] = r.following_officer;
         j["follow_replan_tick"] = r.follow_replan_tick;
-        if (r.follow_position == RegimentFollowPosition::RearRank)
+        if (r.follow_position != RegimentFollowPosition::BehindOfficer)
             j["follow_position"] = r.follow_position;
     }
     if (r.cavalry_phase != CavalryPhase::None)

@@ -377,6 +377,21 @@ bool FRegimentRearRankOrderTest::RunTest(const FString&)
     if (!TestEqual(TEXT("Repeating the current mode queues its stop"), Pending.size(), size_t(3)))
         return false;
     TestFalse(TEXT("The stop packet disables following"), Pending.back().command.follow_enabled);
+
+    Pending.clear();
+    Queue(ERegimentPlayerOrder::Follow);
+    if (!TestEqual(TEXT("Front command queues at the first row"), Pending.size(), size_t(1)))
+        return false;
+    const auto Started = battle::Step(World, Pending, {}, Navigation);
+    if (!TestTrue(TEXT("Front command is applied"), bool(Started)))
+        return false;
+    const auto* Led = battle::FindRegiment(World, Regiment);
+    TestTrue(TEXT("The near officer occupies the first row"), Led->follow_position == battle::RegimentFollowPosition::FrontRank);
+    Pending.clear();
+    Queue(ERegimentPlayerOrder::Follow);
+    if (!TestEqual(TEXT("F from an occupied front rank queues one command"), Pending.size(), size_t(1)))
+        return false;
+    TestFalse(TEXT("F releases an occupied front rank"), Pending.back().command.follow_enabled);
     return !HasAnyErrors();
 }
 

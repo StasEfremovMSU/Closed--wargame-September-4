@@ -592,8 +592,8 @@ Result<World> Restore(const Snapshot &s) {
     }
     const RegimentState *following = nullptr;
     for (const auto &r : w.regiments) {
-        if (r.follow_position > RegimentFollowPosition::RearRank ||
-            (r.follow_position == RegimentFollowPosition::RearRank && !r.following_officer))
+        if (r.follow_position > RegimentFollowPosition::FrontRank ||
+            (r.follow_position != RegimentFollowPosition::BehindOfficer && !r.following_officer))
             return bad("invalid regiment follow position");
         if (!r.following_officer && !r.follow_replan_tick)
             continue;
@@ -604,7 +604,7 @@ Result<World> Restore(const Snapshot &s) {
         following = &r;
     }
     if (const auto *officer = FindUnit(w, w.controlled); officer && officer->rear_rank_march &&
-        (!following || following->follow_position != RegimentFollowPosition::RearRank))
+        (!following || following->follow_position == RegimentFollowPosition::BehindOfficer))
         return bad("rear march intent without rear command");
     return {Status::Ok, std::move(w), {}};
 }
@@ -1131,6 +1131,8 @@ uint64_t StateHash(const World &w) {
             h.n(r.follow_replan_tick);
             if (r.follow_position == RegimentFollowPosition::RearRank)
                 h.text("rear rank follow");
+            else if (r.follow_position == RegimentFollowPosition::FrontRank)
+                h.text("front rank follow");
         }
         if (r.melee_engaged || r.skirmishers_enabled) {
             h.text("regiment engagement");

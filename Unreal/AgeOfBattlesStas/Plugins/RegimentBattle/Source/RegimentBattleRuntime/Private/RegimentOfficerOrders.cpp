@@ -85,7 +85,10 @@ std::optional<battle::RegimentFollowPosition> IntendedFollow(const battle::World
     if (Packet != Pending.rend())
         return Packet->command.regiment == Regiment.id && Packet->command.follow_enabled
             ? std::optional(Packet->command.follow_position) : std::nullopt;
-    return Regiment.following_officer == Officer ? std::optional(Regiment.follow_position) : std::nullopt;
+    if (Regiment.following_officer != Officer)
+        return std::nullopt;
+    return Regiment.follow_position == battle::RegimentFollowPosition::FrontRank
+        ? battle::RegimentFollowPosition::BehindOfficer : Regiment.follow_position;
 }
 
 float SightRadius(const battle::World& World, battle::OfficerId Officer)
@@ -726,8 +729,18 @@ FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battl
     else if (bFollowing)
     {
         Result.Follow = ERegimentFollowStatus::Active;
-        Result.Activity = Regiment.follow_position == battle::RegimentFollowPosition::RearRank
-            ? LOCTEXT("ActivityRearFollow", "Командование из задней шеренги") : LOCTEXT("ActivityFollow", "Следует за вами");
+        switch (Regiment.follow_position)
+        {
+        case battle::RegimentFollowPosition::FrontRank:
+            Result.Activity = LOCTEXT("ActivityFrontFollow", "Командование из первой шеренги");
+            break;
+        case battle::RegimentFollowPosition::RearRank:
+            Result.Activity = LOCTEXT("ActivityRearFollow", "Командование из задней шеренги");
+            break;
+        default:
+            Result.Activity = LOCTEXT("ActivityFollow", "Следует за вами");
+            break;
+        }
     }
     else
     {
@@ -1422,8 +1435,10 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
         SetFollow(!bStopFollow, RequestedFollow);
         if (bStopFollow)
             return LOCTEXT("FollowStopped", "Следование отменено.");
+        if (Order == ERegimentPlayerOrder::Follow && battle::CanEnterFrontRank(World, *Regiment, *Officer))
+            return LOCTEXT("FollowFrontStarted", "Займите первую шеренгу со свитой. Клавиша движения вперёд ведёт полк.");
         return Order == ERegimentPlayerOrder::FollowRearRank
-            ? LOCTEXT("FollowRearStarted", "Полк займёт строй перед вами. Нажмите клавишу движения вперёд, чтобы начать марш.")
+            ? LOCTEXT("FollowRearStarted", "Полк подведёт заднюю шеренгу к вам и свите. Клавиша движения вперёд ведёт полк.")
             : LOCTEXT("FollowStarted", "Приказано следовать за офицером.");
 
     case ERegimentPlayerOrder::Skirmishers:

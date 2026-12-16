@@ -763,7 +763,10 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     if (!regiment || Team(blocker) != regiment->team)
         return std::nullopt;
     const bool same_formation = blocker.regiment == u.regiment;
-    const bool own_detour = refiling && same_formation && IsReformingMember(blocker);
+    const bool command_file = refiling && regiment->following_officer &&
+        regiment->follow_position != RegimentFollowPosition::BehindOfficer;
+    const bool passing_commander = command_file && blocker.id == regiment->following_officer;
+    const bool own_detour = refiling && same_formation && (IsReformingMember(blocker) || passing_commander);
     const bool changing_ranks = regiment->rank_layout != RankPriority::Automatic &&
         regiment->formation.shape == FormationShape::Rectangle && u.control == ControlMode::FormationControlled &&
         !u.skirmisher && !u.skirmisher_returning;
@@ -777,8 +780,8 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     if (const auto *other = Regiment(blocker)) {
         const bool passing_ranks = !same_formation && UsesAlliedGroundPassage(world_, *regiment) &&
             RectanglesOverlap(regiment->pose, Footprint(*regiment), other->pose, Footprint(*other));
-        if (!world_.scenario.rules.regiment_tactics ||
-            blocker.control == ControlMode::PlayerControlled || blocker.platform != BattlePlatform::None ||
+        if ((!world_.scenario.rules.regiment_tactics && !command_file) ||
+            (blocker.control == ControlMode::PlayerControlled && !passing_commander) || blocker.platform != BattlePlatform::None ||
             u.platform != BattlePlatform::None || !HoldsContact(*regiment) || !HoldsContact(*other) ||
             regiment->melee_engaged || other->melee_engaged ||
             (!same_formation && !SeparatedFromLine(u, *regiment) && !SeparatedFromLine(blocker, *other) &&

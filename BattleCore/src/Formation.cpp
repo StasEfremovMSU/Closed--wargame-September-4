@@ -308,11 +308,61 @@ FormationFootprint Footprint(const FormationSpec &formation, uint32_t count) {
             float(rows - 1) * spacing + body_width};
 }
 
+namespace {
+bool HasRectangularFiles(const RegimentState &r) {
+    return r.formation.shape == FormationShape::Rectangle && !r.wall_detachment &&
+           !r.fortress_transit && !r.flight_capable && !r.loose_skirmish && !r.autonomous_single_figure;
+}
+
+bool HasCommandFiles(const RegimentState &r) {
+    return r.following_officer && r.follow_position != RegimentFollowPosition::BehindOfficer &&
+           !r.panic && HasRectangularFiles(r);
+}
+
+struct CommandGrid {
+    FormationSpec formation;
+    uint32_t count{}, middle{};
+};
+
+CommandGrid RankGrid(const RegimentState &r) {
+    const auto members = r.slots.empty() ? r.units.size() : r.slots.size();
+    const bool guest = r.following_officer && std::ranges::find(r.units, r.following_officer) == r.units.end();
+    const auto count = uint32_t(members + unsigned(guest));
+    auto formation = r.formation;
+    // Keep a narrow column's command group abreast within its swept navigation footprint.
+    formation.columns = std::min(count, std::max(3u, formation.columns));
+    formation.slot_stagger = 0.f;
+    return {formation, count, formation.columns ? (formation.columns - 1) / 2 : 0};
+}
+} // namespace
+
+Pose RankCommandPost(const RegimentState &r, RegimentFollowPosition position) {
+    const bool rear = position == RegimentFollowPosition::RearRank;
+    if (!HasRectangularFiles(r)) {
+        const float reach = Footprint(r).depth_m * .5f + std::max(.25f, r.formation.body_radius_m) + .30f;
+        return {r.pose.position + Forward(r.pose.yaw) * (rear ? -reach : reach), r.pose.yaw};
+    }
+    const auto grid = RankGrid(r);
+    const auto footprint = Footprint(grid.formation, grid.count);
+    const float depth = footprint.depth_m * .5f - grid.formation.body_radius_m;
+    const float file = (float(grid.middle) - .5f * (float(grid.formation.columns) - 1.f)) * grid.formation.spacing_m;
+    return {r.pose.position + Forward(r.pose.yaw) * (rear ? -depth : depth) + Right(r.pose.yaw) * file, r.pose.yaw};
+}
+
 FormationFootprint Footprint(const RegimentState &r) {
+    if (HasCommandFiles(r)) {
+        const auto grid = RankGrid(r);
+        return Footprint(grid.formation, grid.count);
+    }
     return Footprint(r.formation, uint32_t(r.slots.empty() ? r.units.size() : r.slots.size()));
 }
 
 bool IsFormationFrontRank(const RegimentState &regiment, const UnitState &unit) {
+    if (HasCommandFiles(regiment) && unit.slot_index < regiment.slots.size()) {
+        const auto depth = Dot(regiment.slots[unit.slot_index].position - regiment.pose.position, Forward(regiment.pose.yaw));
+        const auto front = Footprint(regiment).depth_m * .5f - regiment.formation.body_radius_m;
+        return depth > front - .5f * regiment.formation.spacing_m;
+    }
     if (HasOutwardRanks(regiment.formation.shape)) {
         const auto count = uint32_t(regiment.slots.size());
         if (unit.slot_index >= count)
@@ -1007,6 +1057,8 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
     if (changed_layout)
         r->march_lane.reset();
     if (changed_shape) {
+        if (r->follow_position == RegimentFollowPosition::FrontRank && s.shape != FormationShape::Rectangle)
+            ClearRegimentFollowing(w, r->following_officer);
         r->brace_ready_tick = 0;
         r->braced = false;
         r->charge_runup_m = 0.f;
@@ -1180,7 +1232,7 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderT
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r) {
     const float speed = FormationSpeedAtPace(w, r, r.ai_action, PaceMultiplier(w, r), SynchronizedMarch(r));
-    if (!r.panic && r.follow_position == RegimentFollowPosition::RearRank)
+    if (!r.panic && r.follow_position != RegimentFollowPosition::BehindOfficer)
         if (const auto *officer = FindUnit(w, r.following_officer); officer && officer->alive) {
             const float sustainable = std::min(speed, .85f * officer->speed);
             return officer->rear_rank_march ? std::min(sustainable, Length(officer->desired_velocity))
@@ -1668,7 +1720,10 @@ std::vector<RegimentEscort> RegimentEscorts(const World &w) {
     if (!w.command_state)
         return {};
     const auto &hierarchy = w.command_state->hierarchy;
-    const auto *rear_rank = ReadyRearRankRegiment(w);
+    const auto active_rank = std::ranges::find_if(w.regiments, [](const auto &r) {
+        return HasCommandFiles(r);
+    });
+    const auto *rear_rank = active_rank != w.regiments.end() ? &*active_rank : ReadyRearRankRegiment(w);
     if (!w.scenario.rules.local_player_signals && !rear_rank)
         return {};
     const auto officer = [&](OfficerId id) -> const OfficerSpec * {
@@ -1713,6 +1768,50 @@ std::vector<RegimentEscort> RegimentEscorts(const World &w) {
         escort.row = float(rows[escort.side > 0.f]++);
     }
     return escorts;
+}
+
+// Assign the command group real posts and move the displaced soldiers into the vacated files.
+// The permanent slot indices stay intact, so releasing the officer restores the original formation.
+void SetCommandFiles(World &w, RegimentState &r, std::span<const RegimentEscort> escorts) {
+    const auto grid = RankGrid(r);
+    auto posts = BuildFormationSlots(grid.formation, r.pose, grid.count);
+    uint32_t first = 0;
+    if (r.follow_position == RegimentFollowPosition::RearRank) {
+        const auto columns = grid.formation.columns;
+        first = (grid.count - 1) / columns * columns;
+        // A short final row borrows its missing files from the front row.
+        const auto forward = Forward(r.pose.yaw);
+        for (uint32_t file = grid.count - first; file < columns; ++file) {
+            const auto displacement = float(first / columns) * grid.formation.spacing_m;
+            posts[file].position = posts[file].position - forward * displacement;
+        }
+    }
+    const auto command_file = [&](uint32_t file) {
+        return first + file < grid.count ? first + file : file;
+    };
+    // A guest officer contributes a virtual final owner and leaves every soldier with a real post.
+    auto *officer = FindUnit(w, r.following_officer);
+    const auto commander = officer->regiment == r.id ? officer->slot_index : uint32_t(r.slots.size());
+    std::vector<uint32_t> owners(grid.count);
+    std::iota(owners.begin(), owners.end(), 0u);
+    const auto reserve = [&](uint32_t owner, uint32_t file) {
+        const auto current = std::ranges::find(owners, owner);
+        if (current != owners.end())
+            std::iter_swap(current, owners.begin() + file);
+    };
+    reserve(commander, command_file(grid.middle));
+    uint32_t left = grid.middle, right = grid.middle + 1;
+    for (const auto &escort : escorts) {
+        if (left == 0 && right >= grid.formation.columns)
+            break;
+        const auto file = (escort.side > 0 && right < grid.formation.columns) || left == 0 ? right++ : --left;
+        reserve(escort.member->slot_index, command_file(file));
+    }
+    for (uint32_t i = 0; i < grid.count; ++i)
+        if (owners[i] < r.slots.size())
+            r.slots[owners[i]] = posts[i];
+    if (officer->regiment == r.id)
+        officer->slot = r.slots[commander];
 }
 
 Pose EscortStation(const World &w, const RegimentState &r, const UnitState &member,
@@ -2560,9 +2659,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             float movement_budget = speed * dt;
             float wheel_radius = 0.f;
             float rank_budget = movement_budget;
-            if (!r.panic && r.follow_position == RegimentFollowPosition::RearRank) {
-                const float post_radius = Distance(r.pose.position, RearRankCommandPost(r).position);
-                turn_limit = std::min(turn_limit, movement_budget / post_radius);
+            if (!r.panic && r.follow_position != RegimentFollowPosition::BehindOfficer) {
+                const float post_radius = Distance(r.pose.position, RankCommandPost(r, r.follow_position).position);
+                if (post_radius > .001f)
+                    turn_limit = std::min(turn_limit, movement_budget / post_radius);
             }
             if (regiment_tactics && !r.panic && speed > 0.f && requested_turn != 0.f) {
                 const auto footprint = Footprint(r);
@@ -2758,7 +2858,11 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             r.fatigue = std::min(1.f, r.fatigue + .025f * dt);
         if (regiment_tactics && !locked && r.pose == previous)
             r.fatigue = std::max(0.f, r.fatigue - .025f * dt);
-        SetFormationSlots(r.slots, r.formation, r.pose, uint32_t(r.slots.size()), regiment_tactics && r.panic);
+        const bool command_files = !locked && !deploying && !withdrawing && HasCommandFiles(r);
+        if (command_files)
+            SetCommandFiles(w, r, escorts);
+        else
+            SetFormationSlots(r.slots, r.formation, r.pose, uint32_t(r.slots.size()), regiment_tactics && r.panic);
         if (previous_waypoint < r.route.size() && r.waypoint == r.route.size() &&
             !locked && !deploying && !withdrawing && IsHorseCavalry(lead))
             ReformMountedMarchRanks(w, r);
@@ -2791,7 +2895,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                                   !r.following_officer && r.pose.position == previous.position;
         const bool back_step = evading || (regiment_tactics && r.ai_action == OrderType::FallBack &&
             !r.panic && r.order && PreserveFallbackFacing(w, r, r.order->point));
-        const bool yield_for_officer = contact && !locked && !r.panic && !withdrawing &&
+        const bool yield_for_officer = contact && !command_files && !locked && !r.panic && !withdrawing &&
             contact->CanYieldForOfficer(r);
         const bool can_rejoin_across_allies = contact && !locked && !deploying && !withdrawing &&
             UsesAlliedGroundPassage(w, r, true);
@@ -2861,13 +2965,13 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             if (contact && contact->HoldForWindup(*u))
                 continue;
             const auto from = u->pose.position;
-            const auto station = escort ? EscortStation(w, r, *u, *escort) : u->slot;
+            const auto station = escort && !command_files ? EscortStation(w, r, *u, *escort) : u->slot;
             const bool returning = u->control == ControlMode::Returning || r.pose == previous;
             const float slot_scale = !escort && !yield_for_officer && !locked && !deploying && !back_step
                 ? (returning || voice_close ? reform_scale : march_scale) : 1.f;
             float refill_speed = mobility * RankRefillSpeed(*u, pace * slot_scale, fatigue_factor, disordered,
                                                            1.f - .35f * r.artillery_pressure);
-            if (escort && station != u->slot && contact) {
+            if (escort && !command_files && station != u->slot && contact) {
                 const float escort_speed = escort->leader->control == ControlMode::PlayerControlled
                     ? u->speed * 1.1f * fatigue_factor * mobility : refill_speed;
                 contact->AdvanceEscort(*u, station, escort_speed, dt);
@@ -2995,7 +3099,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 !IsSiegeEngine(u->platform) ? refill_speed : 0.f;
             if (!contact)
                 u->pose.position = destination;
-            else if (refiling && !escort && goal == u->slot.position)
+            else if ((command_files || (refiling && !escort)) && goal == u->slot.position)
                 u->pose.position = contact->ConstrainToPost(*u, destination, bypass_speed, move_time, escorts);
             else
                 u->pose.position = contact->Constrain(*u, destination, bypass_speed, move_time);

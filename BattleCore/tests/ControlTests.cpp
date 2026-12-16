@@ -848,7 +848,7 @@ TEST_CASE("control.rear_rank_command_moves_the_ranks_ahead_and_halts_on_release"
     for (int i = 0; i < 180; ++i)
         REQUIRE(Step(world, {}, {}, nav));
     const auto &officer = *FindUnit(world, {1});
-    REQUIRE(regiment.pose.position.x > officer.pose.position.x + .5f);
+    REQUIRE(regiment.pose.position.x == doctest::Approx(officer.pose.position.x).epsilon(.005));
     CHECK(std::abs(regiment.pose.position.y - officer.pose.position.y) < .25f);
 
     Command move;
@@ -861,7 +861,7 @@ TEST_CASE("control.rear_rank_command_moves_the_ranks_ahead_and_halts_on_release"
     for (int i = 0; i < 60; ++i)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(regiment.pose.position.x > start.x + 2.f);
-    CHECK(regiment.pose.position.x > officer.pose.position.x + .5f);
+    CHECK(regiment.pose.position.x == doctest::Approx(officer.pose.position.x).epsilon(.005));
     CHECK(IsRearRankMarching(world, regiment));
     const test::TempDir dir;
     const auto snapshot_path = dir.path / "rear-rank.json";
@@ -890,16 +890,19 @@ TEST_CASE("control.rear_rank_command_moves_the_ranks_ahead_and_halts_on_release"
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(regiment.pose == halt);
 
+    // With a single rank both command posts coincide. Step forward to request distance-follow.
+    REQUIRE(SetExternalPose(world, {1}, {officer.pose.position + Vec3{3.f, 0, 0}, 0}, world.tick) == Status::Ok);
     REQUIRE(ApplyControlCommand(world, Follow({1}, {1})) == Status::Ok);
     for (int i = 0; i < 220; ++i)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(regiment.pose.position.x < officer.pose.position.x - 1.f);
 }
 
-TEST_CASE("control.rear_rank_command_wheels_without_forward_motion_and_staff_keep_the_command_row") {
-    auto scenario = test::Duel(9);
+namespace {
+Scenario OfficerAndStaff(unsigned count, unsigned columns) {
+    auto scenario = test::Duel(count);
     scenario.rules.local_player_signals = scenario.rules.local_melee = true;
-    scenario.regiments[0].formation = {3, 1.1f, .25f};
+    scenario.regiments[0].formation = {columns, 1.1f, .25f};
     scenario.regiments[1].pose.position.x = 70.f;
     for (auto &unit : scenario.units)
         unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
@@ -921,6 +924,106 @@ TEST_CASE("control.rear_rank_command_wheels_without_forward_motion_and_staff_kee
     hierarchy.officers.push_back(profile);
     hierarchy.support = {{{11}, {2}, command::SupportDuty::StandardBearer},
                          {{12}, {2}, command::SupportDuty::Musician}};
+    return scenario;
+}
+} // namespace
+
+TEST_CASE("control.command_group_occupies_real_front_and_rear_files_while_turning_and_walking") {
+    bool last = false;
+    unsigned count = 15;
+    SUBCASE("first rank") {}
+    SUBCASE("last rank") { last = true; }
+    SUBCASE("short final row") { last = true; count = 12; }
+    SUBCASE("one row") { count = 5; }
+    auto created = CreateWorld(OfficerAndStaff(count, 5), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &r = *FindRegiment(world, {1});
+    auto &officer = *FindUnit(world, {1});
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    const float depth = count == 5 ? 0.f : last ? -1.1f : 1.1f;
+    REQUIRE(SetExternalPose(world, officer.id, {r.pose.position + Vec3{depth * 1.3f, 0, 0}, 0}, world.tick) == Status::Ok);
+    auto follow = Follow(officer.id, r.id);
+    if (last)
+        follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    const FlatNavigationService nav;
+    const auto advance = [&](int steps) {
+        for (int i = 0; i < steps; ++i)
+            REQUIRE(Step(world, {}, {}, nav));
+    };
+    const auto check_rank = [&] {
+        const auto forward = Forward(r.pose.yaw), right = Right(r.pose.yaw);
+        for (const auto [id, file] : {std::pair{1u, 0.f}, {2u, 1.1f}, {3u, -1.1f}}) {
+            const auto offset = FindUnit(world, {id})->pose.position - r.pose.position;
+            CHECK(Dot(offset, forward) == doctest::Approx(depth).epsilon(.15));
+            CHECK(Dot(offset, right) == doctest::Approx(file).epsilon(.15));
+        }
+        for (const auto id : r.units) {
+            const auto &unit = *FindUnit(world, id);
+            const float slot_depth = Dot(unit.slot.position - r.pose.position, forward);
+            CHECK(IsFormationFrontRank(r, unit) == (slot_depth >= std::abs(depth) - .2f));
+        }
+        for (float file : {-2.2f, 2.2f}) {
+            const auto post = r.pose.position + forward * depth + right * file;
+            CHECK(std::ranges::any_of(r.units, [&](UnitId id) {
+                return id.value > 3 && Distance(FindUnit(world, id)->pose.position, post) < .25f;
+            }));
+        }
+        for (const auto id : r.units)
+            if (id.value > 3)
+                for (uint32_t staff = 1; staff <= 3; ++staff)
+                    CHECK(Distance(FindUnit(world, id)->slot.position,
+                                   FindUnit(world, {staff})->pose.position) > .65f);
+    };
+    advance(180);
+    check_rank();
+    REQUIRE(ApplyControlCommand(world, Face(officer.id, Pi * .5f)) == Status::Ok);
+    advance(100);
+    CHECK(r.pose.yaw == doctest::Approx(Pi * .5f));
+    check_rank();
+    const auto start = r.pose.position;
+    Command march{.kind = CommandKind::MoveControlledUnit};
+    march.unit = officer.id;
+    march.velocity = {0, 1, 0};
+    march.rear_rank_march = true;
+    REQUIRE(ApplyControlCommand(world, march) == Status::Ok);
+    advance(60);
+    CHECK(r.pose.position.y > start.y + 1.f);
+    check_rank();
+    const test::TempDir dir;
+    const auto path = dir.path / "command-rank.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    const auto saved = io::LoadSnapshot(path);
+    REQUIRE_MESSAGE(saved, (saved.diagnostics.empty() ? "" : saved.diagnostics.front().message));
+    const auto resumed = Restore(saved.value);
+    REQUIRE(resumed);
+    CHECK(StateHash(resumed.value) == StateHash(world));
+    REQUIRE(ApplyControlCommand(world, Follow(officer.id, r.id, false)) == Status::Ok);
+    advance(2);
+    CHECK(r.slots == BuildFormationSlots(r.formation, r.pose, count));
+}
+
+TEST_CASE("control.changing_from_front_files_to_a_square_releases_command_march") {
+    auto created = CreateWorld(OfficerAndStaff(9, 3), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &r = *FindRegiment(world, {1});
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {r.pose.position + Vec3{1.1f, 0, 0}, 0}, world.tick) == Status::Ok);
+    REQUIRE(ApplyControlCommand(world, Follow({1}, r.id)) == Status::Ok);
+    REQUIRE(ReadyCommandRankRegiment(world) == &r);
+    auto square = r.formation;
+    square.shape = FormationShape::Square;
+    REQUIRE(ReformRegiment(world, r.id, square) == Status::Ok);
+    CHECK_FALSE(r.following_officer);
+    CHECK_FALSE(ReadyCommandRankRegiment(world));
+    REQUIRE(ApplyControlCommand(world, Follow({1}, r.id)) == Status::Ok);
+    CHECK(r.follow_position == RegimentFollowPosition::BehindOfficer);
+}
+
+TEST_CASE("control.rear_rank_command_wheels_without_forward_motion_and_staff_keep_the_command_row") {
+    auto scenario = OfficerAndStaff(9, 3);
     auto created = CreateWorld(scenario, 42);
     REQUIRE(created);
     auto &world = created.value;

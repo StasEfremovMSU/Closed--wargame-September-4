@@ -399,6 +399,7 @@ void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService 
             EmitOrder(w, packet, Availability::Busy);
             return;
         }
+        r->follow_position = RegimentFollowPosition::BehindOfficer;
         state.started_follow = true;
     }
     if (IsMovement(action)) {

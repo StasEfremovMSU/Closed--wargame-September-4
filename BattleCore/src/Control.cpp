@@ -132,7 +132,7 @@ void ClearFollowRoute(RegimentState &r) {
 void StopFollowing(World &w, RegimentState &r) {
     if (r.follow_replan_tick)
         ClearFollowRoute(r);
-    if (r.follow_position == RegimentFollowPosition::RearRank) {
+    if (r.follow_position != RegimentFollowPosition::BehindOfficer) {
         if (auto *officer = FindUnit(w, r.following_officer)) {
             officer->rear_rank_march = false;
             officer->desired_velocity = {};
@@ -473,24 +473,38 @@ void ClearRegimentFollowing(World &w, UnitId officer) {
 }
 
 Pose RearRankCommandPost(const RegimentState &r) {
-    const float inset = std::max(.25f, r.formation.body_radius_m) + .30f;
-    return {r.pose.position - Forward(r.pose.yaw) * (Footprint(r).depth_m * .5f + inset), r.pose.yaw};
+    return RankCommandPost(r, RegimentFollowPosition::RearRank);
+}
+
+bool CanEnterFrontRank(const World &w, const RegimentState &r, const UnitState &officer) {
+    if (r.formation.shape != FormationShape::Rectangle || r.flight_capable || r.loose_skirmish ||
+        r.wall_detachment || r.fortress_transit || r.autonomous_single_figure || r.panic || r.melee_engaged || IsDeploying(w, r) ||
+        r.units.empty() || officer.platform != BattlePlatform::None)
+        return false;
+    const auto &lead = *FindUnit(w, r.units.front());
+    if (lead.platform != BattlePlatform::None || lead.troop == UnitTroop::Mounted)
+        return false;
+    const auto delta = officer.pose.position - RankCommandPost(r, RegimentFollowPosition::FrontRank).position;
+    const float reach = std::max(.55f, .8f * r.formation.spacing_m);
+    return std::abs(Dot(delta, Forward(r.pose.yaw))) <= reach &&
+           std::abs(Dot(delta, Right(r.pose.yaw))) <= .5f * Footprint(r).width_m + reach &&
+           std::abs(delta.z) < 1.f;
 }
 
 namespace {
-bool RearRankReady(const World &w, const RegimentState &r) {
-    if (!r.following_officer || r.follow_position != RegimentFollowPosition::RearRank ||
+bool CommandRankReady(const World &w, const RegimentState &r) {
+    if (!r.following_officer || r.follow_position == RegimentFollowPosition::BehindOfficer ||
         r.following_officer != w.controlled || r.panic || r.melee_engaged || IsDeploying(w, r))
         return false;
     const auto *officer = FindUnit(w, r.following_officer);
     return officer && officer->alive &&
-        GroundDistanceSquared(officer->pose.position, RearRankCommandPost(r).position) < .36f * .36f;
+        GroundDistanceSquared(officer->pose.position, RankCommandPost(r, r.follow_position).position) < .36f * .36f;
 }
 
-void UpdateRearRankRoute(World &w, RegimentState &r, const UnitState &officer,
+void UpdateCommandRankRoute(World &w, RegimentState &r, const UnitState &officer,
                          const NavigationService &nav) {
     constexpr Tick Interval = 5;
-    const bool ready = RearRankReady(w, r);
+    const bool ready = CommandRankReady(w, r);
     const bool advancing = ready && officer.rear_rank_march && Length(officer.desired_velocity) > .01f;
     const float facing = advancing ? std::atan2(officer.desired_velocity.y, officer.desired_velocity.x)
                                    : officer.pose.yaw;
@@ -501,9 +515,10 @@ void UpdateRearRankRoute(World &w, RegimentState &r, const UnitState &officer,
         return;
     }
     const auto forward = Forward(facing);
-    const auto post = RearRankCommandPost(r);
+    const auto post = RankCommandPost(r, r.follow_position);
     const auto point = ready ? r.pose.position + forward * (advancing ? 3.f : 0.f)
-                             : officer.pose.position + forward * Length(r.pose.position - post.position);
+                             : officer.pose.position - forward * Dot(post.position - r.pose.position, Forward(r.pose.yaw))
+                                   - Right(facing) * Dot(post.position - r.pose.position, Right(r.pose.yaw));
     const Pose goal{{point.x, point.y, r.pose.position.z}, facing};
     const bool route_remaining = r.waypoint < r.route.size();
     // A released key takes precedence over a previously planned forward route.
@@ -527,13 +542,18 @@ void UpdateRearRankRoute(World &w, RegimentState &r, const UnitState &officer,
 
 bool IsRearRankMarching(const World &w, const RegimentState &r) {
     const auto *officer = FindUnit(w, r.following_officer);
-    return officer && officer->rear_rank_march && Length(officer->desired_velocity) > .01f &&
-           RearRankReady(w, r);
+    return r.follow_position == RegimentFollowPosition::RearRank && officer && officer->rear_rank_march &&
+           Length(officer->desired_velocity) > .01f && CommandRankReady(w, r);
+}
+
+const RegimentState *ReadyCommandRankRegiment(const World &w) {
+    const auto regiment = std::ranges::find_if(w.regiments, [&](const auto &r) { return CommandRankReady(w, r); });
+    return regiment != w.regiments.end() ? &*regiment : nullptr;
 }
 
 const RegimentState *ReadyRearRankRegiment(const World &w) {
-    const auto regiment = std::ranges::find_if(w.regiments, [&](const auto &r) { return RearRankReady(w, r); });
-    return regiment != w.regiments.end() ? &*regiment : nullptr;
+    const auto *r = ReadyCommandRankRegiment(w);
+    return r && r->follow_position == RegimentFollowPosition::RearRank ? r : nullptr;
 }
 
 bool UpdateRegimentFollowing(World &w, RegimentState &r, const NavigationService &nav) {
@@ -564,8 +584,8 @@ bool UpdateRegimentFollowing(World &w, RegimentState &r, const NavigationService
         r.follow_replan_tick = 0;
         return true;
     }
-    if (r.follow_position == RegimentFollowPosition::RearRank) {
-        UpdateRearRankRoute(w, r, *leader, nav);
+    if (r.follow_position != RegimentFollowPosition::BehindOfficer) {
+        UpdateCommandRankRoute(w, r, *leader, nav);
         return true;
     }
     if (w.tick < r.follow_replan_tick)
@@ -821,8 +841,11 @@ Status ApplyControlCommand(World &w, const Command &c) {
             return Status::NotFound;
         if (r->wall_detachment)
             return Status::Conflict;
+        const bool same_mode = r->follow_position == c.follow_position ||
+            (r->follow_position == RegimentFollowPosition::FrontRank &&
+             c.follow_position == RegimentFollowPosition::BehindOfficer);
         if (r->following_officer == c.unit && w.scenario.rules.local_player_signals &&
-            (!c.follow_enabled || r->follow_position == c.follow_position)) {
+            (!c.follow_enabled || same_mode)) {
             if (!c.follow_enabled)
                 StopFollowing(w, *r);
             return Status::Ok;
@@ -832,11 +855,12 @@ Status ApplyControlCommand(World &w, const Command &c) {
             : CanCommandRegiment(w, c.unit, r->id);
         if (!authorized)
             return Status::Conflict;
-        if (c.follow_enabled && (r->following_officer != c.unit || r->follow_position != c.follow_position)) {
+        if (c.follow_enabled && (r->following_officer != c.unit || !same_mode)) {
             ClearRegimentFollowing(w, c.unit);
             r->following_officer = c.unit;
-            r->follow_position = c.follow_position;
-            if (r->follow_position == RegimentFollowPosition::RearRank) {
+            r->follow_position = c.follow_position == RegimentFollowPosition::BehindOfficer && CanEnterFrontRank(w, *r, *u)
+                ? RegimentFollowPosition::FrontRank : c.follow_position;
+            if (r->follow_position != RegimentFollowPosition::BehindOfficer) {
                 u->rear_rank_march = false;
                 u->desired_velocity = {};
             }
@@ -882,7 +906,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         u->desired_velocity = speed > u->speed ? velocity * (u->speed / speed) : velocity;
         u->rear_rank_march = c.rear_rank_march && Length(u->desired_velocity) > .01f &&
             std::ranges::any_of(w.regiments, [&](const auto &r) {
-            return r.following_officer == u->id && r.follow_position == RegimentFollowPosition::RearRank;
+            return r.following_officer == u->id && r.follow_position != RegimentFollowPosition::BehindOfficer;
         });
         return Status::Ok;
     }
@@ -1143,7 +1167,7 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
             velocity = velocity * (8.f / requested);
     }
     if (!circle && rear_rank) {
-        auto offset = RearRankCommandPost(*rear_rank).position - u->pose.position;
+        auto offset = RankCommandPost(*rear_rank, rear_rank->follow_position).position - u->pose.position;
         offset.z = 0.f;
         const float gap = Length(offset);
         velocity = gap > .00001f && dt > 0.f ? offset * (std::min(gap / dt, u->speed) / gap) : Vec3{};
@@ -1160,7 +1184,7 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
     const float speed = Length(velocity);
     const bool aiming_hero = u->attack_target && IsIndependentMeleeFigure(w, *u);
     if (!u->dragon_body_wound_limit && !aiming_hero &&
-        (!circle && rear_rank ? IsRearRankMarching(w, *rear_rank) : speed > 0.00001f))
+        (!circle && rear_rank ? u->rear_rank_march && Length(u->desired_velocity) > .01f : speed > 0.00001f))
         next.yaw = std::atan2(u->desired_velocity.y, u->desired_velocity.x);
     if (u->parry_until && w.tick + 1 >= u->parry_until)
         EndParry(*u);

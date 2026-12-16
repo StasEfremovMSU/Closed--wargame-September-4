@@ -174,8 +174,7 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
         regiment->manual_flight_control = false;
         SetBatteryDeployment(w, *regiment, true);
         if (regiment->following_officer || (regiment->order && regiment->order->player_direct)) {
-            regiment->following_officer = {};
-            regiment->follow_replan_tick = 0;
+            ClearRegimentFollowing(w, regiment->following_officer);
             regiment->route.clear();
             regiment->waypoint = 0;
             regiment->march_lane.reset();
@@ -241,8 +240,7 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
         std::erase_if(w.pending_orders, [&](const Order &order) {
             return order.recipient == regiment->id && order.player_direct && order.id != standing_order;
         });
-        regiment->following_officer = {};
-        regiment->follow_replan_tick = 0;
+        ClearRegimentFollowing(w, regiment->following_officer);
         regiment->route.clear();
         regiment->waypoint = 0;
         regiment->march_lane.reset();
@@ -634,7 +632,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     if (w.scenario.rules.local_melee) {
         contact.emplace(w, .05f);
     }
-    const auto *rear_rank = ReadyRearRankRegiment(w);
+    const auto *rear_rank = ReadyCommandRankRegiment(w);
     std::vector<std::pair<UnitId,Vec3>> before_fire_walls;
     if (book_navigation.HasFireWalls())
         for (const auto &unit : w.units)

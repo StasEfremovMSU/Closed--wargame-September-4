@@ -12487,14 +12487,14 @@ void ARegimentBattleField::QueueOfficerMotion()
     const auto Follower = std::ranges::find(World.regiments, Unit->id, &battle::RegimentState::following_officer);
     const bool bFollowing = Follower != World.regiments.end() && !Follower->panic && !Follower->melee_engaged &&
         !battle::IsDeploying(World, *Follower);
-    const bool bRearRank = bFollowing && Follower->follow_position == battle::RegimentFollowPosition::RearRank;
-    const float CommandYaw = bRearRank && !bFirstPerson && !bIntactMagicCircle
+    const bool bInCommandRank = bFollowing && Follower->follow_position != battle::RegimentFollowPosition::BehindOfficer;
+    const float CommandYaw = bInCommandRank && !bFirstPerson && !bIntactMagicCircle
         ? std::remainder(Unit->pose.yaw + float(FMath::DegreesToRadians(TurnDegrees)), 2.f * battle::Pi)
         : Yaw;
     const int32 Advance = Axis(Bindings.Key(InputAction::Forward), Bindings.Key(InputAction::Backward), OfficerMotionTap.X);
-    const int32 Strafe = bRearRank ? 0 :
+    const int32 Strafe = bInCommandRank ? 0 :
         Axis(Bindings.Key(InputAction::Right), Bindings.Key(InputAction::Left), OfficerMotionTap.Y);
-    const auto Direction = battle::Forward(CommandYaw) * float(bRearRank ? FMath::Max(0, Advance) : Advance) +
+    const auto Direction = battle::Forward(CommandYaw) * float(bInCommandRank ? FMath::Max(0, Advance) : Advance) +
         battle::Right(Yaw) * float(Strafe);
     OfficerMotionTap = FIntVector(0, 0, 0);
     const FKey& Run = Bindings.Key(InputAction::Run);
@@ -12506,11 +12506,11 @@ void ARegimentBattleField::QueueOfficerMotion()
     if (battle::Length(Direction) > .01f)
     {
         float Speed = FRegimentOfficerInput::Speed(Unit->speed, bRunning);
-        if (!bRunning && bFollowing && !bRearRank)
+        if (!bRunning && bFollowing && !bInCommandRank)
             Speed = FMath::Min(Speed, battle::FormationTravelSpeed(World, *Follower) * .85f);
         Command.kind = battle::CommandKind::MoveControlledUnit;
         Command.velocity = Direction * (Speed / battle::Length(Direction));
-        Command.rear_rank_march = bRearRank && Advance > 0;
+        Command.rear_rank_march = bInCommandRank && Advance > 0;
     }
     else if (Turn && !bIntactMagicCircle && !bDragon)
     {

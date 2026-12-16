@@ -7,7 +7,8 @@ enum class OrderType : uint8_t {
 enum class OrderStatus : uint8_t { Pending, Active, Completed, Failed, Cancelled };
 enum class MovementPace : uint8_t { Walk, March, Run };
 enum class RankPriority : uint8_t { Automatic, RangedFront, MeleeFront };
-enum class RegimentFollowPosition : uint8_t { BehindOfficer, RearRank };
+// FrontRank records where a nearby BehindOfficer request placed the commander.
+enum class RegimentFollowPosition : uint8_t { BehindOfficer, RearRank, FrontRank };
 enum class FireDiscipline : uint8_t { AtWill, Conserve, Cease };
 enum class RegimentFireMode : uint8_t { AtWill, Conserve, Cease, TargetRegiment, TargetScreen, TargetArea, ClearTarget };
 struct RegimentFireDirective {

@@ -1309,7 +1309,7 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Engagement, O::MeleeAssault, LOCTEXT("MeleeAssaultKey", "4"),
         LOCTEXT("MeleeAssaultOrder", "Рукопашная атака"), LOCTEXT("MeleeAssaultHelp", "Выберите вражеский полк для сближения и рукопашной."));
     AddOrder(Regiment, O::Follow, LOCTEXT("FollowKey", "F"),
-        LOCTEXT("FollowOrder", "Следовать за офицером"), LOCTEXT("FollowHelp", "Полк повторяет движение и направление офицера. Повторный приказ прекращает следование."));
+        LOCTEXT("FollowOrder", "Следовать за офицером"), LOCTEXT("FollowHelp", "У переднего ряда офицер и свита встают в первую шеренгу. Ведите полк клавишей движения вперёд. Издали полк следует за офицером. Повторный приказ останавливает следование."));
     AddOrder(Regiment, O::FollowRearRank, LOCTEXT("FollowRearKey", "Shift+F"),
         LOCTEXT("FollowRearOrder", "Вести из задней шеренги"),
         LOCTEXT("FollowRearHelp", "Офицер и свита занимают середину задней шеренги. Клавиша движения вперёд ведёт полк. Повторный приказ прекращает следование."));
