@@ -6,6 +6,7 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Combat.h"
+#include "battle/Control.h"
 #include "battle/Formation.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -56,10 +57,11 @@ void SetGunSafety(battle::World& World, battle::RegimentId Id, bool bOn)
     for (auto& Unit : World.units)
         if (Unit.regiment == Id && (Unit.archer || Unit.ranged_attack))
         {
+            auto& Ready = Unit.ranged_attack ? Unit.ranged_ready_tick : Unit.ready_tick;
             if (bOn)
-                Unit.ready_tick = TrainingSafety;
-            else if (Unit.ready_tick == TrainingSafety)
-                Unit.ready_tick = World.tick;
+                Ready = TrainingSafety;
+            else if (Ready == TrainingSafety)
+                Ready = World.tick;
         }
 }
 
@@ -283,6 +285,12 @@ void RegimentMissionTutorial::PrepareScenario(ERegimentTutorial Id, battle::Scen
     {
         Rename(Scenario, Lead, LOCTEXT("TrainingInfantry", "Учебный пехотный полк"));
         Rename(Scenario, FirstEnemy, LOCTEXT("PracticeTargets", "Мишени · учебный отряд"));
+        for (auto& Regiment : Scenario.regiments)
+            if (Regiment.id == FirstEnemy)
+            {
+                Regiment.formation.columns = uint32(std::ranges::count(Scenario.units, FirstEnemy, &battle::UnitSpec::regiment));
+                Regiment.formation.spacing_m = 1.65f;
+            }
         Rename(Scenario, SecondEnemy, LOCTEXT("OpposingInfantry", "Полк противника"));
     }
     else if (Id == ERegimentTutorial::Cavalry)
@@ -317,6 +325,8 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
     switch (Lesson)
     {
     case ERegimentTutorial::Infantry:
+        if (auto* Targets = battle::FindRegiment(World, FirstEnemy))
+            Targets->manual_frontage = true;
         SetGunSafety(World, Lead, true);
         break;
     case ERegimentTutorial::Cavalry:
@@ -345,8 +355,9 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
     case ERegimentTutorial::None:
         return;
     }
-    if (IsMagicLesson(Lesson))
-        for (auto& Unit : World.units)
+    // Hold permits attacks, even by figures that are still hidden or drawn as boards.
+    for (auto& Unit : World.units)
+        if (IsMagicLesson(Lesson) || battle::UnitTeam(World, Unit) != 0)
             SetExerciseWeapons(Unit, World.tick, false);
     for (const auto& Regiment : World.regiments)
         HoldExercisePosition(World, Regiment);
@@ -470,10 +481,30 @@ void FRegimentTutorialProgress::UpdateInfantry(battle::World& World)
     case EStep::InfantryLine:
         if (battle::IsLinearFiringLine(*Infantry) && Infantry->manual_frontage && !battle::IsDeploying(World, *Infantry))
         {
-            Advance(EStep::InfantryShoot, World);
-            TargetZone = Zone(Targets->pose.position, 3.f);
+            Advance(EStep::InfantryFront, World);
+            bFollowing = Infantry->following_officer == Officer->id;
+            TargetZone = Zone(battle::RankCommandPost(*Infantry, battle::RegimentFollowPosition::FrontRank).position, 1.f);
         }
         break;
+    case EStep::InfantryFront:
+    case EStep::InfantryRear:
+    {
+        using Position = battle::RegimentFollowPosition;
+        const auto Rank = Step == EStep::InfantryFront ? Position::FrontRank : Position::RearRank;
+        bFollowing = Infantry->following_officer == Officer->id && Infantry->follow_position != Rank;
+        TargetZone = Zone(battle::RankCommandPost(*Infantry, Rank).position, 1.f);
+        if (Infantry->follow_position == Rank && battle::ReadyCommandRankRegiment(World) == Infantry)
+        {
+            if (Rank == Position::FrontRank)
+                Advance(EStep::InfantryRear, World);
+            else
+            {
+                Advance(EStep::InfantryShoot, World);
+                TargetZone = Zone(Targets->pose.position, 3.f);
+            }
+        }
+        break;
+    }
     case EStep::InfantryShoot:
         if (HasPlayerOrder(*Infantry, StepStarted, battle::OrderType::Hold))
             SetGunSafety(World, Lead, false);
@@ -516,7 +547,8 @@ void FRegimentTutorialProgress::UpdateInfantry(battle::World& World)
             SetGunSafety(World, Lead, false);
             Advance(EStep::InfantryWithdraw, World);
             StartLocation = Infantry->pose.position;
-            auto Fallback = *StartLocation - battle::Forward(Infantry->pose.yaw) * 9.f;
+            // The officer can approach the rank facing either way. Retreat towards the bridge.
+            auto Fallback = *StartLocation - battle::Vec3{9.f, 0.f, 0.f};
             Fallback.x = FMath::Max(10.f, Fallback.x);
             // An engaged regiment falls back to its rally point when the player presses 5.
             Infantry->rally_point = Fallback;
@@ -555,7 +587,7 @@ void FRegimentTutorialProgress::UpdateCavalry(battle::World& World)
         if (ControlledOfficer(World, Lead))
         {
             Advance(EStep::CavalryFlank, World);
-            TargetZone = Zone(Opponent->pose.position + battle::Right(Opponent->pose.yaw) * 18.f, 4.f);
+            TargetZone = Zone(Opponent->pose.position + battle::Right(Opponent->pose.yaw) * 28.f, 4.f);
         }
         break;
     case EStep::CavalryFlank:
@@ -580,7 +612,8 @@ void FRegimentTutorialProgress::UpdateCavalry(battle::World& World)
             // End the first run-up before the ranks meet so the next route can peel away.
             HoldExercisePosition(World, *Horse, battle::PlayerOrderPriority);
             Advance(EStep::CavalryRear, World);
-            TargetZone = Zone(Opponent->pose.position - battle::Forward(Opponent->pose.yaw) * 15.f, 4.f);
+            TargetZone = Zone(Opponent->pose.position - battle::Forward(Opponent->pose.yaw) * 26.f +
+                battle::Right(Opponent->pose.yaw) * 8.f, 4.f);
         }
         break;
     }
@@ -859,14 +892,19 @@ FText FRegimentTutorialProgress::Instruction() const
             : LOCTEXT("Cross", "Идите прямо по мосту к золотой метке на дальнем берегу. Подождите, пока полк переправится.");
     case EStep::InfantryLine:
         return LOCTEXT("Line", "В панели приказов (Tab) нажмите 1, чтобы развернуть полк в широкую огневую линию.");
+    case EStep::InfantryFront:
+        return bFollowing ? LOCTEXT("StopFollowing", "Линия развёрнута. Закройте панель (Tab) и нажмите F, чтобы остановить следование.")
+            : LOCTEXT("FrontRank", "Подойдите к метке у первой шеренги и нажмите F. Дождитесь, пока строй освободит вам место.");
+    case EStep::InfantryRear:
+        return LOCTEXT("RearRank", "Вы в первой шеренге. Нажмите Shift+F и дождитесь, пока полк подведёт к вам заднюю шеренгу.");
     case EStep::InfantryShoot:
-        return LOCTEXT("ShootTargets", "В панели приказов (Tab) нажмите 3, чтобы остановить линию и зарядить ружья. Полк откроет огонь по отмеченным мишеням.");
+        return LOCTEXT("ShootTargets", "Вы в задней шеренге. Нажмите Tab, затем 3 «Удерживать». Дождитесь попадания по мишеням.");
     case EStep::InfantryEnemyApproaches:
         return LOCTEXT("WaitEnemy", "Мишени отходят. К переправе движется полк противника.");
     case EStep::InfantryAttack:
         return LOCTEXT("MeleeAssaultEnemy", "В панели приказов (Tab) нажмите 4 «В рукопашную», затем щёлкните по отмеченному полку. Дождитесь удара по противнику в ближнем бою.");
     case EStep::InfantryWithdraw:
-        return LOCTEXT("WithdrawAfterMelee", "В панели приказов (Tab) нажмите 5 для отхода. Если появится указатель цели, щёлкните позади строя. Дождитесь, пока полк отойдёт.");
+        return LOCTEXT("WithdrawAfterMelee", "В панели приказов (Tab) нажмите 5 для отхода. Если появится указатель цели, щёлкните по метке у переправы. Дождитесь, пока полк отойдёт.");
     case EStep::CavalryPossess:
         return LOCTEXT("ChooseCavalry", "На тактической карте нажмите G, выберите офицера учебного кавалерийского полка и нажмите «Вселиться». Резервная пехота ждёт.");
     case EStep::CavalryFlank:

@@ -14,6 +14,68 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialSafetyTest, "RegimentBattle.Tutorials.PracticeSafety",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialSafetyTest::RunTest(const FString&)
+{
+    for (auto Lesson : {ERegimentTutorial::Infantry, ERegimentTutorial::Artillery, ERegimentTutorial::Cavalry})
+    {
+        FMissionPreset Preset;
+        if (!RegimentMissionTutorial::Load(Lesson, Preset))
+            return false;
+        auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+        if (!TestTrue(TEXT("The practice field opens"), bool(Created)))
+            return false;
+        auto& World = Created.value;
+        FRegimentMissionProgress Progress(Preset, World);
+        const auto Officer = RegimentOfficerOrders::FindOfficer(World, 1);
+        auto Nav = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        if (!TestTrue(TEXT("The trainee takes command"), battle::AcquireControl(World, Officer) == battle::Status::Ok))
+            return false;
+        Progress.Update(World);
+        const auto Opening = Progress.Status(World).ToString();
+        int32 Launched = 0;
+        for (int32 Tick = 0; Tick < 2400 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+        {
+            if (!TestTrue(TEXT("The waiting lesson simulates"), bool(battle::Step(World, {}, {}, Nav))))
+                return false;
+            Progress.Update(World);
+            for (const auto& Event : World.events)
+            {
+                if ((Event.kind == battle::EventKind::AttackLaunched && ++Launched <= 3) ||
+                    (Event.kind == battle::EventKind::Died && (Event.target == Officer || Event.source == Officer)))
+                {
+                    const auto* Source = battle::FindUnit(World, Event.source);
+                    AddInfo(FString::Printf(TEXT("%s tick %llu event %d %llu (regiment %llu) -> %llu %s"),
+                        *Preset.Name, World.tick, int(Event.kind), Event.source.value,
+                        Source ? Source->regiment.value : 0, Event.target.value, UTF8_TO_TCHAR(Event.reason.c_str())));
+                }
+            }
+        }
+        TestEqual(Preset.Name + TEXT(" waits without attacks"), Launched, 0);
+        TestTrue(Preset.Name + TEXT(" keeps the trainee and the current task"), World.controlled == Officer &&
+            World.outcome == battle::BattleOutcome::Running && Progress.Status(World).ToString() == Opening);
+        if (Lesson != ERegimentTutorial::Infantry)
+            continue;
+        const auto* Targets = battle::FindRegiment(World, {MissionRegimentsPerTeam + 1});
+        TArray<float> Columns;
+        float Depth = 0.f;
+        for (const auto Id : Targets->units)
+        {
+            const auto At = battle::FindUnit(World, Id)->pose.position;
+            Depth = FMath::Max(Depth, FMath::Abs(At.x - Targets->pose.position.x));
+            Columns.Add(At.y);
+        }
+        Columns.Sort();
+        TestTrue(TEXT("All practice boards including staff stand in one row"), Columns.Num() >= 9 && Depth < .05f);
+        for (int32 Index = 1; Index < Columns.Num(); ++Index)
+            if (!TestTrue(TEXT("Adjacent boards have clear space"), Columns[Index] - Columns[Index - 1] > 1.f))
+                break;
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialDeploymentTest, "RegimentBattle.Tutorials.Deployment",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -102,8 +164,15 @@ bool FRegimentTutorialDeploymentTest::RunTest(const FString&)
                 const float Distance = battle::Length(Direction);
                 Move.velocity = Distance > .15f ? Direction * (FMath::Min(3.f, Distance * 8.f) / Distance)
                     : battle::Vec3{};
-                if (battle::ApplyControlCommand(World, Move) != battle::Status::Ok || !DoStep())
+                if (!TestTrue(TEXT("The officer keeps control throughout the crossing"),
+                    battle::ApplyControlCommand(World, Move) == battle::Status::Ok && DoStep() && World.controlled == Officer))
                     return false;
+                if (std::ranges::any_of(World.events, [](const auto& Event)
+                    { return Event.kind == battle::EventKind::AttackLaunched; }))
+                {
+                    AddError(TEXT("No attacks during the crossing"));
+                    return false;
+                }
                 if (Index % 100 == 99)
                 {
                     const auto* Leader = battle::FindUnit(World, Officer);
@@ -127,6 +196,39 @@ bool FRegimentTutorialDeploymentTest::RunTest(const FString&)
             Move.velocity = {};
             if (battle::ApplyControlCommand(World, Move) != battle::Status::Ok || !Queue(ERegimentPlayerOrder::Line))
                 return false;
+            using Position = battle::RegimentFollowPosition;
+            const auto* Leader = battle::FindUnit(World, Officer);
+            const auto RankMarker = Progress.TutorialMarker();
+            if (!RankMarker)
+                return false;
+            if (!TestTrue(TEXT("Forming a line marks the front command post"),
+                battle::Distance(RankMarker->center, battle::RankCommandPost(*Formation, Position::FrontRank).position) < 1.f))
+                return false;
+            if (Formation->following_officer && !Queue(ERegimentPlayerOrder::Follow))
+                return false;
+            const auto BeforeFront = Progress.Status(World).ToString();
+            for (int32 Index = 0; Index < 180 && !battle::CanEnterFrontRank(World, *Formation, *Leader); ++Index)
+            {
+                const auto Direction = Progress.TutorialMarker()->center - Leader->pose.position;
+                Move.velocity = battle::Length(Direction) > .1f ? Direction * (3.f / battle::Length(Direction)) : battle::Vec3{};
+                if (battle::ApplyControlCommand(World, Move) != battle::Status::Ok || !DoStep())
+                    return false;
+            }
+            if (!Queue(ERegimentPlayerOrder::Follow))
+                return false;
+            for (auto Rank : {Position::FrontRank, Position::RearRank})
+            {
+                const auto BeforeRank = Rank == Position::FrontRank ? BeforeFront : Progress.Status(World).ToString();
+                if (Rank == Position::RearRank && !Queue(ERegimentPlayerOrder::FollowRearRank))
+                    return false;
+                for (int32 Index = 0; Index < 220 && !battle::ReadyCommandRankRegiment(World); ++Index)
+                    if (!DoStep())
+                        return false;
+                if (!TestTrue(TEXT("F and Shift+F put the trainee into the requested rank"),
+                    battle::ReadyCommandRankRegiment(World) == Formation && Formation->follow_position == Rank))
+                    return false;
+                TestTrue(TEXT("The confirmed rank advances the exercise"), Progress.Status(World).ToString() != BeforeRank);
+            }
             if (!TestTrue(TEXT("A real firing line reveals the practice targets"), Progress.TutorialMarker().has_value()) ||
                 !Queue(ERegimentPlayerOrder::Hold))
                 return false;
@@ -371,9 +473,12 @@ bool FRegimentTutorialCavalryTest::RunTest(const FString&)
             return false;
         for (int32 Tick = 0; Tick < 330 && Progress.TutorialMarker() &&
             Progress.TutorialMarker()->center == Mark->center; ++Tick)
+        {
             if (!Step())
                 return false;
-        if (!TestTrue(TEXT("The actual mounted formation reaches this checkpoint"),
+        }
+        if (!TestTrue(FString::Printf(TEXT("The actual mounted formation reaches checkpoint %d (%.1f %.1f), at %.1f %.1f, alive %d, order %d, panic %d, officer %llu"),
+                Maneuver, Mark->center.x, Mark->center.y, Horse->pose.position.x, Horse->pose.position.y, int(Horse->units.size()), Horse->order ? int(Horse->order->type) : -1, int(Horse->panic), World.controlled.value),
             Progress.TutorialMarker() && Progress.TutorialMarker()->center != Mark->center &&
             battle::Distance(Horse->pose.position, Mark->center) <= Mark->radius_m))
             return false;

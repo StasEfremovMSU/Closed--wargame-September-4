@@ -36,7 +36,7 @@ public:
 private:
     enum class EStep : uint8
     {
-        InfantryMove, InfantryFollow, InfantryColumn, InfantryCross, InfantryLine, InfantryShoot,
+        InfantryMove, InfantryFollow, InfantryColumn, InfantryCross, InfantryLine, InfantryFront, InfantryRear, InfantryShoot,
         InfantryEnemyApproaches, InfantryAttack, InfantryWithdraw,
         CavalryPossess, CavalryFlank, CavalryFlankAttack, CavalryRear, CavalryAttack, CavalryWithdraw, CavalryLoss,
         ReservePossess, ReserveLine, ReserveShoot,
@@ -65,5 +65,6 @@ private:
     TSet<uint64> CrossedBridge;
     TSet<uint64> ArtilleryLaunches;
     bool bRearAttackOrdered = false;
+    bool bFollowing = false;
     FText Result;
 };
