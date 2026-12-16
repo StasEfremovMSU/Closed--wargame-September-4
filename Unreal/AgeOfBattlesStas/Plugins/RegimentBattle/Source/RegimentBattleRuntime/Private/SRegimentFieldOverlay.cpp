@@ -7,6 +7,8 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Input/Events.h"
 #include "RegimentSpellStatuses.h"
+#include "RegimentBattleCrisisPresentation.h"
+#include "SRegimentOfficerDisplay.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
 #include "Styling/CoreStyle.h"
@@ -400,6 +402,91 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
     const auto StatusFont = FCoreStyle::GetDefaultFontStyle("Regular", 12);
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     TArray<FBox2D, TInlineAllocator<12>> Used;
+    const auto* Battle = Cast<ARegimentBattleField>(Owner.Get());
+    const auto Mode = RegimentOfficerDisplay::GetMode(Battle);
+    if (Mode == RegimentOfficerLayout::Mode::Headquarters)
+        return Used;
+    if (Mode == RegimentOfficerLayout::Mode::Field)
+    {
+        const auto Crisis = Battle->GetActiveCrisisRegiment();
+        const auto* Incident = Battle->GetBattleCrisisCard();
+        const auto Heading = RegimentOfficerDisplay::Heading(14.f);
+        const auto Small = FCoreStyle::GetDefaultFontStyle("Regular", 11);
+        const FLinearColor Gold(FColor(219,184,121)), Ivory(FColor(248,239,216)), Alarm(FColor(252,164,92));
+        const auto* White = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
+        const double Width = Size.X >= 1080. ? 222. : 186.;
+        RegimentOfficerLayout::Placement Layout;
+        const auto Box = [&](FVector2D At, FVector2D Extent, FLinearColor Color)
+        {
+            FSlateDrawElement::MakeBox(Elements, Layer+3, Geometry.ToPaintGeometry(Extent,FSlateLayoutTransform(At)),
+                White, ESlateDrawEffect::None, Color);
+        };
+        const auto Stroke = [&](TArray<FVector2D> Points, FLinearColor Color, float Thickness)
+        {
+            FSlateDrawElement::MakeLines(Elements, Layer+3, Geometry.ToPaintGeometry(), MoveTemp(Points),
+                ESlateDrawEffect::None, Color, true, Thickness);
+        };
+        const auto Label = [&](FVector2D At, double Space, FString Text, const FSlateFontInfo& Style, FLinearColor Color)
+        {
+            if (Space < 10.) return;
+            if (Measure->Measure(Text,Style).X > Space)
+            {
+                int32 Low = 0, High = Text.Len();
+                while (Low < High)
+                {
+                    const int32 Mid = (Low+High+1)/2;
+                    if (Measure->Measure(Text.Left(Mid)+TEXT("…"),Style).X <= Space) Low=Mid;
+                    else High=Mid-1;
+                }
+                Text = Text.Left(Low)+TEXT("…");
+            }
+            FSlateDrawElement::MakeText(Elements, Layer+3, Geometry.ToPaintGeometry(FVector2D(Space,23.),FSlateLayoutTransform(At)),
+                Text, Style, ESlateDrawEffect::None, Color);
+        };
+        for (int32 Priority=0; Priority<3 && !Layout.Full(); ++Priority)
+            for (const auto& Card : Units)
+            {
+                if (Layout.Full()) break;
+                if (Card.Living<=0 || RegimentOfficerLayout::Priority(Card.Id,Focus,Crisis)!=Priority) continue;
+                FVector2D Anchor;
+                if (!Project(Card.Location,Anchor) || Anchor.ContainsNaN()) continue;
+                const double Top = Incident && Anchor.X > Size.X-340.-Width*.5 ? 280. : 108.;
+                RegimentOfficerLayout::Rect Rect;
+                if (!Layout.Place(Anchor.X,Anchor.Y,Width,49.,Size.X,Top,Size.Y-196.,Rect)) continue;
+                const FVector2D At(Rect.x,Rect.y), Extent(Rect.w,Rect.h);
+                Used.Add(FBox2D(At,At+Extent));
+                const auto Accent = Priority==0 ? Alarm : Gold;
+                const double Tail = Anchor.Y < At.Y ? At.Y : At.Y+Rect.h;
+                Stroke({{FMath::Clamp(Anchor.X,At.X+5,At.X+Width-5),Tail},Anchor},Accent,1.f);
+                Stroke({Anchor+FVector2D(0,-3),Anchor+FVector2D(3,0),Anchor+FVector2D(0,3),
+                    Anchor+FVector2D(-3,0),Anchor+FVector2D(0,-3)},Accent,1.3f);
+                Box(At,Extent,FLinearColor(FColor(22,25,29,235)));
+                Box(At,{Width,1.},Accent);
+                Box(At+FVector2D(4,4),{19,31},Priority==0 ? FLinearColor(FColor(133,65,41)) : FLinearColor(FColor(56,83,109)));
+                Stroke({At+FVector2D(4,39),At+FVector2D(4,4),At+FVector2D(23,4)},Accent,1.5f);
+                Stroke({At+FVector2D(7,32),At+FVector2D(14,29),At+FVector2D(21,32)},Accent,1.1f);
+                Stroke({At+FVector2D(10,18),At+FVector2D(14,13),At+FVector2D(18,18),At+FVector2D(14,23),At+FVector2D(10,18)},Ivory,1.f);
+                FString Name = Card.Name.ToString();
+                const auto& Faction = Battle->GetHudState().BlueFaction;
+                if (!Faction.IsEmpty()) Name.RemoveFromStart(Faction.ToString()+TEXT(" · "));
+                const FString Count = FString::Printf(TEXT("%d/%d"),Card.Living,Card.Starting);
+                const double CountWidth = Measure->Measure(Count,Small).X + 2.;
+                Label(At+FVector2D(30,2),Width-CountWidth-43,Name,Heading,Ivory);
+                Label(At+FVector2D(Width-CountWidth-6,5),CountWidth,Count,Small,Ivory);
+                const FText Status = Priority==0 && Incident ? Incident->Title : !Card.FlagState.IsEmpty() ? Card.FlagState :
+                    Card.bDisordered ? LOCTEXT("FlagBroken","Строй нарушен") : Card.bContact ? LOCTEXT("FlagContact","Контакт") :
+                    Priority==1 ? LOCTEXT("OfficerSelected","Выбранный полк") : LOCTEXT("FlagReady","В строю");
+                Label(At+FVector2D(30,23),Width-35,Status.ToString(),Small,Priority==0 ? Alarm : Ivory);
+                if (Card.Starting>0)
+                {
+                    const double Meter = Width-39.;
+                    Box(At+FVector2D(30,42),{Meter,3},FLinearColor(FColor(84,84,78)));
+                    Box(At+FVector2D(30,42),{Meter*FMath::Clamp(double(Card.Living)/Card.Starting,0.,1.),3},
+                        Priority==0 ? Alarm : FLinearColor(FColor(134,180,158)));
+                }
+            }
+        return Used;
+    }
     const auto* Followed = Units.FindByPredicate([Focus](const auto& Card) { return Card.Id == Focus; });
     for (int32 Index = Followed ? -1 : 0; Index < Units.Num(); ++Index)
     {

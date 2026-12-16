@@ -29,6 +29,17 @@ struct FRegimentBattleCrisisCard;
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
 namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; struct RegimentStandardState; struct UnitState; }
 
+namespace battle { struct Obstacle; struct TerrainHill; }
+
+struct FRegimentOfficerMap
+{
+    FVector Origin;
+    FVector2D HalfExtentMeters;
+    FVector OfficerLocation;
+    TConstArrayView<battle::Obstacle> Terrain;
+    const battle::TerrainHill* Hill = nullptr;
+};
+
 struct FRegimentVoiceOrderRow
 {
     FText Status;
@@ -167,6 +178,7 @@ struct FRegimentFieldCard
     int32 Living = 0;
     int32 Starting = 0;
     int32 Morale = 0;
+    TOptional<int32> Cohesion;
     int32 Fatigue = 0;
     int32 Ammo = 0;
     int32 Mana = 0;
@@ -372,6 +384,8 @@ struct FRegimentOfficerHudState
     FText CommandScope;
     FText PresenceSummary;
     FText PresenceDetails;
+    FText PresencePosition;
+    FText PresenceEffects;
     FText AdjutantStatus;
     FText AdjutantDonor;
     bool bCanRequestAdjutant = false;
@@ -468,6 +482,8 @@ public:
     TConstArrayView<FVector> GetArtillerySector() const;
     TConstArrayView<FRegimentFieldCard> GetRegimentCards() const;
     uint64 GetSelectedRegimentCard() const;
+    uint64 GetActiveCrisisRegiment() const;
+    TOptional<FRegimentOfficerMap> GetOfficerMap() const;
     bool CanSelectBattleMarker() const;
     void SelectRegimentCard(uint64 Id, bool bFollowCamera = false);
     uint64 GetCameraRegiment() const;

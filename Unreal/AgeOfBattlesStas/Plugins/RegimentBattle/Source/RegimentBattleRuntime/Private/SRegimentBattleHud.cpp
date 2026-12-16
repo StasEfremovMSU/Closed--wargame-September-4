@@ -15,6 +15,7 @@
 #include "RegimentOfficerOrders.h"
 #include "RegimentVoiceOrdersPresentation.h"
 #include "SRegimentOfficerPicker.h"
+#include "SRegimentOfficerDisplay.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
 #include "SRegimentCommandPanel.h"
@@ -979,7 +980,8 @@ FText OfficerDeliveryText(TWeakObjectPtr<ARegimentBattleField> Field)
 bool UsesCentralMissionCard(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     const auto& State = OfficerState(Field);
-    return State.bActive && (State.bMage || State.DragonTorsoLimit);
+    return State.bActive && (State.bMage || State.DragonTorsoLimit ||
+        RegimentOfficerDisplay::GetMode(Field.Get()) != RegimentOfficerLayout::Mode::Hidden);
 }
 
 TSharedRef<SWidget> MakeIncomingOrder(TWeakObjectPtr<ARegimentBattleField> Field, bool bCentral = false)
@@ -1619,6 +1621,25 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         + SScrollBox::Slot().Padding(0, 0, 4, 0)
                         [
                             MakeOfficerPresenceSummary(Field, true)
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 4)
+                        [
+                            SNew(SVerticalBox)
+                            .Visibility_Lambda([Field] { return RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Headquarters &&
+                                (!OfficerState(Field).Traits.IsEmpty() || !OfficerState(Field).TacticalSkill.IsEmpty())
+                                ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).TacticalSkill; })
+                                .AutoWrapText(true).ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                            ]
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                MakeRegimentCommanderTraits(FRegimentCommanderTraitsAttribute::CreateLambda([Field]
+                                {
+                                    return &OfficerState(Field).Traits;
+                                }), 13, Brass, Ink)
+                            ]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 6)
                         [
@@ -3075,7 +3096,8 @@ TSharedRef<SWidget> MakeCompactOfficerHud(TWeakObjectPtr<ARegimentBattleField> F
     return SNew(SBox).WidthOverride(308.f)
         .Visibility_Lambda([Field]
         {
-            return Field.IsValid() && OfficerState(Field).bActive && !OfficerState(Field).DragonTorsoLimit &&
+            return Field.IsValid() && RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Hidden &&
+                OfficerState(Field).bActive && !OfficerState(Field).DragonTorsoLimit &&
                 !OfficerState(Field).bTimeSpellBook && !PendingOfficer(Field)
                 ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
         })
@@ -4665,7 +4687,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         {
             return FMargin(18, ReadBattleCrisis(Field) ? CrisisCardTop : 82.f,
                 ShowTacticalDock(Field) ? TacticalDockWidth + 24.f : 18.f,
-                ShowPlaybackControls(Field) ? BottomControlsHeight : 18);
+                (ShowPlaybackControls(Field) ? BottomControlsHeight : 18.f) + RegimentOfficerDisplay::Height(Field.Get()));
         }))
         [
             SNew(SHorizontalBox)
@@ -4686,6 +4708,13 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                 [
                     SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
                     + SOverlay::Slot()[MakeCompactOfficerHud(Field)]
+                    + SOverlay::Slot()
+                    [
+                        SNew(SBox).MaxDesiredWidth(360.f)
+                        .Visibility_Lambda([Field] { return RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Field
+                            ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+                        [MakeOfficerOrderFeedback(Field, false)]
+                    ]
                     + SOverlay::Slot()[MakePendingOfficerHud(Field)]
                 ]
             ]
@@ -4731,6 +4760,26 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         [
             SNew(SVerticalBox)
             .Visibility(EVisibility::SelfHitTestInvisible)
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(SBox)
+                .HeightOverride_Lambda([Field] { return FOptionalSize(RegimentOfficerDisplay::Height(Field.Get())); })
+                .Visibility_Lambda([Field]
+                {
+                    return RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Hidden
+                        ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                })
+                [
+                    SNew(SOverlay)
+                    + SOverlay::Slot()[SNew(SRegimentOfficerDisplay).Field(Field)]
+                    + SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(6,0)
+                    [
+                        SNew(SRegimentCommanderAvatar).Size(58.f)
+                        .Portrait_Lambda([Field] { return OfficerState(Field).Portrait; })
+                        .Rank_Lambda([Field] { return OfficerState(Field).RankIcon; })
+                    ]
+                ]
+            ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
             [
                 SNew(SScaleBox).Stretch(EStretch::ScaleToFit).StretchDirection(EStretchDirection::DownOnly)

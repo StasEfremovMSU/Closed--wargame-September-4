@@ -217,11 +217,30 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
         }
         break;
     default:
-        State.PresenceSummary = State.PresenceDetails = FText::GetEmpty();
+        State.PresencePosition = State.PresenceEffects = State.PresenceSummary = State.PresenceDetails = FText::GetEmpty();
         return;
     }
     State.PresenceSummary = FText::Format(LOCTEXT("PresenceSummary", "{0} · {1}"),
         PositionText, FText::Format(Benefit, PresenceValue(Rate)));
+
+    State.PresencePosition = PositionText;
+    TArray<FText, TInlineAllocator<2>> Effects;
+    const auto ShortEffect = [&](FText Label, float Value)
+    {
+        if (Value != 0.f && Effects.Num() < 2)
+            Effects.Add(FText::Format(LOCTEXT("StaffEffect", "{0} {1}"), Label, PresenceValue(Value)));
+    };
+    ShortEffect(LOCTEXT("PostResponse", "Отклик"), Display.order_response);
+    ShortEffect(LOCTEXT("PostPanic", "Паника"), Display.panic_risk);
+    ShortEffect(LOCTEXT("PostMorale", "Потеря духа"), Display.morale_loss);
+    ShortEffect(LOCTEXT("PostMarch", "Марш"), Display.march_speed);
+    ShortEffect(LOCTEXT("PostPressure", "Натиск"), Display.melee_pressure);
+    ShortEffect(LOCTEXT("PostFire", "Точность"), Display.ranged_accuracy);
+    ShortEffect(LOCTEXT("PostRefill", "Строй"), Display.rank_refill);
+    ShortEffect(LOCTEXT("PostCohesion", "Сплочённость"), Display.cohesion_recovery);
+    ShortEffect(LOCTEXT("PostRecovery", "Сбор"), Display.melee_recovery);
+    State.PresenceEffects = Effects.Num() == 2 ? FText::Format(LOCTEXT("StaffEffectPair", "{0}  ·  {1}"), Effects[0], Effects[1])
+        : Effects.Num() == 1 ? Effects[0] : FText::GetEmpty();
 
     TArray<FText> Lines{
         Title,
@@ -9152,6 +9171,28 @@ const FRegimentBattleCrisisCard* ARegimentBattleField::GetBattleCrisisCard() con
         ? &Session->CrisisCard : nullptr;
 }
 
+uint64 ARegimentBattleField::GetActiveCrisisRegiment() const
+{
+    const auto* Card = GetBattleCrisisCard();
+    return Card && Card->State == RegimentBattleCrisis::State::Active ? Session->CrisisResult->regiment.value : 0;
+}
+
+TOptional<FRegimentOfficerMap> ARegimentBattleField::GetOfficerMap() const
+{
+    if (!Session || !OfficerHudState.bActive || !OfficerCommandsOpen())
+        return {};
+    const auto& World = Session->Simulation;
+    const auto* Officer = battle::FindUnit(World, World.controlled);
+    if (!Officer || !Officer->alive)
+        return {};
+    const auto Field = Mission ? Mission->GetPreset().Field : battle::MarchField{};
+    const auto Bounds = World.scenario.field_bounds.value_or(battle::TerrainFieldBounds{Field.HalfWidth(), Field.HalfHeight()});
+    const auto Origin = GetBattleOrigin();
+    return FRegimentOfficerMap{Origin, {Bounds.half_width_m, Bounds.half_height_m},
+        Session->PresentedUnitLocation(*Officer, Origin),
+        MakeArrayView(World.scenario.obstacles.data(), int32(World.scenario.obstacles.size())), Session->GetHill()};
+}
+
 FText ARegimentBattleField::GetBattleCrisisDestination() const
 {
     const auto* Card = GetBattleCrisisCard();
@@ -9985,6 +10026,7 @@ void ARegimentBattleField::RefreshRegimentCards()
             battle::CanCommandRegiment(World, World.controlled, Regiment.id));
         Card.Starting = int32(Regiment.initial_count);
         Card.Morale = FMath::RoundToInt(100 * Regiment.morale);
+        Card.Cohesion = FMath::RoundToInt(100 * Regiment.cohesion);
         Card.Fatigue = FMath::RoundToInt(100 * Regiment.fatigue);
         Card.bDisordered = Regiment.disordered || Regiment.panic;
         Card.bContact = Regiment.melee_engaged;
@@ -12955,6 +12997,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         CancelOfficerTarget();
         Session->LastStatusOfficer = {};
         Session->LastOfficerPresenceTick.Reset();
+        OfficerHudState.PresencePosition = OfficerHudState.PresenceEffects = FText::GetEmpty();
         OfficerHudState.PresenceSummary = OfficerHudState.PresenceDetails = FText::GetEmpty();
         OfficerHudState.StaffOrderStatus = OfficerHudState.FireActivity = OfficerHudState.BatteryActivity = FText::GetEmpty();
         OfficerHudState.bActive = OfficerHudState.bCanCommand = OfficerHudState.bAdditionalRegiments = false;
