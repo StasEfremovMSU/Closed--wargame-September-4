@@ -658,9 +658,11 @@ bool IsOfficerOrderEnabled(const FRegimentOfficerHudState& State, ERegimentPlaye
     if (Order == ERegimentPlayerOrder::StrikeSiegeGate)
         return State.bCanStrikeGate;
     using O = ERegimentPlayerOrder;
+    if (Order == O::GeneralReinforce)
+        return State.bCanReinforceSector;
     if (RegimentStaffOrders::IsStaffOrder(Order))
         return State.bCanCommand || Order == O::CommandHold || Order == O::CommandAttackNearest ||
-            Order == O::GeneralAllAdvance || Order == O::GeneralReinforce || Order == O::StaffRetry;
+            Order == O::GeneralAllAdvance || Order == O::StaffRetry;
     if (!State.bCanCommand || State.SignalWarning.IsEmpty() || Order == O::Pace || Order == O::FireSector)
         return State.bCanCommand;
     // The active follow mode can still be cancelled outside signal range.
@@ -700,6 +702,8 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     : Help;
             }
             using O = ERegimentPlayerOrder;
+            if (Order == O::GeneralReinforce)
+                return RegimentStaffOrders::NoReserveAvailable();
             if (Order == O::NextWallPost)
                 return LOCTEXT("NoWallPostInRange", "В радиусе сигнала нет другого поста.");
             if (Order == O::ReinforceWall)
@@ -1382,9 +1386,22 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         LOCTEXT("GeneralReinforceLabel", "Усилить участок резервом"),
         LOCTEXT("GeneralReinforceHelp", "Укажите участок. Штаб направит туда ближайший доступный резерв армии."));
     if (bArmy)
+    {
+        Army->AddSlot().AutoHeight().HAlign(HAlign_Center)
+        [
+            SNew(STextBlock).Text(RegimentStaffOrders::NoReserveAvailable())
+            .Visibility_Lambda([Field]
+            {
+                const auto* Battle = Field.Get();
+                return Battle && Battle->IsOfficerOrderVisible(O::GeneralReinforce) &&
+                    !OfficerState(Field).bCanReinforceSector ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+            })
+            .ColorAndOpacity(Orange).Font(FCoreStyle::GetDefaultFontStyle("Regular", 15))
+        ];
         AddOrder(Army, O::CommandAttackNearest, FText::GetEmpty(),
             LOCTEXT("ArmyAttackNearest", "Всем атаковать ближайшего"),
             LOCTEXT("ArmyAttackNearestHelp", "Каждая группа атакует ближайшего известного противника."));
+    }
     AddOrder(StaffShortcuts, O::WingHold, LOCTEXT("WingHoldKey", "K"),
         LOCTEXT("WingHoldLabel", "Флангу удерживать позиции"), LOCTEXT("WingHoldHelp", "Приказ получают группы на фланге выбранного полка."));
     AddOrder(Support, O::StaffRetry, FText::GetEmpty(),

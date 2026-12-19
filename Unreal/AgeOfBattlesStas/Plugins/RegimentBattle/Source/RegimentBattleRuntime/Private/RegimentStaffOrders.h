@@ -5,6 +5,7 @@
 namespace RegimentStaffOrders
 {
 bool IsStaffOrder(ERegimentPlayerOrder);
+FText NoReserveAvailable();
 FText Action(battle::command::StaffDirective);
 FBox2D OccupiedOrderTarget(const battle::World&, const battle::RegimentState&);
 struct FMainAttackTarget

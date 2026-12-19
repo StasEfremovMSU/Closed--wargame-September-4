@@ -182,6 +182,11 @@ FText RegimentExecution(const battle::World& World, const cmd::CommandTask& Task
 }
 }
 
+FText NoReserveAvailable()
+{
+    return LOCTEXT("NoReserveAvailable", "Нет доступного резерва");
+}
+
 bool IsStaffOrder(O Order)
 {
     return Directive(Order) != D::None;
@@ -477,7 +482,7 @@ FText Queue(const battle::World& World, const battle::NavigationService&, O Orde
         switch (Order)
         {
         case O::StaffRetry: return LOCTEXT("NoFailedDispatch", "У получателя нет приказа для повторной отправки");
-        case O::GeneralReinforce: return LOCTEXT("NoReserveGroup", "Нет назначенной группы резерва");
+        case O::GeneralReinforce: return NoReserveAvailable();
         default: return LOCTEXT("CannotDispatch", "Проверьте получателя и цель приказа");
         }
     }

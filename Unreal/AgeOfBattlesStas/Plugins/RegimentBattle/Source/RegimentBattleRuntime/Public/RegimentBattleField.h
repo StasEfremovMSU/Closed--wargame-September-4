@@ -332,6 +332,7 @@ struct FRegimentOfficerHudState
     bool bCanPossess = false;
     bool bCanCommand = false;
     bool bCanRetryDispatch = false;
+    bool bCanReinforceSector = false;
     bool bAdditionalRegiments = false;
     bool bFortress = false;
     bool bWallPost = false;

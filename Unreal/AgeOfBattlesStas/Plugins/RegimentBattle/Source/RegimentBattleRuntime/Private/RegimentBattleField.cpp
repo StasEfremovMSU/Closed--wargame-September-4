@@ -6922,6 +6922,7 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     auto& Session = *Field->Session;
     auto& Simulation = Session.Simulation;
     Session.Opening.Reset();
+    TOptional<bool> LocatedButtonEnabled;
     const auto Locate = [&](const auto& Self, const FArrangedWidget& Widget, const FString& Caption) -> TOptional<FSlateRect>
     {
         if (Widget.Widget->GetType() == FName(TEXT("STextBlock")) &&
@@ -6931,7 +6932,11 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
         Widget.Widget->ArrangeChildren(Widget.Geometry, Children);
         for (int32 Index = 0; Index < Children.Num(); ++Index)
             if (const auto Found = Self(Self, Children[Index], Caption))
+            {
+                if (Widget.Widget->GetType() == FName(TEXT("SButton")))
+                    LocatedButtonEnabled = Widget.Widget->IsEnabled();
                 return Found;
+            }
         return {};
     };
     const auto View = FGeometry::MakeRoot(FVector2D(1920, 1080), FSlateLayoutTransform(720.f / 1080.f));
@@ -6975,6 +6980,16 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     if (battle::AcquireControl(Simulation, Officer) != battle::Status::Ok)
         return false;
 
+    using Sector = battle::command::SectorRole;
+    const auto SetGroupRole = [&](Sector Role)
+    {
+        for (auto& Node : Simulation.command_state->hierarchy.nodes)
+            if (!Node.team && Node.level == battle::command::Level::Group)
+                Node.sector_role = Role;
+        Simulation.tick += 6;
+        Field->UpdateOfficerCamera(0.f);
+    };
+    SetGroupRole(Sector::MainBody);
     Field->OfficerInput.bCommandsOpen = true;
     Field->SelectedOfficerRegiment = 1;
     auto& State = Field->OfficerHudState;
@@ -6986,6 +7001,7 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     const auto Hud = SNew(SRegimentBattleHud).Field(Field);
     const auto OnDesk = [&](const FString& Caption)
     {
+        LocatedButtonEnabled.Reset();
         Hud->SlatePrepass();
         const auto Rect = Locate(Locate, FArrangedWidget(Hud, View), Caption);
         return Rect && Rect->Left > 0 && Rect->Right <= 505 && Rect->Top >= 45 &&
@@ -7013,6 +7029,13 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
             return Task.issuer.value == General->Node &&
                 Task.staff_directive == battle::command::StaffDirective::AttackScope;
         }));
+    const auto* Reinforce = TEXT("Усилить участок резервом");
+    const auto* NoReserve = TEXT("Нет доступного резерва");
+    TestTrue(TEXT("With no reserve the army action is disabled and the reason is visible"),
+        OnDesk(Reinforce) && LocatedButtonEnabled && !*LocatedButtonEnabled && OnDesk(NoReserve));
+    SetGroupRole(Sector::Reserve);
+    TestTrue(TEXT("A live reserve enables reinforcement and clears its blocker"),
+        OnDesk(Reinforce) && LocatedButtonEnabled && *LocatedButtonEnabled && !OnDesk(NoReserve));
     State.CommandTier = 1;
     TestFalse(TEXT("A regimental officer has no army-wide attack control"), OnDesk(TEXT("Назначить главный удар")));
     Field->IssueOfficerOrder(ERegimentPlayerOrder::GeneralMainAttack);
@@ -9754,6 +9777,8 @@ void ARegimentBattleField::CancelOfficerTarget()
 void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
 {
     if (!Session || !Session->Simulation.controlled || !IsOfficerOrderVisible(Order))
+        return;
+    if (Order == ERegimentPlayerOrder::GeneralReinforce && !OfficerHudState.bCanReinforceSector)
         return;
     auto& World = Session->Simulation;
     if (Order != ERegimentPlayerOrder::Release &&
@@ -14443,6 +14468,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Session->LastOfficerStatusTick = World.tick;
         OfficerHudState.StaffOrderStatus = OfficerHudState.CommandTier >= 2
             ? RegimentStaffOrders::Latest(World, {SelectedOfficerRegiment}, Session->PendingCommands) : FText::GetEmpty();
+        // A destination changes which reserve is closest. Availability only needs the planner's preview.
+        OfficerHudState.bCanReinforceSector = OfficerHudState.CommandTier == 3 &&
+            !RegimentStaffOrders::PreviewRecipients(World, ERegimentPlayerOrder::GeneralReinforce,
+                {SelectedOfficerRegiment}).empty();
         OfficerHudState.bCanRetryDispatch = OfficerHudState.CommandTier >= 2 &&
             !battle::command::PlanStaffOrders(World, Unit->id, battle::command::StaffDirective::Retry,
                 {SelectedOfficerRegiment}, {}, {}).empty();
