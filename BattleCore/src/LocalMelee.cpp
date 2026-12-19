@@ -2,6 +2,7 @@
 #include "CombatGeometry.h"
 #include "MagicRules.h"
 #include "battle/Combat.h"
+#include "battle/Control.h"
 #include "Fortress.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
@@ -189,7 +190,10 @@ LocalMelee::LocalMelee(const World &w, float dt)
         const float speed = Length(velocity);
         const auto record = speed > .01f ? std::ranges::find(w.officers, officer->id, &OfficerSpec::unit)
                                          : w.officers.end();
-        if (record != w.officers.end() && (record->role == 1 || record->role == 2)) {
+        // A possessed circle translates as one body. Its leader is not
+        // walking independently through the neighbouring regiment.
+        if (record != w.officers.end() && (record->role == 1 || record->role == 2) &&
+            !(record->magic_circle && ControlledMagicCircleRegiment(w))) {
             officer_heading_ = velocity * (1.f / speed);
             const float lookahead = std::clamp(speed * .45f, 1.f, 3.f);
             const auto from = officer->pose.position;

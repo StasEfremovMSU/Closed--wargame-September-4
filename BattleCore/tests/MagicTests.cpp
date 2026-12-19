@@ -377,6 +377,9 @@ TEST_CASE("combat.magic_circle_possession_ignores_compressed_members_but_stops_a
     const CommandEnvelope walk{world.tick, 1, move};
     REQUIRE(Step(world, {&walk, 1}, {}, nav));
     CHECK(r->pose.position.x == doctest::Approx(initial_center.x + .1f));
+    // The officer is steering the whole circle. An allied file should not
+    // step aside as though the leader were walking through it alone.
+    CHECK(FindUnit(world, {1})->pose.position == scenario.units[0].pose.position);
     for (int i = 1; i < 15; ++i)
         REQUIRE(Step(world, {}, {}, nav));
     const Vec3 advance = r->pose.position - initial_center;
