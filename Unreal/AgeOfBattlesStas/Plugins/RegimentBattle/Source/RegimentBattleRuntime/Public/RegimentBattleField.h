@@ -626,6 +626,8 @@ private:
     void AttachHud();
     void RemoveHud();
     FVector GetBattleOrigin() const;
+    bool AdvanceBattleSimulation(float DeltaSeconds);
+    void PresentBattleSimulation(float DeltaSeconds, bool bTickOverviewCamera, bool bFallenModeChanged);
     bool PresentFrame();
     void RefreshDecisionEntries();
     void RefreshMagicPicker(ERegimentMagicPicker Mode, bool bSkipSingleSchool = false);

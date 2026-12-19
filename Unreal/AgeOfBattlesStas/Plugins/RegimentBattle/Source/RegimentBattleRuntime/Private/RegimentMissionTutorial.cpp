@@ -1115,8 +1115,8 @@ FText FRegimentTutorialProgress::Instruction() const
         if (bTooHigh)
             return LOCTEXT("DragonDescend", "Слишком высоко. Нажмите Ctrl до высоты «Низко» (1 м).");
         return FText::Format(bMissed
-            ? LOCTEXT("DragonRetry", "Промах. Дождитесь восстановления. С расстояния более 5 м наведитесь и повторите выдох — {0}.")
-            : LOCTEXT("AttackDragon", "Остановитесь. Наведитесь на отряд дальше 5 м и удерживайте {0} до выдоха. Вблизи {1} — когти."),
+            ? LOCTEXT("DragonRetry", "Промах. Дождитесь восстановления, наведитесь на отряд дальше 5 м и снова нажмите {0}.")
+            : LOCTEXT("AttackDragon", "Остановитесь. Наведитесь на отряд дальше 5 м и нажмите {0} для выдоха. Для повторных атак удерживайте {1}. Вблизи дракон бьёт когтями."),
             TutorialKey(Keys.Key(Action::Parry)), TutorialKey(Keys.Key(Action::Attack)));
     case EStep::DragonReview:
         return LOCTEXT("DragonDone", "Огненное дыхание попало в цель! Атака завершена. Отпустите кнопку и нажмите G для отчёта.");

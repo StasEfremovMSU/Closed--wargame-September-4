@@ -3088,7 +3088,7 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
                     SNew(STextBlock).Text_Lambda([]
                     {
                         return FText::Format(LOCTEXT("DragonAttackControls",
-                            "{0} — когти до 5 м, дальше выдох. {1} — только выдох за 5 м. Отпустите для остановки."),
+                            "Удерживайте {0} для повторных атак. До 5 м — когти, дальше — выдох. Для одного выдоха наведитесь на цель дальше 5 м и нажмите {1}."),
                             OfficerKeyHint(ERegimentOfficerInputAction::Attack),
                             OfficerKeyHint(ERegimentOfficerInputAction::Parry));
                     }).AutoWrapText(true).ColorAndOpacity(Ink)

@@ -12399,7 +12399,8 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         }
     }
     float MouseX = 0.f;
-    if (bDirectAtStart || (!IsOfficerTacticalOverview() && Controller->IsInputKeyDown(EKeys::RightMouseButton)))
+    if (bDirectAtStart || (!Session->Station && !IsOfficerTacticalOverview() &&
+        Controller->IsInputKeyDown(EKeys::RightMouseButton)))
     {
         float MouseY = 0.f;
         Controller->GetInputMouseDelta(MouseX, MouseY);
@@ -12668,6 +12669,55 @@ bool FRegimentVoluntaryDefeatTest::RunTest(const FString&)
     Field->ConfirmDefeat();
     TestFalse(TEXT("Duplicate submit cannot reopen the report"), Mission.HasBattleReport());
 
+    for (const bool bVictoryInFlight : {false, true})
+    {
+        battle::Scenario Scenario;
+        for (uint32 Id : {1u, 2u})
+        {
+            auto& Regiment = Scenario.regiments.emplace_back();
+            Regiment.id = {Id};
+            Regiment.team = int32(Id - 1);
+            Regiment.pose.position.x = 20.f * Id;
+            auto& Unit = Scenario.units.emplace_back();
+            Unit.id = {Id};
+            Unit.regiment = Regiment.id;
+            Unit.pose = Regiment.pose;
+        }
+        auto Created = battle::CreateWorld(Scenario, 42);
+        if (!TestTrue(TEXT("Worker battle starts"), bool(Created)))
+            return false;
+        Field->Session.Reset(new FRegimentBattleSession(MoveTemp(Created.value), true, {}, battle::MarchTerrain::OpenField));
+        auto& Session = Fixture.Session();
+        auto& Pending = Session.Simulation;
+        Session.HistoricalFigures.Init(ERegimentHistoricalFigure::None, int32(Pending.units.size()));
+        Mission.TacticalScenario = Scenario;
+        Mission.BeginBattleReport(&Pending);
+        if (bVictoryInFlight)
+        {
+            Pending.regiments.back().units.clear();
+            Pending.units.back().alive = false;
+            Pending.units.back().control = battle::ControlMode::Dead;
+        }
+        Session.Worker = MakeUnique<FRegimentStepWorker>();
+        Session.Worker->Start(Pending, Session.PendingCommands, {}, *Session.Navigation, false, nullptr, true);
+        Field->ToggleBattlePause();
+        const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!Session.Worker->Ready() && std::chrono::steady_clock::now() < Deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!TestTrue(TEXT("The worker has a result to publish"), Session.Worker->Ready()))
+            return false;
+        Field->AdvanceBattleSimulation(0.f);
+        TestTrue(TEXT("Ordinary pause retains the completed step"), Pending.tick == 0 && Session.Worker->Ready());
+        Field->RequestDefeat();
+        Field->ConfirmDefeat();
+        TestTrue(TEXT("The request waits for the in-flight outcome"),
+            Mission.HasBattleReport() && Pending.outcome == battle::BattleOutcome::Running && !Field->CanRequestDefeat());
+        Field->AdvanceBattleSimulation(0.f);
+        TestTrue(TEXT("Exactly one step publishes while paused and a prior victory takes precedence"),
+            Field->IsBattlePaused() && !Session.Worker->Busy() && Pending.tick == 1 && !Mission.HasBattleReport() &&
+            Pending.outcome == battle::BattleOutcome::Victory && Pending.winner_team == (bVictoryInFlight ? 0 : 1));
+    }
+
     // Start another battle with the same profile. A normal defeat is saved exactly once.
     Field->Session.Reset(new FRegimentBattleSession({}, true, {}, battle::MarchTerrain::OpenField));
     auto& NextWorld = Fixture.Session().Simulation;
@@ -12860,6 +12910,35 @@ bool FRegimentTutorialStationTest::RunTest(const FString&)
     Field->UpdateOfficerCamera(.1f);
     TestTrue(TEXT("E captures the station and anchors the camera to its model"), Field->OfficerHudState.bOperatingFieldGun &&
         FVector::Dist2D(Camera->GetActorLocation(), Session.WorldLocation(Gun->pose.position, Fixture.Origin())) < 160.);
+    for (const bool bPause : {true, false})
+    {
+        const auto Toggle = [&]
+        {
+            if (bPause)
+                Field->ToggleBattlePause();
+            else
+            {
+                Key(EKeys::Tab, IE_Pressed);
+                Key(EKeys::Tab, IE_Released);
+            }
+            Field->UpdateOfficerCamera(.1f);
+        };
+        const double Yaw = Field->OfficerCameraYaw;
+        const double Pitch = Field->OfficerCameraPitch;
+        const auto Target = Session.GunAim.target;
+        Toggle();
+        TestFalse(TEXT("Pause or Tab blocks direct controls"), Field->CanDirectControlOfficer());
+        Key(EKeys::LeftMouseButton, IE_Pressed);
+        Field->QueueOfficerMotion();
+        Toggle();
+        Field->QueueOfficerMotion();
+        Key(EKeys::LeftMouseButton, IE_Released);
+        TestTrue(TEXT("The blocked click does not fire or carry over"), Session.PendingCommands.empty());
+        TestTrue(bPause ? TEXT("Pause preserves station and aim") : TEXT("Tab preserves station and aim"),
+            Field->CanDirectControlOfficer() && Session.Station == Gun->id &&
+            Field->OfficerCameraYaw == Yaw && Field->OfficerCameraPitch == Pitch &&
+            Target && Session.GunAim.target == Target);
+    }
     Key(EKeys::LeftMouseButton, IE_Pressed);
     Field->QueueOfficerMotion();
     TestTrue(TEXT("The primary press is routed only to this station"), Session.PendingCommands.size() == 1 &&
@@ -12938,8 +13017,10 @@ bool FRegimentTutorialStationTest::RunTest(const FString&)
     Bindings = FRegimentOfficerSettings{};
     Key(EKeys::E, IE_Pressed);
     Key(EKeys::E, IE_Released);
+    Field->ToggleBattlePause();
     Gun->alive = false;
     Field->UpdateOfficerCamera(.1f);
+    Field->ToggleBattlePause();
     TestTrue(TEXT("Losing the station restores direct officer control"), !Field->OfficerHudState.bOperatingFieldGun &&
         Field->OfficerCameraYaw == 16. && Field->OfficerCameraPitch == -4.);
     Gun->alive = true;
@@ -13756,7 +13837,7 @@ void ARegimentBattleField::UpdateArtilleryAim(float DeltaSeconds, const ACameraA
 void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
 {
     auto& World = Session->Simulation;
-    if (Session->Station && (!CanDirectControlOfficer() || !Session->NearbyStation()))
+    if (Session->Station && (World.outcome != battle::BattleOutcome::Running || !Session->NearbyStation()))
         LeaveFieldGun();
     OfficerHudState.bCanPossess = CanPossessOfficer(0);
     OfficerHudState.bMage = false;
@@ -14805,6 +14886,13 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         Mission->PresentFortressDamage(Simulation, OverviewMage.value);
         Session->PresentSiegeEquipment(*this, GetBattleOrigin(), StaffBlock.Get(), StaffCylinder.Get(), FigurePartMaterial.Get());
     }
+    if (AdvanceBattleSimulation(DeltaSeconds))
+        PresentBattleSimulation(DeltaSeconds, bTickOverviewCamera, bFallenModeChanged);
+}
+
+bool ARegimentBattleField::AdvanceBattleSimulation(float DeltaSeconds)
+{
+    auto& Simulation = Session->Simulation;
     const bool bLargeBattle = Simulation.units.size() > 1000;
     if (!Session->Worker && bLargeBattle && !Session->IsOpening() && !bSmokeRun &&
         !(Mission && Mission->bSmoke) && FPlatformProcess::SupportsMultithreading())
@@ -14905,7 +14993,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             if (bSmokeRun || (Mission && Mission->bSmoke))
                 FPlatformMisc::RequestExitWithStatus(false, 1);
             HudState.Status = ERegimentBattleStatus::Failed;
-            return;
+            return false;
         }
         Session->UpdateMagicRingWindups(GetBattleOrigin(), Simulation.events);
         if (Session->GroupPolicy && !Session->bLoggedGroupPolicyOverride)
@@ -15232,6 +15320,12 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             break;
     }
 
+    return true;
+}
+
+void ARegimentBattleField::PresentBattleSimulation(float DeltaSeconds, bool bTickOverviewCamera, bool bFallenModeChanged)
+{
+    auto& Simulation = Session->Simulation;
     Session->SampleMagicRingPhase();
     Session->UpdateMagicRingFeedback(*GetWorld());
     if (Session->IsScriptedPerf())

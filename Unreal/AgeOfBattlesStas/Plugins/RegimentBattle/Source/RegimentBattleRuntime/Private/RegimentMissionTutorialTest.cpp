@@ -6,6 +6,7 @@
 #include "RegimentMissionScenario.h"
 #include "RegimentMissionTutorial.h"
 #include "RegimentOfficerOrders.h"
+#include "RegimentOfficerSettings.h"
 #include "RegimentTacticalSpellTarget.h"
 
 THIRD_PARTY_INCLUDES_START
@@ -869,6 +870,16 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
         Progress.TutorialMarker()->center == Targets->pose.position))
         return false;
     TestTrue(TEXT("Flying alone does not complete the lesson"), World.outcome == battle::BattleOutcome::Running);
+
+    auto& Bindings = RegimentOfficerSettings();
+    TGuardValue<FRegimentOfficerSettings> ResetBindings(Bindings, FRegimentOfficerSettings{});
+    using Action = ERegimentOfficerInputAction;
+    if (!TestTrue(TEXT("The two dragon actions can be remapped"),
+        Bindings.Bind(Action::Parry, EKeys::Z) && Bindings.Bind(Action::Attack, EKeys::X)))
+        return false;
+    const auto Guidance = Progress.Status(World).ToString();
+    TestTrue(TEXT("The breath uses a press and sustained attacks use the other binding"),
+        Guidance.Contains(TEXT("нажмите Z")) && Guidance.Contains(TEXT("удерживайте X")));
 
     Move.velocity = {};
     if (!Step(&Move))
