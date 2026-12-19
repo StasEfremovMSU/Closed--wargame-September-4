@@ -641,8 +641,19 @@ bool LocalMelee::InMeleeContact(const RegimentState &r) const {
 }
 
 bool LocalMelee::CanYieldForOfficer(const RegimentState &r) const {
-    return passing_officer_ && (passing_officer_->regiment ? passing_officer_->regiment == r.id
-                                                            : Team(*passing_officer_) == r.team);
+    if (!passing_officer_ || Team(*passing_officer_) != r.team)
+        return false;
+    if (!passing_officer_->regiment || passing_officer_->regiment == r.id)
+        return true;
+    if (passing_officer_->troop == UnitTroop::Mounted || r.wall_detachment || r.fortress_transit)
+        return false;
+    // Limit temporary file opening to the nearby regiment being crossed.
+    const auto size = Footprint(r);
+    const float reach = officer_lookahead_ + officer_clearance_radius_ + r.formation.spacing_m;
+    const auto offset = r.pose.position - start_[UnitIndex(*passing_officer_)];
+    return std::abs(offset.z) < 1.8f &&
+        std::abs(Dot(offset, Forward(r.pose.yaw))) <= .5f * size.depth_m + reach &&
+        std::abs(Dot(offset, Right(r.pose.yaw))) <= .5f * size.width_m + reach;
 }
 
 Vec3 LocalMelee::OfficerClearanceGoal(const UnitState &u, const RegimentState &r) const {
@@ -786,7 +797,7 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
             (!same_formation && !SeparatedFromLine(u, *regiment) && !SeparatedFromLine(blocker, *other) &&
              !passing_ranks) ||
             (same_formation && !own_detour && !closing_own_ranks && (!crossing_posts || Length(blocker_travel) < .10f ||
-                                (passing_officer_ && passing_officer_->regiment == u.regiment))))
+                                CanYieldForOfficer(*regiment))))
             return std::nullopt;
     }
     const auto separation = Ground(from - blocker.pose.position);
@@ -1552,7 +1563,8 @@ void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const Moun
     const auto *target = windup ? windup : StrikeTarget(u, r.team);
     const float spacing = r.formation.spacing_m;
     const float leash = std::clamp(5.f * spacing, 4.f, 8.f);
-    const float stride = u.speed * (windup ? .55f : .85f) * dt;
+    // At blade range the horse slows to turn and strike.
+    const float stride = std::min(u.speed * .35f, windup ? .8f : target ? 1.15f : 1.8f) * dt;
     const float yaw = u.pose.yaw;
     const float turn = 3.2f * dt * HorseCavalryTuning(u).turn_scale;
     const auto limit_facing = [&] {
@@ -1590,8 +1602,10 @@ void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const Moun
     // Keep the side of the rider's own file as the enemy moves or changes facing.
     const float side = std::abs(nominal_lane) > .20f * spacing ? (nominal_lane < 0.f ? -1.f : 1.f)
                                                                : ((u.id.value & 1u) ? -1.f : 1.f);
-    const float shoulder = std::clamp(lane + side * std::max(.85f * spacing, clearance),
-                                     -contact.half_width - clearance, contact.half_width + clearance);
+    // Feed support files forward before swinging out past the leading riders.
+    const float shift = IsFormationFrontRank(r, u) ? std::max(.85f * spacing, clearance) : .35f * spacing;
+    const float shoulder = std::clamp(lane + side * shift, -contact.half_width - clearance,
+                                      contact.half_width + clearance);
     auto goal = contact.centre + contact.right * shoulder -
                 contact.forward * (contact.front_depth + clearance);
     const auto offset = Ground(goal - u.slot.position);
@@ -1643,12 +1657,16 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt,
     std::optional<MountedContact> mounted_contact;
     if (opponent && !holding_line && w.scenario.rules.sustained_melee && duration >= MountedReaction) {
         const auto offset = Ground(opponent->pose.position - r.pose.position);
-        const float distance = Length(offset);
-        const auto axis = distance > .01f ? offset * (1.f / distance) : Forward(r.pose.yaw);
-        const Vec3 lateral{-axis.y, axis.x, 0.f};
         const auto footprint = Footprint(*opponent);
         const auto facing = Forward(opponent->pose.yaw);
         const auto broadside = Right(opponent->pose.yaw);
+        // Circulate around the stretch of line actually hit. Aiming at
+        // the centre of a long offset rank sends horses across its files.
+        const auto local = offset - broadside * std::clamp(Dot(offset, broadside),
+            -.5f * footprint.width_m, .5f * footprint.width_m);
+        const float distance = Length(local);
+        const auto axis = distance > .01f ? local * (1.f / distance) : Forward(r.pose.yaw);
+        const Vec3 lateral{-axis.y, axis.x, 0.f};
         const auto half_extent = [&](Vec3 direction) {
             return .5f * (std::abs(Dot(direction, facing)) * footprint.depth_m +
                           std::abs(Dot(direction, broadside)) * footprint.width_m);

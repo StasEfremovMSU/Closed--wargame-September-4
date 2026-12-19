@@ -1418,8 +1418,15 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 const auto a = Footprint(r), b = Footprint(*enemy);
                 const float contact_radius = .5f *
                     (std::hypot(a.width_m, a.depth_m) + std::hypot(b.width_m, b.depth_m));
+                const bool new_assault = active && d.action == OrderType::MeleeAssault &&
+                    r.order->delivery_tick == w.tick;
+                // A turning line can leave the end of a straight charge several
+                // metres short. Refresh its contact point before the riders brake.
+                const bool closing_straight = d.action == OrderType::MeleeAssault &&
+                    r.waypoint + 1 == r.route.size() && r.route.back().yaw == r.pose.yaw &&
+                    std::abs(Dot(r.route.back().position - r.pose.position, Right(r.pose.yaw))) < .01f;
                 existing_route = same_attack && (r.melee_engaged ||
-                    (r.waypoint < r.route.size() &&
+                    (!new_assault && !closing_straight && r.waypoint < r.route.size() &&
                      Distance(r.route.back().position, enemy->pose.position) <= contact_radius + 1 &&
                      FormationRouteSegmentClear(w, r, r.route[r.waypoint])));
                 if (!existing_route)

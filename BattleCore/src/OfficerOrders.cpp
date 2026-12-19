@@ -1,4 +1,5 @@
 #include "OfficerOrderRules.h"
+#include "CavalryTuning.h"
 #include "RegimentStandardRules.h"
 #include "BookTerrainNavigation.h"
 #include "FieldCombat.h"
@@ -22,7 +23,6 @@ constexpr std::array<Timing, OfficerOrderCount> Timings{{
     {100, 220}, {100, 240}, {55, 200}, {80, 180}, {160, 360},
     {OfficerVolleyPreparationTicks + 1, 220}, {100, 320}
 }};
-constexpr float AdvanceDistanceM = 5.f;
 constexpr float StandardReachM = 12.f;
 
 constexpr size_t Index(Action action) { return size_t(action) - 1; }
@@ -216,8 +216,21 @@ bool IsMovement(Action action) {
 
 std::optional<Pose> AdvanceGoal(const World &w, const RegimentState &r) {
     const auto forward = Forward(r.pose.yaw);
-    for (const float distance : {AdvanceDistanceM, AdvanceDistanceM * .5f, AdvanceDistanceM * .25f}) {
+    const bool mounted = std::ranges::count_if(r.units, [&](UnitId id) {
+        return IsHorseCavalry(*FindUnit(w, id));
+    }) > std::ptrdiff_t(r.units.size() / 2);
+    // Keep the short steps in confined ground. This remains a timed run,
+    // without the target or impact phase of a melee assault.
+    for (const float distance : {15.f, 10.f, 7.5f, 5.f, 2.5f, 1.25f}) {
+        if (!mounted && distance > 5.f)
+            continue;
         const Pose goal{r.pose.position + forward * distance, r.pose.yaw};
+        if (const auto &bounds = w.scenario.field_bounds) {
+            const auto body = Footprint(r);
+            const auto limit = TerrainFieldInset(*bounds, goal.yaw, .5f * body.depth_m, .5f * body.width_m);
+            if (std::abs(goal.position.x) > limit.x || std::abs(goal.position.y) > limit.y)
+                continue;
+        }
         if (CanContinueFormationMarch(w, r, goal) && FormationRouteSegmentClear(w, r, goal))
             return goal;
     }

@@ -726,7 +726,8 @@ bool GroupSegmentClear(const World &w, const std::vector<const RegimentState *> 
                 return false;
         }
         for (const auto &other : w.regiments) {
-            if (other.id == regiment->id || other.units.empty() || FlightSeparates(*regiment, other))
+            if (other.id == regiment->id || other.units.empty() || FlightSeparates(*regiment, other) ||
+                VacatesMarchLane(w, *regiment, end, other))
                 continue;
             const auto footprint = Footprint(other);
             if (std::ranges::find(moving, &other) != moving.end()) {
@@ -749,7 +750,7 @@ bool GroupSegmentClear(const World &w, const std::vector<const RegimentState *> 
                 return false;
             if (TerrainIsCrossing(area) &&
                 std::ranges::any_of(w.regiments, [&](const auto &other) {
-                    if (other.id == regiment->id || other.units.empty())
+                    if (other.id == regiment->id || other.units.empty() || VacatesMarchLane(w, *regiment, end, other))
                         return false;
                     const auto footprint_other = Footprint(other);
                     const bool group_member =
@@ -1383,6 +1384,8 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
             (!r.panic || !w.scenario.rules.regiment_tactics || other.team != r.team)) {
             const auto size = Footprint(other);
             const float limited = SweepLimit(start, destination, footprint, other.pose, size);
+            if (limited < 1.f && ActiveMarch(r) && VacatesMarchLane(w, r, r.route[r.waypoint], other))
+                continue;
             if (limited < 1.f && march_arrival && other.team == r.team &&
                 !RectanglesOverlap(*march_arrival, footprint, other.pose, size) &&
                 CanPassAlliedFormation(w, r, other))
@@ -1406,6 +1409,7 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
             const auto occupied = std::ranges::find_if(w.regiments, [&](const auto &other) {
                 const auto size = Footprint(other);
                 return other.id != r.id && !other.units.empty() &&
+                    !(ActiveMarch(r) && VacatesMarchLane(w, r, r.route[r.waypoint], other)) &&
                     TerrainAreaOverlaps(box, other.pose, size.depth_m * .5f, size.width_m * .5f);
             });
             if (occupied != w.regiments.end()) {

@@ -5,6 +5,7 @@
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "MagicRules.h"
+#include "Routing.h"
 #include <array>
 #include <bit>
 #include <iterator>
@@ -212,7 +213,8 @@ bool QueuesAtCrossing(const World &world, const RegimentState &r, FormationFootp
 std::vector<FormationBlock> FormationBlocks(const World &world, RegimentId moving,
                                             RegimentId padded = {}, RegimentId excluded = {},
                                             bool ram_escort = false,
-                                            const RegimentState *ground_march = nullptr) {
+                                            const RegimentState *ground_march = nullptr,
+                                            std::optional<Pose> march_goal = {}) {
     std::vector<FormationBlock> occupied;
     const auto *escort = ram_escort ? FindRegiment(world, moving) : nullptr;
     const auto *flight = FindRegiment(world, moving);
@@ -220,6 +222,8 @@ std::vector<FormationBlock> FormationBlocks(const World &world, RegimentId movin
         if (regiment.id != moving && regiment.id != excluded && !regiment.units.empty() &&
             (!flight || !FlightSeparates(*flight, regiment)) &&
             (!escort || escort->team != regiment.team)) {
+            if (march_goal && flight && VacatesMarchLane(world, *flight, *march_goal, regiment))
+                continue;
             auto footprint = Footprint(regiment);
             if (ground_march && regiment.team == ground_march->team &&
                 (CanPassAlliedFormation(world, *ground_march, regiment) ||
@@ -645,6 +649,28 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
         // A chariot can also rake the leading or trailing files across their frontage.
         return sweep(forward, right, enemy_size.depth_m, enemy_size.width_m);
     }
+    // Sweep the actual front through the observed ranks. Projecting the enemy's
+    // entire depth onto our heading would stop short of an oblique line.
+    const auto heading = Forward(moving.pose.yaw);
+    const float ahead = -Dot(offset, heading);
+    if (ahead > 0.f && !moving.wall_detachment && !moving.flight_capable &&
+        !moving.fortress_transit && moving.pose.position.z == observed_enemy.position.z &&
+        !ContainsSpecialGroundBody(world, moving)) {
+        const float reach = ahead + std::hypot(enemy_size.width_m, enemy_size.depth_m);
+        const Pose beyond{moving.pose.position + heading * reach, moving.pose.yaw};
+        const float hit = SweepLimit(moving.pose, beyond, moving_size, observed_enemy, enemy_size);
+        if (hit < 1.f) {
+            const float distance = std::max(0.f, hit * reach - .4f);
+            const Pose contact{moving.pose.position + heading * distance, moving.pose.yaw};
+            if (ClearTerrain(moving.pose, contact, moving_size, world) &&
+                FormationRouteSegmentClear(world, moving, contact)) {
+                auto direct = FindFormationRoute(navigation, world, moving, contact, true);
+                if (direct.status == Status::Ok && direct.waypoints.size() == 1 &&
+                    direct.waypoints.front() == contact)
+                    return direct;
+            }
+        }
+    }
     std::array<float, 4> sides{0.f, Pi / 2, Pi, -Pi / 2};
     std::stable_sort(sides.begin(), sides.end(), [&](float a, float b) {
         return Dot(offset, Forward(a)) > Dot(offset, Forward(b));
@@ -1031,11 +1057,35 @@ bool CanPassAlliedFormation(const World &world, const RegimentState &moving, con
     return clear_of_siege_works && !ContainsSpecialGroundBody(world, moving) && !ContainsSpecialGroundBody(world, other);
 }
 
+bool VacatesMarchLane(const World &world, const RegimentState &moving, Pose goal, const RegimentState &other) {
+    // Routed troops have no coherent frontage. Keep individual body collisions,
+    // including enemy contact, without reserving the abandoned ranks.
+    if (!other.panic && (!IsWithdrawing(other.ai_action) || other.melee_engaged ||
+        other.waypoint >= other.route.size() || !world.scenario.rules.local_melee))
+        return false;
+    if (other.wall_detachment || other.fortress_transit || other.flight_capable || other.siege_assault_release ||
+        other.pose.position.z != 0.f || moving.pose.position.z != 0.f || moving.wall_detachment ||
+        moving.fortress_transit || moving.flight_capable || ContainsSpecialGroundBody(world, other) ||
+        ContainsSpecialGroundBody(world, moving))
+        return false;
+    if (other.panic)
+        return true;
+    // An orderly withdrawal still holds its ground until its current leg
+    // leads out of this lane. Do not waive a unit coming towards the march.
+    const Pose exit = other.route[other.waypoint];
+    const auto step = exit.position - other.pose.position;
+    const auto size = Footprint(moving), body = Footprint(other);
+    return Length(step) > .01f && Dot(step, other.pose.position - moving.pose.position) >= 0.f &&
+        SweepLimit(moving.pose, goal, size, exit, body) >= .99999f &&
+        !RectanglesOverlap(goal, size, exit, body);
+}
+
 bool FormationMarchArrivalClear(const World &world, const RegimentState &moving, Pose goal) {
     const auto size = Footprint(moving);
     return std::ranges::none_of(world.regiments, [&](const auto &other) {
         return other.id != moving.id && !other.units.empty() && !FlightSeparates(moving, other) &&
-               RectanglesOverlap(goal, size, other.pose, Footprint(other));
+               RectanglesOverlap(goal, size, other.pose, Footprint(other)) &&
+               !VacatesMarchLane(world, moving, goal, other);
     });
 }
 
@@ -1047,7 +1097,8 @@ bool AlliedMarchesClearArrival(const World &world, const RegimentState &moving, 
         return false;
     const auto size = Footprint(moving);
     return std::ranges::all_of(world.regiments, [&](const RegimentState &other) {
-        if (other.id == moving.id || other.units.empty() || FlightSeparates(moving, other))
+        if (other.id == moving.id || other.units.empty() || FlightSeparates(moving, other) ||
+            VacatesMarchLane(world, moving, arrival, other))
             return true;
         const auto other_size = Footprint(other);
         if (!RectanglesOverlap(arrival, size, other.pose, other_size))
@@ -1072,7 +1123,7 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
         DaykanGroundDisconnected(world, moving.pose.position, point))
         return {Status::NoPath, {}};
     auto occupied = FormationBlocks(world, moving.id, {}, {}, ram_escort || RamHasTravelPriority(world, moving.id),
-                                    ground_march ? &moving : nullptr);
+                                    ground_march ? &moving : nullptr, Pose{point, facing.value_or(moving.pose.yaw)});
     AddRedoubtApproachBarriers(world.scenario.obstacles, moving.pose.position, point, occupied);
     const auto slope = HillConstraint(world, moving);
     const auto *lead = moving.units.empty() ? nullptr : FindUnit(world, moving.units.front());
@@ -1145,7 +1196,8 @@ bool FormationTerrainFits(const World &world, Pose pose, FormationFootprint size
 }
 
 bool FormationRouteSegmentClear(const World &world, const RegimentState &moving, Pose goal) {
-    const auto occupied = FormationBlocks(world, moving.id, {}, {}, RamHasTravelPriority(world, moving.id));
+    const auto occupied = FormationBlocks(world, moving.id, {}, {}, RamHasTravelPriority(world, moving.id),
+                                           nullptr, goal);
     const auto slope = HillConstraint(world, moving);
     const auto footprint = Footprint(moving);
     return (!slope || slope(moving.pose, goal)) &&
@@ -1166,7 +1218,8 @@ bool CanContinueFormationMarch(const World &world, const RegimentState &moving, 
     // plotted route. The movement sweep stops the march at physical contact.
     if (player_destination && std::ranges::any_of(world.regiments, [&](const auto &other) {
             return other.team != moving.team && !other.units.empty() && !FlightSeparates(moving, other) &&
-                   RectanglesOverlap(*player_destination, footprint, other.pose, Footprint(other));
+                   RectanglesOverlap(*player_destination, footprint, other.pose, Footprint(other)) &&
+                   !VacatesMarchLane(world, moving, waypoint, other);
         }))
         return true;
     if (const auto &lane = moving.march_lane; lane && lane->waypoint == waypoint &&
@@ -1176,7 +1229,8 @@ bool CanContinueFormationMarch(const World &world, const RegimentState &moving, 
     // The movement sweep handles allied traffic on this lane. Keeping the existing route
     // allows allies to pass and gives a genuinely stalled march time to recover.
     return std::ranges::none_of(world.regiments, [&](const auto &other) {
-        if (other.team == moving.team || other.units.empty() || FlightSeparates(moving, other))
+        if (other.team == moving.team || other.units.empty() || FlightSeparates(moving, other) ||
+            VacatesMarchLane(world, moving, waypoint, other))
             return false;
         const auto other_size = Footprint(other);
         return SweepLimit(moving.pose, waypoint, footprint, other.pose, other_size) < .99999f ||
