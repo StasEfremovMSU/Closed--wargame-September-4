@@ -1529,6 +1529,18 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
 
 namespace
 {
+uint32 ManeuverFileLimit(const battle::World& World, const battle::RegimentState& Regiment)
+{
+    const auto Count = uint32(Regiment.units.size());
+    if (Regiment.formation.shape == battle::FormationShape::Avalanche)
+        return Count;
+    const auto Authored = std::ranges::find(World.scenario.regiments, Regiment.id, &battle::RegimentSpec::id);
+    if (Authored != World.scenario.regiments.end() &&
+        Authored->formation.shape == battle::FormationShape::Avalanche)
+        return std::min(Count, battle::TravelColumnFormation(Authored->formation).columns);
+    return Count;
+}
+
 battle::FormationSpec ArrivalFormation(const battle::RegimentState& Regiment, uint32 Columns)
 {
     auto Form = Regiment.formation;
@@ -1613,6 +1625,8 @@ FText DescribeManeuver(const battle::World& World, const battle::RegimentState& 
             Detail = LOCTEXT("BatteryWidth", "Батарея разворачивается в одну шеренгу");
         else if (Route.Columns && Files == Regiment.units.size())
             Detail = LOCTEXT("ManeuverFullWidth", "Предел ширины · все в одной шеренге");
+        else if (Route.Columns && Files == ManeuverFileLimit(World, Regiment))
+            Detail = LOCTEXT("ManeuverColumnLimit", "Предел ширины походной колонны");
         else if (Route.Columns && Files == 1)
             Detail = LOCTEXT("ManeuverOneFile", "Минимум · один боец по фронту");
     }
@@ -1663,7 +1677,8 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
             {
                 return battle::Footprint(ArrivalFormation(*Anchor, Files), Count).width_m;
             };
-            uint32 Low = bFixedFrontage ? Count : 1, High = Count;
+            uint32 Low = bFixedFrontage ? Count : 1;
+            uint32 High = bFixedFrontage ? Count : ManeuverFileLimit(World, *Anchor);
             while (Low < High)
             {
                 const uint32 Mid = Low + (High - Low + 1) / 2;

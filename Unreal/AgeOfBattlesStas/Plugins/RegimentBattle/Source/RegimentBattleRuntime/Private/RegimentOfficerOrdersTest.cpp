@@ -149,6 +149,8 @@ bool FRegimentWaterlooCuirassierManeuverTest::RunTest(const FString&)
         bool bBlockedCrossing = false;
         bool bBodyCollision = false;
         bool bReachedOnTime = false;
+        std::vector<battle::Vec3> RiderPositions;
+        RiderPositions.reserve(Regiment->units.size());
         // A wide regiment can reach the point in travel orientation before completing its wheel.
         constexpr int32 TravelTicks = 700, WheelTicks = 700;
         for (int32 Tick = 0; Tick < TravelTicks + WheelTicks; ++Tick)
@@ -159,22 +161,28 @@ bool FRegimentWaterlooCuirassierManeuverTest::RunTest(const FString&)
                 return;
             }
             Pending.clear();
+            // A rider catching up during a wheel may be outside the nominal footprint.
+            RiderPositions.clear();
+            for (const auto Rider : Regiment->units)
+                if (const auto* Unit = battle::FindUnit(State, Rider); Unit && Unit->alive)
+                    RiderPositions.push_back(Unit->pose.position);
             for (const auto& Ally : State.regiments)
             {
-                if (Ally.id == Cuirassiers || Ally.team != Regiment->team || Ally.units.empty() ||
-                    !battle::RectanglesOverlap(Regiment->pose, battle::Footprint(*Regiment), Ally.pose, battle::Footprint(Ally)))
+                if (Ally.id == Cuirassiers || Ally.team != Regiment->team || Ally.units.empty())
                     continue;
-                bBlockedCrossing |= !battle::CanPassAlliedFormation(State, *Regiment, Ally);
+                if (battle::RectanglesOverlap(Regiment->pose, battle::Footprint(*Regiment), Ally.pose, battle::Footprint(Ally)))
+                    bBlockedCrossing |= !battle::CanPassAlliedFormation(State, *Regiment, Ally);
                 const float Separation = Regiment->formation.body_radius_m + Ally.formation.body_radius_m;
-                for (auto Rider : Regiment->units)
+                for (const auto Id : Ally.units)
                 {
-                    const auto* A = battle::FindUnit(State, Rider);
-                    if (!A || !A->alive)
+                    const auto* Unit = battle::FindUnit(State, Id);
+                    if (!Unit || !Unit->alive)
                         continue;
-                    for (auto Other : Ally.units)
-                        if (const auto* B = battle::FindUnit(State, Other); B && B->alive &&
-                            battle::Distance(A->pose.position, B->pose.position) + .001f < Separation)
-                            bBodyCollision = true;
+                    bBodyCollision |= std::ranges::any_of(RiderPositions, [&](const auto& Rider)
+                    {
+                        return FMath::Abs(Rider.x - Unit->pose.position.x) < Separation &&
+                            battle::Distance(Rider, Unit->pose.position) + .001f < Separation;
+                    });
                 }
             }
             if (Tick < TravelTicks && battle::Distance(Regiment->pose.position, Goal) <= .15f)
@@ -614,6 +622,56 @@ bool FRegimentManeuverPassageTest::RunTest(const FString&)
     TestFalse(TEXT("The ally still holds its own station"), Plot(9.f));
     battle::FindRegiment(World, {2})->melee_engaged = true;
     TestFalse(TEXT("An ally engaged in melee blocks the same direct route"), Plot(18.f));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAvalancheColumnTest, "RegimentBattle.ManeuverOrder.AvalancheColumn",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentAvalancheColumnTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    auto Scenario = MakeOfficerOrderWorld().scenario;
+    auto& Spec = Scenario.regiments[0];
+    Spec.formation.shape = battle::FormationShape::Avalanche;
+    Spec.skirmisher_count = 0;
+    const auto Column = battle::TravelColumnFormation(Spec.formation);
+    auto World = battle::CreateWorld(Scenario, 42).value;
+    if (!TestTrue(TEXT("Acquire the avalanche commander"), battle::AcquireControl(World, {10}) == battle::Status::Ok))
+        return false;
+    const battle::FlatNavigationService Navigation;
+    std::vector<battle::CommandEnvelope> Commands;
+    uint64 Sequence = 1;
+    QueueOrder(World, Navigation, Spec.id, ERegimentPlayerOrder::Column, {}, Commands, Sequence,
+        {TEXT("magical_medieval"), TEXT("orcs")});
+    const auto* Regiment = battle::FindRegiment(World, Spec.id);
+    if (!TestTrue(TEXT("Column switches the avalanche to its authored travel geometry"),
+        Commands.size() == 1 && battle::Step(World, Commands, {}, Navigation) && Regiment->formation == Column))
+        return false;
+    Commands.clear();
+    const battle::Vec3 Anchor{6.f, -10.3f, 0.f};
+    const auto Plot = PreviewManeuver(World, Navigation, Spec.id, Anchor, Anchor + battle::Vec3{0.f, 50.f, 0.f}, false);
+    if (!TestTrue(TEXT("Travel in column remains reachable"), Plot.size() == 1 && Plot.front().bReachable))
+        return false;
+    const auto& Route = Plot.front();
+    const float Width = battle::Footprint(*Regiment).width_m;
+    TestTrue(TEXT("Overdrag stops at the travel column limit and keeps the first edge"),
+        Route.Columns == Column.columns && FMath::IsNearlyEqual(Route.Goal.position.y, Anchor.y + .5f * Width) &&
+        FMath::IsNearlyEqual(ManeuverArrivalFootprint(*Regiment, Route).width_m, Width));
+    QueueManeuver(World, Plot, battle::OrderType::MoveTo, battle::MovementPace::March, Commands, Sequence, Navigation);
+    if (!TestEqual(TEXT("The column receives the plotted move"), Commands.size(), size_t(1)))
+        return false;
+    for (int32 Tick = 0; Tick < 360; ++Tick)
+    {
+        if (!battle::Step(World, Commands, {}, Navigation))
+            return false;
+        Commands.clear();
+        if (Regiment->order && Regiment->order->status == battle::OrderStatus::Completed)
+            break;
+    }
+    TestTrue(TEXT("The overdragged move completes without an illegal reform"),
+        Regiment->order && Regiment->order->status == battle::OrderStatus::Completed &&
+        battle::Distance(Regiment->pose.position, Route.Goal.position) < .02f && Regiment->formation == Column);
     return !HasAnyErrors();
 }
 
