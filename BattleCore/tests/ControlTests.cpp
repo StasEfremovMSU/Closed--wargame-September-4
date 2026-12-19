@@ -1005,6 +1005,69 @@ TEST_CASE("control.command_group_occupies_real_front_and_rear_files_while_turnin
     CHECK(r.slots == BuildFormationSlots(r.formation, r.pose, count));
 }
 
+TEST_CASE("control.muskets_fire_from_their_actual_posts_after_the_officer_exchanges_ranks") {
+    bool linear = false;
+    bool rear = true;
+    SUBCASE("ordinary musketeer moves forward") {}
+    SUBCASE("linear musketeer moves forward") { linear = true; }
+    SUBCASE("ordinary musketeer moves back") { rear = false; }
+    SUBCASE("linear musketeer moves back") { linear = true; rear = false; }
+    auto scenario = OfficerAndStaff(10, 5);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.linear_infantry = linear;
+    scenario.command_setup->hierarchy.support.clear();
+    scenario.officers.resize(1);
+    const UnitId officer{rear ? 1u : 8u};
+    scenario.officers.front().unit = officer;
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{1}) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Musket;
+            unit.weapon = {4.f, 100.f, 20, 4, 400.f};
+            unit.ammunition = 3;
+        }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &line = *FindRegiment(world, {1});
+    for (auto id : line.units)
+        FindUnit(world, id)->ready_tick = 300;
+    REQUIRE(AcquireControl(world, officer) == Status::Ok);
+    auto follow = Follow(officer, line.id);
+    if (rear)
+        follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(SetExternalPose(world, officer, line.slots[rear ? 7 : 2], world.tick) == Status::Ok);
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    const FlatNavigationService nav;
+    for (int step = 0; step < 120; ++step)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto &soldier = *FindUnit(world, {rear ? 8u : 3u});
+    REQUIRE(soldier.slot_index == (rear ? 7u : 2u));
+    REQUIRE(IsFormationFrontRank(line, soldier) == rear);
+    REQUIRE(IsAtFormationPost(line, soldier));
+    // Leave the rear shooter's lane clear to isolate the linear infantry restriction.
+    if (!rear)
+        FindUnit(world, officer)->pose.position.y += 10.f;
+    world.tick = 300;
+    std::vector<BattleEvent> events;
+    StepProfile profile;
+    BuildCombatEvents(world, events, nullptr, nullptr, {}, nullptr, &profile);
+    CHECK(std::ranges::any_of(events, [&](const auto &event) {
+        return event.projectile && event.source == soldier.id;
+    }) == (rear || !linear));
+    CHECK(profile.front_rank_aim_requests == 4);
+    CHECK(profile.front_rank_aim_searches == 1);
+    if (!rear) {
+        // A blocked rear file cannot observe for the front.
+        FindUnit(world, officer)->pose.position.y -= 10.f;
+        events.clear();
+        BuildCombatEvents(world, events);
+        CHECK(std::ranges::any_of(events, [](const auto &event) {
+            return event.projectile && event.source == UnitId{5};
+        }));
+    }
+}
+
 TEST_CASE("control.approaching_either_rank_opens_files_without_follow_or_anchor_motion") {
     bool rear = false;
     SUBCASE("approach front") {}

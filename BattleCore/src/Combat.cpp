@@ -210,7 +210,7 @@ bool CanFireFromRank(const World &world, const UnitState &unit, const RegimentSt
     if (unit.skirmisher && !unit.skirmisher_returning)
         return true;
     if (unit.skirmisher_returning || regiment->waypoint < regiment->route.size() ||
-        unit.slot_index >= regiment->formation.columns)
+        !IsFormationFrontRank(*regiment, unit))
         return false;
     if (IsLinearFiringLine(*regiment))
         return Distance(Ground(unit.pose.position), Ground(unit.slot.position)) <=
@@ -1346,9 +1346,11 @@ class TacticalArchery {
                          uint64_t *checks, StepProfile *profile) {
         // A formed musket front shares one target search per section. Bows, horsemen,
         // detached shooters and rear ranks choose targets from their own positions.
+        // A soldier taking a front post from an officer keeps his permanent rear slot.
+        // He aims independently because that slot has no entry in the front cache.
         if (!regiment || regiment->formation.shape != FormationShape::Rectangle || regiment->loose_skirmish ||
             !IsMusket(shooter) || shooter.platform != BattlePlatform::None || shooter.troop == UnitTroop::Mounted ||
-            !IsFormationFrontRank(*regiment, shooter) ||
+            shooter.slot_index >= regiment->formation.columns || !IsFormationFrontRank(*regiment, shooter) ||
             !IsAtFormationPost(*regiment, shooter))
             return Pick(shooter, regiment, team, checks);
         if (InContact(shooter))
@@ -1361,7 +1363,8 @@ class TacticalArchery {
             front.resize(std::min<size_t>(regiment->formation.columns, regiment->slots.size()));
             for (const auto id : regiment->units) {
                 const auto *member = FindUnit(world_, id);
-                if (member && member->slot_index < front.size() && IsAtFormationPost(*regiment, *member) &&
+                if (member && member->slot_index < front.size() && IsFormationFrontRank(*regiment, *member) &&
+                    IsAtFormationPost(*regiment, *member) &&
                     member->platform == BattlePlatform::None && (member->archer || member->ranged_attack))
                     front[member->slot_index].shooter = member;
             }
