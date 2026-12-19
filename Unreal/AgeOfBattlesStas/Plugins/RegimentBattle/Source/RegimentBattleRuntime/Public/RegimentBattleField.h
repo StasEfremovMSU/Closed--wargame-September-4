@@ -368,6 +368,7 @@ struct FRegimentOfficerHudState
     FText StaffOrderStatus;
     FText FireActivity;
     FText BatteryActivity;
+    FText ChargeActivity;
     bool bFirstPerson = true;
     bool bAttackReady = true;
     bool bParryReady = true;

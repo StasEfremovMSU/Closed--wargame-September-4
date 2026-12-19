@@ -2965,6 +2965,8 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeTutorialPanel()
                                 return LOCTEXT("MageLessonOutline", "Открыть книгу мага огня\nПроверить цену и дальность\nПоразить отряд огненным шаром");
                             case ERegimentTutorial::Dragon:
                                 return LOCTEXT("DragonLessonOutline", "Взять управление драконом\nПодняться и пролететь к отметке\nПоразить отряд огненным дыханием");
+                            case ERegimentTutorial::Charge:
+                                return LOCTEXT("ChargeLessonOutline", "Выбрать цель приказом 4\nРазогнать тяжёлую конницу по прямой\nУдарить по шеренге и вывести полк из боя");
                             case ERegimentTutorial::Heroism:
                                 return LOCTEXT("HeroismLessonOutline", "Проверить влияние офицера на полк\nОтдать голосовой приказ\nУкрепить два полка «Стеной щитов»");
                             default:

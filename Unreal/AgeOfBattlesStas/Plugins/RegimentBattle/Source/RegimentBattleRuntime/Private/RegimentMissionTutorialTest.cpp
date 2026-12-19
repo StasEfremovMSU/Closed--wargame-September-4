@@ -85,7 +85,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialDeploymentTest, "RegimentBattl
 bool FRegimentTutorialDeploymentTest::RunTest(const FString&)
 {
     const auto Lessons = RegimentMissionTutorial::Lessons();
-    TestEqual(TEXT("The academy offers seven lessons"), Lessons.Num(), 7);
+    TestEqual(TEXT("The academy offers eight lessons"), Lessons.Num(), 8);
     for (const auto& Lesson : Lessons)
     {
         FMissionPreset Preset;
@@ -474,6 +474,115 @@ bool FRegimentTutorialArtilleryTest::RunTest(const FString&)
     TestTrue(TEXT("A manually fired round hitting the opposing regiment completes the lesson"),
         World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialChargeTest, "RegimentBattle.Tutorials.Charge",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialChargeTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Lesson 8 opens independently of cavalry and reserve"),
+        RegimentMissionTutorial::Load(ERegimentTutorial(8), Preset)))
+        return false;
+    for (const bool bRetry : {false, true})
+    {
+        auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset),
+            EMissionDeployment::AuthoredStart), 42);
+        if (!TestTrue(TEXT("Charge lesson deploys"), bool(Created)))
+            return false;
+        auto& World = Created.value;
+        FRegimentMissionProgress Progress(Preset, World);
+        const auto* Horse = battle::FindRegiment(World, {1});
+        const auto* Target = battle::FindRegiment(World, {MissionRegimentsPerTeam + 1});
+        const auto Officer = RegimentOfficerOrders::ResolvePickerUnit(World, Progress.InitialCommander());
+        const auto* Rider = battle::FindUnit(World, Officer);
+        if (!TestTrue(TEXT("A heavy cavalry commander starts opposite one thin rank"),
+            Progress.StartsPossessed() && Horse && Target && Target->units.size() == Target->formation.columns &&
+            Rider && Rider->regiment == Horse->id && Rider->cavalry == battle::CavalryClass::Heavy &&
+            battle::AcquireControl(World, Officer) == battle::Status::Ok))
+            return false;
+        auto Nav = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        std::vector<battle::CommandEnvelope> Pending;
+        uint64 Sequence = 1;
+        float Peak = 0.f;
+        bool bImpact = false;
+        const auto Step = [&]()
+        {
+            if (!battle::Step(World, Pending, {}, Nav))
+                return false;
+            Peak = FMath::Max(Peak, Horse->charge_runup_m);
+            for (const auto& Event : World.events)
+                if (Event.kind == battle::EventKind::CavalryImpact && Event.regiment == Target->id &&
+                    Event.source != Officer && std::ranges::find(Horse->units, Event.source) != Horse->units.end())
+                    bImpact = true;
+            Progress.Update(World, false, {}, Pending);
+            Pending.clear();
+            return true;
+        };
+        const auto Until = [&](auto Reached, const TCHAR* Goal, int32 Steps = 500)
+        {
+            for (int32 I = 0; I < Steps && !Reached() && World.outcome == battle::BattleOutcome::Running; ++I)
+                if (!Step())
+                    return false;
+            return TestTrue(FString::Printf(TEXT("%s retry %d tick %llu x %.1f yaw %.1f peak %.2f impact %d melee %d phase %d order %d/%d %s"),
+                Goal, bRetry, World.tick, Horse->pose.position.x, Horse->pose.yaw, Peak, bImpact, Horse->melee_engaged,
+                int(Horse->cavalry_phase), Horse->order ? int(Horse->order->type) : -1,
+                Horse->order ? int(Horse->order->status) : -1, *Progress.Status(World).ToString()), Reached());
+        };
+        const auto Order = [&](ERegimentPlayerOrder Action)
+        {
+            const auto Notice = RegimentOfficerOrders::QueueOrder(World, Nav, Horse->id, Action,
+                Target->pose.position, Pending, Sequence);
+            return TestTrue(Notice.ToString(), !Pending.empty()) && Step();
+        };
+        if (!Until([&] { return World.tick >= 600; }, TEXT("A late start remains possible"), 620))
+            return false;
+        if (bRetry)
+        {
+            const auto Approach = Target->pose.position - battle::Vec3{3.5f, 0.f, 0.f};
+            const auto Plan = RegimentOfficerOrders::PreviewManeuver(World, Nav, Horse->id, Approach, {}, false);
+            RegimentOfficerOrders::QueueManeuver(World, Plan, battle::OrderType::MoveTo,
+                battle::MovementPace::March, Pending, Sequence, Nav);
+            if (!Until([&] { return battle::Distance(Horse->pose.position, Approach) < .1f; }, TEXT("Walk too close")) ||
+                !Order(ERegimentPlayerOrder::MeleeAssault) ||
+                !Until([&] { return Horse->melee_engaged; }, TEXT("Ordinary contact without enough room")))
+                return false;
+            TestTrue(TEXT("Ordinary melee gives no credit"), Peak < 5.5f && !bImpact && !Progress.AwaitingTutorialReport());
+            if (!Order(ERegimentPlayerOrder::Withdraw) ||
+                !Until([&] { return !Horse->melee_engaged && battle::Distance(Horse->pose.position,
+                    Target->pose.position) > 13.f && battle::Forward(Horse->pose.yaw).x >= .999f; },
+                    TEXT("Regain space and turn the front toward the enemy after failed contact")))
+                return false;
+            TestFalse(TEXT("Withdrawing after a miss does not finish the drill"), Progress.AwaitingTutorialReport());
+        }
+        if (!Order(ERegimentPlayerOrder::MeleeAssault) ||
+            !Until([&] { return bImpact; }, TEXT("A targeted run produces an actual mounted hit")) ||
+            !Until([&] { return Horse->melee_engaged; }, TEXT("The front is in contact")))
+            return false;
+        TestTrue(TEXT("Real momentum and impact precede the withdrawal"), Peak >= 5.5f && !Progress.AwaitingTutorialReport());
+        if (!Order(ERegimentPlayerOrder::Withdraw))
+            return false;
+        if (bRetry)
+        {
+            Pending.push_back({World.tick, Sequence++, {.kind = battle::CommandKind::ReleaseControl, .unit = Officer}});
+            if (!Step() || !TestTrue(TEXT("Leaving early is not a report acknowledgment"), !World.controlled &&
+                World.outcome == battle::BattleOutcome::Running))
+                return false;
+        }
+        if (!Until([&] { return Progress.AwaitingTutorialReport(); }, TEXT("Withdraw and reform before review")))
+            return false;
+        TestTrue(TEXT("A reformed regiment clears melee and awaits acknowledgment"),
+            !Horse->melee_engaged && Horse->cavalry_phase == battle::CavalryPhase::None &&
+            World.outcome == battle::BattleOutcome::Running);
+        if (bRetry && (battle::AcquireControl(World, Officer) != battle::Status::Ok || !Step()))
+            return false;
+        Pending.push_back({World.tick, Sequence++, {.kind = battle::CommandKind::ReleaseControl, .unit = Officer}});
+        if (!Step() || !TestTrue(TEXT("G completes the normal report"),
+            World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0))
+            return false;
+    }
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialCavalryTest, "RegimentBattle.Tutorials.Cavalry",

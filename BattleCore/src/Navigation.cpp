@@ -1008,12 +1008,16 @@ PathResult FindRedoubtRoute(const NavigationService &navigation, const World &wo
 }
 
 bool UsesAlliedGroundPassage(const World &world, const RegimentState &r, bool rejoining) {
+    return r.order && r.order->type == OrderType::MoveTo && !r.order->maneuver_group &&
+           (r.order->status == OrderStatus::Active || (rejoining && r.order->status == OrderStatus::Completed)) &&
+           CanPlanAlliedGroundPassage(world, r, r.order->point);
+}
+
+bool CanPlanAlliedGroundPassage(const World &world, const RegimentState &r, Vec3 goal) {
     if (!world.scenario.rules.regiment_tactics || !world.scenario.rules.local_melee || r.units.empty() ||
-        !r.order || r.order->type != OrderType::MoveTo ||
-        (r.order->status != OrderStatus::Active && !(rejoining && r.order->status == OrderStatus::Completed)) ||
-        r.order->maneuver_group || r.following_officer || r.panic || r.melee_engaged || r.wall_detachment ||
-        r.fortress_transit || r.siege_assault_release || r.flight_capable || r.pose.position.z != 0.f ||
-        r.order->point.z != 0.f || RamHasTravelPriority(world, r.id))
+        r.following_officer || r.panic || r.melee_engaged || r.wall_detachment || r.fortress_transit ||
+        r.siege_assault_release || r.flight_capable || r.pose.position.z != 0.f || goal.z != 0.f ||
+        RamHasTravelPriority(world, r.id))
         return false;
     const auto *lead = FindUnit(world, r.units.front());
     return lead && lead->platform == BattlePlatform::None && !lead->dragon_body_wound_limit && !lead->time_skiff;
@@ -1090,26 +1094,44 @@ bool FormationMarchArrivalClear(const World &world, const RegimentState &moving,
 }
 
 namespace {
-bool AlliedMarchesClearArrival(const World &world, const RegimentState &moving, Pose arrival) {
+bool AlliedMarchClearsBoth(const World &world, const RegimentState &moving, Pose arrival, const RegimentState &other) {
+    if (!other.order || other.order->status != OrderStatus::Active || other.order->type != OrderType::MoveTo ||
+        other.panic || other.following_officer || other.waypoint >= other.route.size() ||
+        !CanPassAlliedFormation(world, moving, other))
+        return false;
+    const auto size = Footprint(moving), other_size = Footprint(other);
+    const auto exit = other.route.back();
+    return exit.position == other.order->point && !RectanglesOverlap(arrival, size, exit, other_size) &&
+           !RectanglesOverlap(moving.pose, size, exit, other_size);
+}
+} // namespace
+
+bool CrossingAllyLeavesStation(const World &world, const RegimentState &moving, Pose arrival, const RegimentState &other) {
+    // When two moving formations already share a lane, allow them to separate.
+    // Recheck the outgoing leg during the wheel and march, including after a halt or reversal.
     if (!world.scenario.field_bounds || world.scenario.fortress || !world.scenario.siege_segments.empty() ||
-        !moving.order || moving.order->player_direct || moving.order->priority >= PlayerOrderPriority ||
-        moving.order->facing || moving.order->move_columns)
+        other.ai_action != OrderType::MoveTo ||
+        !RectanglesOverlap(moving.pose, Footprint(moving), other.pose, Footprint(other)) ||
+        !AlliedMarchClearsBoth(world, moving, arrival, other))
+        return false;
+    const auto step = other.route[other.waypoint].position - other.pose.position;
+    return Length(step) > .01f && Dot(step, arrival.position - moving.pose.position) <= 0.f;
+}
+
+namespace {
+bool AlliedMarchesClearArrival(const World &world, const RegimentState &moving, Pose arrival, bool plotted) {
+    if (!world.scenario.field_bounds || world.scenario.fortress || !world.scenario.siege_segments.empty() ||
+        (!plotted && (!moving.order || moving.order->player_direct || moving.order->priority >= PlayerOrderPriority ||
+                      moving.order->facing || moving.order->move_columns)))
         return false;
     const auto size = Footprint(moving);
     return std::ranges::all_of(world.regiments, [&](const RegimentState &other) {
         if (other.id == moving.id || other.units.empty() || FlightSeparates(moving, other) ||
-            VacatesMarchLane(world, moving, arrival, other))
+            VacatesMarchLane(world, moving, arrival, other) ||
+            !RectanglesOverlap(arrival, size, other.pose, Footprint(other)))
             return true;
-        const auto other_size = Footprint(other);
-        if (!RectanglesOverlap(arrival, size, other.pose, other_size))
-            return true;
-        if (!other.order || other.order->status != OrderStatus::Active || other.order->type != OrderType::MoveTo ||
-            other.panic || other.following_officer || other.waypoint >= other.route.size() ||
-            !CanPassAlliedFormation(world, moving, other))
-            return false;
-        const auto exit = other.route.back();
-        return exit.position == other.order->point && !RectanglesOverlap(arrival, size, exit, other_size) &&
-            !RectanglesOverlap(moving.pose, size, exit, other_size);
+        return plotted ? CrossingAllyLeavesStation(world, moving, arrival, other)
+                       : AlliedMarchClearsBoth(world, moving, arrival, other);
     });
 }
 
@@ -1140,7 +1162,7 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
     if (ground_march && (route.waypoints.empty() || !FormationMarchArrivalClear(world, moving, route.waypoints.back()))) {
         auto clear_now = FindFormationPath(navigation, world, moving, point, facing, preserve_facing, ram_escort, false);
         if (clear_now.status != Status::NoPath || route.waypoints.empty() ||
-            !AlliedMarchesClearArrival(world, moving, route.waypoints.back()))
+            !AlliedMarchesClearArrival(world, moving, route.waypoints.back(), facing.has_value()))
             return clear_now;
         // Keep the exact destination when an allied march already leads away from it.
         // The movement sweep still treats the occupied destination as blocked until the ally clears it.

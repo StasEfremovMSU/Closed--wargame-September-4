@@ -29,7 +29,7 @@ public:
     bool StartsPossessed() const;
     bool AwaitingReport() const
     {
-        return Step == EStep::MageReview || Step == EStep::DragonReview || Step == EStep::HeroReview;
+        return Step == EStep::ChargeReview || Step == EStep::MageReview || Step == EStep::DragonReview || Step == EStep::HeroReview;
     }
     bool AwaitsReserveRelease(battle::RegimentId Regiment) const;
     bool HidesRegiment(battle::RegimentId Regiment) const;
@@ -49,13 +49,15 @@ private:
         GroupPossess, GroupPanel, GroupOrder, ArmyPossess, ArmyPanel, ArmyOrder,
         MagePossess, MageCast, MageReview,
         DragonPossess, DragonClimb, DragonFly, DragonAttack, DragonReview,
-        HeroPresence, HeroOrder, HeroHold, HeroReview
+        HeroPresence, HeroOrder, HeroHold, HeroReview,
+        ChargeAim, ChargeRun, ChargeWithdraw, ChargeReview
     };
 
     void Advance(EStep Next, const battle::World& World);
     void Finish(battle::World& World);
     void Fail(battle::World& World);
     void UpdateInfantry(battle::World& World);
+    void UpdateCharge(battle::World& World);
     void UpdateCavalry(battle::World& World);
     void UpdateArtillery(battle::World& World, battle::UnitId Station, std::span<const battle::CommandEnvelope> Commands);
     void UpdateCommand(battle::World& World, bool bOfficerCommandsOpen);
@@ -78,5 +80,6 @@ private:
     bool bAway = false;
     bool bRearAttackOrdered = false;
     bool bFollowing = false;
+    bool bChargeTurning = false;
     FText Result;
 };

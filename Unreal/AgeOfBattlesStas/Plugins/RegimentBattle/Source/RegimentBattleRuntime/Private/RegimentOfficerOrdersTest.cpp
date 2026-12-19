@@ -130,6 +130,9 @@ bool FRegimentWaterlooCuirassierManeuverTest::RunTest(const FString&)
             return;
         const auto Start = Regiment->pose;
         const auto Routes = RegimentOfficerOrders::PreviewManeuver(State, Navigation, Cuirassiers, Goal, {}, false);
+        const auto March = battle::FindGroundMarchRoute(Navigation, State, *Regiment, Goal, Start.yaw);
+        TestTrue(TEXT("The preview follows the same ground route as an active march"),
+            Routes.size() == 1 && March.status == battle::Status::Ok && Routes.front().Path == March.waypoints);
         if (!TestTrue(FString::Printf(TEXT("Regiment %llu at tick %llu: plot a maneuver from (%.2f, %.2f) yaw %.2f to the open flank"),
             static_cast<unsigned long long>(Cuirassiers.value), static_cast<unsigned long long>(State.tick),
             Start.position.x, Start.position.y, Start.yaw),
@@ -143,8 +146,12 @@ bool FRegimentWaterlooCuirassierManeuverTest::RunTest(const FString&)
         if (!TestEqual(FString::Printf(TEXT("The plotted move is queued. Notice: %s"), *Notice.ToString()),
             Pending.size(), size_t(1)))
             return;
-        bool bOverlap = false;
-        for (int32 Tick = 0; Tick < 700 && battle::Distance(Regiment->pose.position, Goal) > .15f; ++Tick)
+        bool bBlockedCrossing = false;
+        bool bBodyCollision = false;
+        bool bReachedOnTime = false;
+        // A wide regiment can reach the point in travel orientation before completing its wheel.
+        constexpr int32 TravelTicks = 700, WheelTicks = 700;
+        for (int32 Tick = 0; Tick < TravelTicks + WheelTicks; ++Tick)
         {
             if (!battle::Step(State, Pending, {}, Navigation))
             {
@@ -152,13 +159,42 @@ bool FRegimentWaterlooCuirassierManeuverTest::RunTest(const FString&)
                 return;
             }
             Pending.clear();
-            bOverlap |= std::ranges::any_of(State.regiments, [&](const auto& Ally)
+            for (const auto& Ally : State.regiments)
             {
-                return Ally.id != Cuirassiers && Ally.team == Regiment->team && !Ally.units.empty() &&
-                    battle::RectanglesOverlap(Regiment->pose, battle::Footprint(*Regiment), Ally.pose, battle::Footprint(Ally));
-            });
+                if (Ally.id == Cuirassiers || Ally.team != Regiment->team || Ally.units.empty() ||
+                    !battle::RectanglesOverlap(Regiment->pose, battle::Footprint(*Regiment), Ally.pose, battle::Footprint(Ally)))
+                    continue;
+                bBlockedCrossing |= !battle::CanPassAlliedFormation(State, *Regiment, Ally);
+                const float Separation = Regiment->formation.body_radius_m + Ally.formation.body_radius_m;
+                for (auto Rider : Regiment->units)
+                {
+                    const auto* A = battle::FindUnit(State, Rider);
+                    if (!A || !A->alive)
+                        continue;
+                    for (auto Other : Ally.units)
+                        if (const auto* B = battle::FindUnit(State, Other); B && B->alive &&
+                            battle::Distance(A->pose.position, B->pose.position) + .001f < Separation)
+                            bBodyCollision = true;
+                }
+            }
+            if (Tick < TravelTicks && battle::Distance(Regiment->pose.position, Goal) <= .15f)
+            {
+                if (!bReachedOnTime)
+                    TestTrue(TEXT("The ordered footprint is clear on arrival"),
+                        battle::FormationMarchArrivalClear(State, *Regiment, {Goal, Start.yaw}));
+                bReachedOnTime = true;
+            }
+            if (bReachedOnTime && Regiment->order && Regiment->order->status == battle::OrderStatus::Completed)
+                break;
         }
-        TestFalse(TEXT("The moving cuirassiers do not cross an allied formation"), bOverlap);
+        TestTrue(TEXT("The cuirassiers reach the point within the original 700 walking ticks"), bReachedOnTime);
+        TestTrue(TEXT("The plotted order completes at the requested facing"),
+            Regiment->order && Regiment->order->player_direct && Regiment->order->status == battle::OrderStatus::Completed &&
+            FMath::Abs(FMath::UnwindRadians(Regiment->pose.yaw - Start.yaw)) < .01f);
+        TestFalse(TEXT("The cuirassiers only cross passable allied formations"), bBlockedCrossing);
+        TestFalse(TEXT("Individual allies keep their body clearance"), bBodyCollision);
+        TestTrue(TEXT("The final station is free of other formations"),
+            battle::FormationMarchArrivalClear(State, *Regiment, Regiment->pose));
         TestTrue(FString::Printf(TEXT("The cuirassiers reach the commanded point. Actual position (%.2f, %.2f)"),
             Regiment->pose.position.x, Regiment->pose.position.y), battle::Distance(Regiment->pose.position, Goal) <= .15f);
     };
@@ -558,17 +594,95 @@ bool FRegimentFortressManeuverTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentManeuverPassageTest, "RegimentBattle.ManeuverOrder.AlliedPassage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentManeuverPassageTest::RunTest(const FString&)
+{
+    auto Scenario = MakeOfficerOrderWorld().scenario;
+    Scenario.regiments[1].team = 0;
+    auto World = battle::CreateWorld(Scenario, 42).value;
+    if (!TestTrue(TEXT("Acquire the marching officer"), battle::AcquireControl(World, {10}) == battle::Status::Ok))
+        return false;
+    const battle::FlatNavigationService Navigation;
+    const auto Plot = [&](float X)
+    {
+        const auto Routes = RegimentOfficerOrders::PreviewManeuver(World, Navigation, {1}, {X, 0.f, 0.f}, {}, false);
+        return Routes.size() == 1 && Routes[0].bReachable;
+    };
+    TestTrue(TEXT("A march may pass through an eligible ally"), Plot(18.f));
+    TestFalse(TEXT("The ally still holds its own station"), Plot(9.f));
+    battle::FindRegiment(World, {2})->melee_engaged = true;
+    TestFalse(TEXT("An ally engaged in melee blocks the same direct route"), Plot(18.f));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentManeuverAnchorTest, "RegimentBattle.ManeuverOrder.AnchoredWidth",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentManeuverAnchorTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    auto World = MakeOfficerOrderWorld();
+    if (battle::AcquireControl(World, {10}) != battle::Status::Ok)
+        return false;
+    const battle::FlatNavigationService Navigation;
+    const battle::Vec3 Anchor{6.f, -11.3f, 0.f};
+    const auto Plot = [&](float Amount)
+    {
+        return PreviewManeuver(World, Navigation, {1}, Anchor, Anchor + battle::Vec3{0.f, Amount, 0.f}, false);
+    };
+    auto* Blocker = battle::FindRegiment(World, {2});
+    const auto AtEnemy = [&] { return PreviewManeuver(World, Navigation, {1}, Blocker->pose.position, {}, false); };
+    const auto Blocked = AtEnemy();
+    Blocker->panic = true;
+    const auto Open = AtEnemy();
+    Blocker->panic = false;
+    TestTrue(TEXT("Only routed troops release the occupied front"),
+        Blocked.size() == 1 && !Blocked[0].bReachable && Open.size() == 1 && Open[0].bReachable);
+    const auto Click = Plot(.4f), Exact = Plot(2.6f), Long = Plot(50.f), Reversed = Plot(-50.f);
+    if (!TestTrue(TEXT("All gestures produce a preview"), Click.size() == 1 && Exact.size() == 1 &&
+        Long.size() == 1 && Reversed.size() == 1))
+        return false;
+    TestTrue(TEXT("A short click retains the point and current formation"),
+        !Click[0].Columns && Click[0].Goal.position == Anchor);
+    TestTrue(TEXT("Two files at 2 m spacing plus two 30 cm radii reach full width"),
+        Exact[0].Columns == 2 && FMath::IsNearlyEqual(Exact[0].Goal.position.y, -10.f));
+    TestTrue(TEXT("The grabbed end stays fixed beyond the last file in both directions"),
+        Long[0].Columns == 2 && FMath::IsNearlyEqual(Long[0].Goal.position.y, -10.f) &&
+        FMath::IsNearlyEqual(Reversed[0].Goal.position.y, -12.6f) &&
+        FMath::IsNearlyZero(Long[0].Goal.yaw) && FMath::IsNearlyZero(Reversed[0].Goal.yaw));
+
+    std::vector<battle::CommandEnvelope> Commands;
+    uint64 Sequence = 1;
+    QueueManeuver(World, Long, battle::OrderType::MoveTo, battle::MovementPace::March, Commands, Sequence, Navigation);
+    if (!TestTrue(TEXT("The plotted goal is delivered"), Commands.size() == 1))
+        return false;
+    const auto* Regiment = battle::FindRegiment(World, {1});
+    for (int32 Tick = 0; Tick < 360; ++Tick)
+    {
+        if (!battle::Step(World, Commands, {}, Navigation))
+            return false;
+        Commands.clear();
+        if (Regiment->order && Regiment->order->status == battle::OrderStatus::Completed)
+            break;
+    }
+    TestTrue(TEXT("The active march reaches the previewed front at full width"),
+        battle::Distance(Regiment->pose.position, {6.f, -10.f, 0.f}) < .02f && Regiment->formation.columns == 2);
+    return !HasAnyErrors();
+}
+
 bool FRegimentManeuverOrderTest::RunTest(const FString&)
 {
     using namespace RegimentOfficerOrders;
     auto World = MakeOfficerOrderWorld();
     TestTrue(TEXT("Fixture possesses the regiment officer"), battle::AcquireControl(World, {10}) == battle::Status::Ok);
     const battle::FlatNavigationService Navigation;
-    auto Plan = PreviewManeuver(World, Navigation, {1}, {6, -12, 0}, battle::Vec3{6, -8, 0}, false);
+    auto Plan = PreviewManeuver(World, Navigation, {1}, {6, -11.3f, 0}, battle::Vec3{6, -8.7f, 0}, false);
     if (!TestEqual(TEXT("The officer previews exactly his regiment"), Plan.size(), size_t(1)))
         return false;
     TestTrue(TEXT("The dragged front is centered between the two ends"),
-        Plan.front().Goal.position == battle::Vec3{6, -10, 0});
+        battle::Distance(Plan.front().Goal.position, {6, -10, 0}) < .001f);
     TestEqual(TEXT("The formation faces beyond the front and toward the maneuver"),
         Plan.front().Goal.yaw, 0.f, .001f);
     TestTrue(TEXT("The drag determines a legal width"), Plan.front().Columns == 2);
@@ -592,7 +706,7 @@ bool FRegimentManeuverOrderTest::RunTest(const FString&)
     battle::FindRegiment(World, {1})->formation.columns = 1;
     World.scenario.obstacles.push_back({5.8f, -11.4f, 6.2f, -10.8f, true});
     const auto Narrow = PreviewManeuver(World, Navigation, {1}, {6, -10, 0}, {}, false);
-    const auto Wide = PreviewManeuver(World, Navigation, {1}, {6, -12, 0}, battle::Vec3{6, -8, 0}, false);
+    const auto Wide = PreviewManeuver(World, Navigation, {1}, {6, -11.3f, 0}, battle::Vec3{6, -8.7f, 0}, false);
     TestTrue(TEXT("The column itself can reach the destination"), Narrow.size() == 1 && Narrow.front().bReachable);
     TestTrue(TEXT("The preview rejects a frontage that would overlap the wall"), Wide.size() == 1 && !Wide.front().bReachable);
     return !HasAnyErrors();

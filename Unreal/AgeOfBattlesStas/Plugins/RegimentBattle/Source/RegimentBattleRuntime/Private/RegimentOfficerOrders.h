@@ -69,7 +69,13 @@ struct FManeuverRoute
     bool bIndependentRoute = false;
     battle::Tick WaitTicks = 0;
     bool bFortressTransit = false;
+    bool bFrontageBlocked = false;
+    bool bFixedFrontage = false;
 };
+
+battle::FormationFootprint ManeuverArrivalFootprint(const battle::RegimentState&, const FManeuverRoute&);
+FText DescribeManeuver(const battle::World&, const battle::RegimentState&, const FManeuverRoute&);
+FText DescribeCharge(const battle::World&, const battle::RegimentState&);
 
 std::vector<FManeuverRoute> PreviewManeuver(const battle::World&, const battle::NavigationService&,
     battle::RegimentId, battle::Vec3 Begin, std::optional<battle::Vec3> End, bool bGroup, bool bPreserveFacing = false,

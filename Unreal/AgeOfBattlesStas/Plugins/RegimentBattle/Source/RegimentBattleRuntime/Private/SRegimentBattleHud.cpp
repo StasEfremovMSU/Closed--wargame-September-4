@@ -4831,10 +4831,30 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                     + SOverlay::Slot()[MakeCompactOfficerHud(Field)]
                     + SOverlay::Slot()
                     [
-                        SNew(SBox).MaxDesiredWidth(360.f)
+                        SNew(SVerticalBox)
                         .Visibility_Lambda([Field] { return RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Field
                             ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
-                        [MakeOfficerOrderFeedback(Field, false)]
+                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+                        [
+                            SNew(SBox).MaxDesiredWidth(420.f)
+                            .Visibility_Lambda([Field]
+                            {
+                                const auto& State = OfficerState(Field);
+                                return !State.bPlanning && !State.ChargeActivity.IsEmpty()
+                                    ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [
+                                SNew(SBorder).BorderImage(&ActionMessage).Padding(FMargin(13, 8))
+                                [
+                                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).ChargeActivity; })
+                                    .AutoWrapText(true).ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 17))
+                                ]
+                            ]
+                        ]
+                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 4, 0, 0)
+                        [
+                            SNew(SBox).MaxDesiredWidth(360.f)[MakeOfficerOrderFeedback(Field, false)]
+                        ]
                     ]
                     + SOverlay::Slot()[MakePendingOfficerHud(Field)]
                 ]

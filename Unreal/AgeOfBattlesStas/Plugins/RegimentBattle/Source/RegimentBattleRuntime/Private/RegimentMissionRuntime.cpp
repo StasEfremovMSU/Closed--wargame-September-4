@@ -69,7 +69,7 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke,
     FString Workload;
     int32 Tutorial = 0;
     if (!bSmoke && FParse::Value(StartupArguments, TEXT("RegimentTutorial="), Tutorial) &&
-        Tutorial >= int32(ERegimentTutorial::Infantry) && Tutorial <= int32(ERegimentTutorial::Heroism))
+        Tutorial >= int32(ERegimentTutorial::Infantry) && Tutorial <= int32(ERegimentTutorial::Charge))
         StartTutorial(ERegimentTutorial(Tutorial));
     else if (FParse::Value(StartupArguments, TEXT("RegimentPerfPreset="), Workload))
     {

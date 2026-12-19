@@ -9,6 +9,7 @@
 #include <tuple>
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/CavalryTuning.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
@@ -1526,26 +1527,153 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     return {};
 }
 
+namespace
+{
+battle::FormationSpec ArrivalFormation(const battle::RegimentState& Regiment, uint32 Columns)
+{
+    auto Form = Regiment.formation;
+    Form.columns = Columns;
+    if (Form.shape != battle::FormationShape::Avalanche)
+        Form.shape = battle::FormationShape::Rectangle;
+    if (Regiment.loose_skirmish)
+        battle::OpenSkirmishSpacing(Form);
+    return Form;
+}
+}
+
+battle::FormationFootprint ManeuverArrivalFootprint(const battle::RegimentState& Regiment,
+    const FManeuverRoute& Route)
+{
+    if (!Route.Columns || Regiment.units.empty())
+        return battle::Footprint(Regiment);
+    const auto Count = uint32(Regiment.units.size());
+    return battle::Footprint(ArrivalFormation(Regiment, FMath::Clamp(*Route.Columns, 1u, Count)), Count);
+}
+
+FText DescribeCharge(const battle::World& World, const battle::RegimentState& Regiment)
+{
+    if (!World.scenario.rules.regiment_tactics || Regiment.units.empty())
+        return {};
+    const auto* Rider = battle::FindUnit(World, Regiment.units.front());
+    if (!Rider || !battle::IsHorseCavalry(*Rider))
+        return {};
+    using Phase = battle::CavalryPhase;
+    const auto Stage = Regiment.cavalry_phase;
+    const float Needed = battle::HorseCavalryTuning(*Rider).charge_runup_m;
+    const float Run = Regiment.charge_runup_m;
+    if (Regiment.flight_capable && Regiment.pose.position.z > 0.f)
+        return LOCTEXT("ChargeLand", "Для натиска опуститесь на землю");
+    if (Regiment.panic || Regiment.disordered || battle::IsDeploying(World, Regiment))
+        return LOCTEXT("ChargeDisorder", "Натиск недоступен · соберите строй");
+    if (Stage == Phase::Impact)
+        return LOCTEXT("ChargeImpact", "Контакт · первая волна натиска");
+    if (Stage == Phase::Reform || battle::IsRecoveringFromMelee(World, Regiment))
+        return Regiment.melee_engaged ? LOCTEXT("ChargeRecover", "Для нового натиска отойдите · Tab → 5")
+            : LOCTEXT("ChargeReform", "Сбор после боя · дождитесь строя");
+    if (Regiment.melee_engaged)
+        return LOCTEXT("ChargeStalled", "Ближний бой · отойдите для разгона");
+    if (battle::IsWithdrawing(Regiment.ai_action))
+        return LOCTEXT("ChargeDeparting", "Отход · дайте полку развернуться");
+    if (Regiment.officer_order.action == battle::OfficerOrderAction::Advance)
+        return LOCTEXT("ChargeVoice", "Рывок без удара · для атаки Tab → 4");
+    if (Stage == Phase::Approach)
+    {
+        const auto Pace = Run >= Needed ? LOCTEXT("ChargePace", "Разгон набран · держите курс")
+            : Run > .01f ? LOCTEXT("ChargeKeepPace", "Разгон · двигайтесь по прямой")
+            : LOCTEXT("ChargeNoPace", "Нет скорости · освободите путь");
+        return FText::Format(LOCTEXT("ChargeProgress", "{0}\n{1} / {2} м"), Pace,
+            FText::AsNumber(FMath::FloorToFloat(Run * 10.f) / 10.f), FText::AsNumber(Needed));
+    }
+    return FText::Format(LOCTEXT("ChargeReady", "Натиск · Tab → 4 и цель\nНужно {0} м разгона по прямой"), FText::AsNumber(Needed));
+}
+
+FText DescribeManeuver(const battle::World& World, const battle::RegimentState& Regiment, const FManeuverRoute& Route)
+{
+    const auto Foot = ManeuverArrivalFootprint(Regiment, Route);
+    const auto Files = Route.Columns.value_or(Regiment.formation.columns);
+    FNumberFormattingOptions Meters;
+    Meters.SetMinimumFractionalDigits(1).SetMaximumFractionalDigits(1);
+    const auto Size = FText::Format(LOCTEXT("ManeuverSize", "По фронту {0}/{1} · {2} × {3} м\nДо цели {4} м"),
+        Files, uint32(Regiment.units.size()), FText::AsNumber(Foot.width_m, &Meters),
+        FText::AsNumber(Foot.depth_m, &Meters),
+        FText::AsNumber(battle::Distance(Route.Start.position, Route.Goal.position), &Meters));
+    auto Detail = FormationOrderBlocker(World, Regiment);
+    if (Detail.IsEmpty() && World.scenario.rules.local_player_signals)
+        Detail = LocalSignalBlocker(battle::AssessLocalSignal(World, World.controlled, Route.Id).status);
+    if (Detail.IsEmpty())
+    {
+        if (Route.TrafficConflict)
+            Detail = LOCTEXT("ManeuverConflict", "Путь пересекается с другим приказом");
+        else if (Route.bFrontageBlocked)
+            Detail = LOCTEXT("ManeuverSizeBlocked", "Здесь тесно. Сузьте строй или смените точку.");
+        else if (!Route.bReachable)
+            Detail = Route.bRedoubtStation ? LOCTEXT("RedoubtUnavailable", "Для этого строя нет свободной доступной позиции в редуте.")
+                : LOCTEXT("ManeuverBlocked", "Для выбранного строя нет прохода.");
+        else if (Route.bFixedFrontage)
+            Detail = LOCTEXT("BatteryWidth", "Батарея разворачивается в одну шеренгу");
+        else if (Route.Columns && Files == Regiment.units.size())
+            Detail = LOCTEXT("ManeuverFullWidth", "Предел ширины · все в одной шеренге");
+        else if (Route.Columns && Files == 1)
+            Detail = LOCTEXT("ManeuverOneFile", "Минимум · один боец по фронту");
+    }
+    return Detail.IsEmpty() ? Size : FText::Format(LOCTEXT("ManeuverDetail", "{0}\n{1}"), Size, Detail);
+}
+
+namespace
+{
+battle::PathResult PlottedMarch(const battle::NavigationService& Navigation, const battle::World& World,
+    const battle::RegimentState& Regiment, battle::Pose Goal, bool bFallback, bool bGrouped)
+{
+    if (!bFallback && !bGrouped && battle::CanPlanAlliedGroundPassage(World, Regiment, Goal.position))
+        return battle::FindGroundMarchRoute(Navigation, World, Regiment, Goal.position, Goal.yaw);
+    return battle::FindFormationRoute(Navigation, World, Regiment, Goal,
+        bFallback && battle::PreserveFallbackFacing(World, Regiment, Goal.position));
+}
+}
+
 std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const battle::NavigationService& Navigation,
     battle::RegimentId Reference, battle::Vec3 Begin, std::optional<battle::Vec3> End, bool bGroup, bool bPreserveFacing,
     std::span<const battle::CommandEnvelope> Pending, bool bAllowFortressTransit)
 {
     const auto* Anchor = battle::FindRegiment(World, Reference);
     const auto Owned = Regiments(World, World.controlled);
-    if (!Anchor || std::ranges::find(Owned, Reference) == Owned.end() ||
+    if (!Anchor || Anchor->units.empty() || std::ranges::find(Owned, Reference) == Owned.end() ||
         (bGroup && !battle::CanCommandRegiment(World, World.controlled, Reference)) ||
         !battle::Finite(Begin) || (End && !battle::Finite(*End)))
         return {};
 
     battle::Pose Destination{Begin, Anchor->pose.yaw};
-    float Width = 0.f;
-    if (End && !bGroup)
+    std::optional<uint32> Columns;
+    bool bFixedFrontage = false;
+    if (End && !bGroup && !bPreserveFacing)
     {
         const auto Edge = *End - Begin;
-        Width = std::hypot(Edge.x, Edge.y);
+        const float Width = std::hypot(Edge.x, Edge.y);
         if (Width >= 1.f)
         {
-            Destination.position = (Begin + *End) * .5f;
+            // Snap the dragged edge to a whole file. Extra mouse travel must not displace
+            // the first end, even when every rider is already in the front rank.
+            const uint32 Count = uint32(Anchor->units.size());
+            bFixedFrontage = std::ranges::any_of(Anchor->units, [&](const auto Id)
+            {
+                const auto* Unit = battle::FindUnit(World, Id);
+                return Unit && battle::IsSiegeEngine(Unit->platform);
+            });
+            const auto WidthFor = [&](uint32 Files)
+            {
+                return battle::Footprint(ArrivalFormation(*Anchor, Files), Count).width_m;
+            };
+            uint32 Low = bFixedFrontage ? Count : 1, High = Count;
+            while (Low < High)
+            {
+                const uint32 Mid = Low + (High - Low + 1) / 2;
+                if (WidthFor(Mid) <= Width + .0001f)
+                    Low = Mid;
+                else
+                    High = Mid - 1;
+            }
+            Columns = Low;
+            Destination.position = Begin + Edge * (.5f * WidthFor(Low) / Width);
             Destination.yaw = std::atan2(Edge.y, Edge.x) - battle::Pi * .5f;
             if (battle::Dot(battle::Forward(Destination.yaw), Destination.position - Anchor->pose.position) < 0)
                 Destination.yaw = std::remainder(Destination.yaw + battle::Pi, 2.f * battle::Pi);
@@ -1599,13 +1727,8 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
         battle::Pose Goal{Regiment->pose.position + Translation, bGroup ? Regiment->pose.yaw : Destination.yaw};
         auto& Route = Routes.emplace_back(FManeuverRoute{Id, Regiment->pose, Goal, {}, {}, false});
         Route.bIndependentRoute = bSeparateRoutes;
-        if (!bGroup && Width >= 1.f)
-        {
-            const auto Slots = (Width - 2.f * Regiment->formation.body_radius_m) / Regiment->formation.spacing_m;
-            const auto Count = FMath::Clamp(FMath::FloorToInt(Slots) + 1, 1,
-                static_cast<int32>(Regiment->units.size()));
-            Route.Columns = uint32(Count);
-        }
+        Route.Columns = Columns;
+        Route.bFixedFrontage = bFixedFrontage;
         if (Regiment->panic || Regiment->melee_engaged || battle::IsDeploying(World, *Regiment))
             continue;
         if (bGroup && !bSeparateRoutes)
@@ -1614,12 +1737,10 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
             Route.Path = {Goal};
             continue;
         }
-        const bool bShortWithdrawal = bPreserveFacing &&
-            battle::PreserveFallbackFacing(World, *Regiment, Goal.position);
         Route.bRedoubtStation = Redoubt != nullptr;
         auto Path = Redoubt ? battle::FindRedoubtRoute(Navigation, World, *Regiment, *Redoubt,
             Destination.position, Stations, Route.Columns) :
-            battle::FindFormationRoute(Navigation, World, *Regiment, Goal, bShortWithdrawal);
+            PlottedMarch(Navigation, World, *Regiment, Goal, bPreserveFacing, bGroup && !bSeparateRoutes);
         if ((Path.status != battle::Status::Ok || Path.waypoints.empty()) &&
             bAllowFortressTransit && !bGroup && !bPreserveFacing && !Redoubt)
         {
@@ -1635,15 +1756,16 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
         AtGoal.pose = Goal;
         AtGoal.formation = Regiment->formation;
         if (Route.Columns)
-        {
-            AtGoal.formation.columns = *Route.Columns;
-            AtGoal.formation.shape = battle::FormationShape::Rectangle;
-        }
+            AtGoal.formation = ArrivalFormation(*Regiment, *Route.Columns);
         AtGoal.units = Regiment->units;
         if (!Redoubt && (Route.Columns || Route.bFortressTransit) &&
-            (battle::FindFormationRoute(Navigation, World, AtGoal, Goal).status != battle::Status::Ok ||
+            ((Route.Columns && Regiment->wall_detachment) ||
+                battle::FindFormationRoute(Navigation, World, AtGoal, Goal).status != battle::Status::Ok ||
                 !battle::FormationRouteSegmentClear(World, AtGoal, Goal)))
+        {
+            Route.bFrontageBlocked = Route.Columns.has_value();
             continue;
+        }
         Route.Path = std::move(Path.waypoints);
         Route.bReachable = true;
         if (Redoubt)
@@ -1678,17 +1800,6 @@ bool ValidPlottedRoute(const battle::World& World, const FManeuverRoute& R)
         !R.Path.empty() && battle::Distance(R.Path.back().position, R.Goal.position) < .001f &&
         std::ranges::all_of(R.Path, [](const auto& P) { return battle::Finite(P); }) &&
         (!R.Columns || (*R.Columns > 0 && *R.Columns <= Regiment->units.size()));
-}
-
-battle::FormationFootprint ManeuverArrivalFootprint(const battle::RegimentState& Regiment,
-    const FManeuverRoute& Route)
-{
-    if (!Route.Columns)
-        return battle::Footprint(Regiment);
-    auto Formation = Regiment.formation;
-    Formation.columns = std::clamp<size_t>(*Route.Columns, 1, Regiment.units.size());
-    Formation.shape = battle::FormationShape::Rectangle;
-    return battle::Footprint(Formation, uint32(Regiment.units.size()));
 }
 
 std::vector<FTimePath> TimePaths(const battle::World& World, std::span<const FManeuverRoute> Routes,
@@ -1864,9 +1975,8 @@ std::vector<FReservedPath> PendingManeuverPaths(const battle::World& World, cons
                 R.bFortressTransit = Regiment.fortress_transit && Regiment.order && &Order == &*Regiment.order;
                 if (!R.bFortressTransit)
                 {
-                    auto Path = battle::FindFormationRoute(Navigation, World, Regiment, Goal,
-                        Order.type == battle::OrderType::FallBack &&
-                        battle::PreserveFallbackFacing(World, Regiment, Goal.position));
+                    auto Path = PlottedMarch(Navigation, World, Regiment, Goal,
+                        Order.type == battle::OrderType::FallBack, Order.maneuver_group != 0);
                     if ((Path.status != battle::Status::Ok || Path.waypoints.empty()) &&
                         Order.type == battle::OrderType::MoveTo && !Order.maneuver_group)
                         R.bFortressTransit = battle::FindFortressTransitRoute(World, Regiment, Goal).status == battle::Status::Ok;

@@ -89,6 +89,21 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->LaunchTutorial();
     TestTrue(TEXT("The launch action starts the selected lesson"),
         TutorialLaunches.Num() == 1 && TutorialLaunches[0] == ERegimentTutorial::Artillery);
+    const auto Lessons = RegimentMissionTutorial::Lessons();
+    if (!TestTrue(TEXT("Both cavalry exercises are selectable in the academy"),
+        Lessons.IsValidIndex(7) && FindVisibleButton(Hud, Lessons[1].Name.ToString()).IsValid() &&
+        FindVisibleButton(Hud, Lessons[7].Name.ToString()).IsValid()))
+        return false;
+    Hud->SelectTutorial(7);
+    Hud->SlatePrepass(1.f);
+    TestTrue(TEXT("The charge exercise has its own briefing"),
+        HasCaption(Hud, Lessons[7].Description.ToString(), true));
+    Hud->LaunchTutorial();
+    Hud->SelectTutorial(1);
+    Hud->LaunchTutorial();
+    TestTrue(TEXT("Launching the charge lesson leaves the reserve lesson available"),
+        TutorialLaunches.Num() == 3 && TutorialLaunches[1] == ERegimentTutorial::Charge &&
+        TutorialLaunches[2] == ERegimentTutorial::Cavalry);
     Hud->BackToMainMenu();
     Hud->SetModuleContext(TEXT("sengoku"), Draft);
     Hud->SlatePrepass(1.f);

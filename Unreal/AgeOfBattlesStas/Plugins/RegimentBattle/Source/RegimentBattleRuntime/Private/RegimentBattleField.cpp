@@ -9911,7 +9911,7 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
             : Order == ERegimentPlayerOrder::FireArea
             ? LOCTEXT("ChooseFireArea", "Укажите точку обстрела · Esc — отмена")
             : Target == ERegimentOrderTarget::Frontage
-            ? LOCTEXT("ChooseMove", "Щелчок — точка, перетаскивание — линия фронта · Esc — отмена")
+            ? LOCTEXT("ChooseMove", "ЛКМ — точка или линия · Esc — отмена")
             : LOCTEXT("ChooseStaffPosition", "Укажите точку на местности · Esc — отмена");
         OfficerHudState.TargetPreview = bStaff ? GetStaffOrderPreview(Order)
             : Regiment ? FText::Format(LOCTEXT("CommandPreviewRecipient", "Получатель · {0}"), RegimentName(*Regiment))
@@ -10364,9 +10364,14 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     const auto* Regiment = battle::FindRegiment(World, {SelectedOfficerRegiment});
     if (!Regiment && !bStaff)
         return;
-    const bool bStart = Session->PlotOrder && Controller.WasInputKeyJustPressed(EKeys::LeftMouseButton);
     const bool bRelease = Session->PlotOrder && Session->DragAnchor &&
         Controller.WasInputKeyJustReleased(EKeys::LeftMouseButton);
+    // Repeated press events during a held gesture must not move the first endpoint.
+    // If capture was lost without a release, discard the stale gesture without issuing it.
+    if (!bRelease && !Controller.IsInputKeyDown(EKeys::LeftMouseButton))
+        Session->DragAnchor.Reset();
+    const bool bStart = Session->PlotOrder && !Session->DragAnchor &&
+        Controller.WasInputKeyJustPressed(EKeys::LeftMouseButton);
     if ((bStart || bRelease) && IsPointerOverBattleCrisis())
     {
         Session->DragAnchor.Reset();
@@ -10506,6 +10511,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         const bool bEnemy = Target == ERegimentOrderTarget::Enemy;
         if (!bHasRay || (!Hit && !bEnemy))
         {
+            if (Target == ERegimentOrderTarget::Frontage)
+                OfficerHudState.TargetPreview = LOCTEXT("ManeuverGround", "Наведите указатель на землю");
             if (bRelease)
                 Session->DragAnchor.Reset();
             return;
@@ -10702,7 +10709,10 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         }
 
         if (bStart)
+        {
             Session->DragAnchor = Point;
+            ShowOfficerNotice(FText::GetEmpty());
+        }
         const auto Begin = Session->DragAnchor.Get(Point);
         auto Routes = RegimentOfficerOrders::PreviewManeuver(World, *Session->Navigation, Regiment->id,
             Mode == ERegimentPlayerOrder::Withdraw || Mode == ERegimentPlayerOrder::Cover ? Point : Begin,
@@ -10710,6 +10720,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 ? std::optional{Point} : std::nullopt,
             Mode == ERegimentPlayerOrder::GroupManeuver, Mode == ERegimentPlayerOrder::Withdraw, Session->PendingCommands,
             Mode == ERegimentPlayerOrder::Maneuver);
+        if (Routes.empty() && Target == ERegimentOrderTarget::Frontage)
+            OfficerHudState.TargetPreview = LOCTEXT("ManeuverUnavailable", "Выберите доступный полк");
         if (Mode == ERegimentPlayerOrder::Withdraw)
             for (auto& Route : Routes)
                 if (battle::Dot(Route.Goal.position - Route.Start.position, battle::Forward(Route.Start.yaw)) >= 0.f)
@@ -10736,33 +10748,25 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             Session->FieldLines.Add({GroundAt(Previous), GroundAt(Route.Goal.position),
                 RouteKind});
             const auto* Member = battle::FindRegiment(World, Route.Id);
-            const float Width = Route.Columns ? float(*Route.Columns - 1) * Member->formation.spacing_m +
-                2.f * Member->formation.body_radius_m :
-                battle::Footprint(*Member).width_m;
-            const auto Side = battle::Right(Route.Goal.yaw) * (Width * .5f);
-            if (Route.bRedoubtStation && Route.bReachable)
+            const auto Foot = RegimentOfficerOrders::ManeuverArrivalFootprint(*Member, Route);
+            const auto Side = battle::Right(Route.Goal.yaw) * (.5f * Foot.width_m);
+            const auto Outline = Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront;
+            if (Target == ERegimentOrderTarget::Frontage && Route.Id == Regiment->id)
+                OfficerHudState.TargetPreview = RegimentOfficerOrders::DescribeManeuver(World, *Member, Route);
+            if (Target == ERegimentOrderTarget::Frontage || Route.bRedoubtStation)
             {
-                auto Form = Member->formation;
-                if (Route.Columns)
-                {
-                    Form.columns = *Route.Columns;
-                    Form.shape = battle::FormationShape::Rectangle;
-                }
-                const auto Foot = Route.Columns ? battle::Footprint(Form, uint32(Member->units.size())) :
-                    battle::Footprint(*Member);
                 const auto Depth = battle::Forward(Route.Goal.yaw) * (.5f * Foot.depth_m);
                 const auto A = Route.Goal.position + Depth, B = Route.Goal.position - Depth;
                 for (float Sign : {-1.f, 1.f})
                 {
                     Session->FieldLines.Add({GroundAt(A + Side * Sign), GroundAt(B + Side * Sign),
-                        ERegimentFieldLineKind::Front});
+                        Outline});
                     const auto Edge = Route.Goal.position + Depth * Sign;
-                    Session->FieldLines.Add({GroundAt(Edge - Side), GroundAt(Edge + Side),
-                        ERegimentFieldLineKind::Front});
+                    Session->FieldLines.Add({GroundAt(Edge - Side), GroundAt(Edge + Side), Outline});
                 }
             }
-            Session->FieldLines.Add({GroundAt(Route.Goal.position - Side), GroundAt(Route.Goal.position + Side),
-                Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront});
+            else
+                Session->FieldLines.Add({GroundAt(Route.Goal.position - Side), GroundAt(Route.Goal.position + Side), Outline});
             Session->FieldLines.Add({GroundAt(Route.Goal.position),
                 GroundAt(Route.Goal.position + battle::Forward(Route.Goal.yaw) * 2.f),
                 Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading});
@@ -12757,10 +12761,11 @@ bool FRegimentTutorialSkillsTest::RunTest(const FString&)
         Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
         Field->ProcessOfficerInput(Controller, Bindings, true);
     };
-    for (auto Lesson : {ERegimentTutorial::Mage, ERegimentTutorial::Heroism})
+    for (auto Lesson : {ERegimentTutorial::Mage, ERegimentTutorial::Heroism, ERegimentTutorial::Charge})
     {
         Field->Mission.Reset(new FRegimentMissionRuntime(*Field, false,
-            Lesson == ERegimentTutorial::Mage ? TEXT("-RegimentTutorial=5") : TEXT("-RegimentTutorial=7")));
+            Lesson == ERegimentTutorial::Mage ? TEXT("-RegimentTutorial=5") :
+            Lesson == ERegimentTutorial::Charge ? TEXT("-RegimentTutorial=8") : TEXT("-RegimentTutorial=7")));
         const auto& Preset = Field->Mission->GetPreset();
         if (!TestTrue(TEXT("The command line opens the correct lesson"), Preset.Tutorial == Lesson))
             return false;
@@ -12821,6 +12826,20 @@ bool FRegimentTutorialSkillsTest::RunTest(const FString&)
                 TestTrue(TEXT("An observer still sees the flight"), ObserveFlight());
             }
             Simulation.magic_casts = MoveTemp(SavedCasts);
+        }
+        else if (Lesson == ERegimentTutorial::Charge)
+        {
+            TestTrue(TEXT("The opening horse officer sees the charge requirement"), !State.ChargeActivity.IsEmpty());
+            Key(EKeys::Tab, IE_Pressed);
+            Key(EKeys::Tab, IE_Released);
+            Key(EKeys::Four, IE_Pressed);
+            Key(EKeys::Four, IE_Released);
+            TestTrue(TEXT("Plain 4 selects enemy targeting without issuing a voice order"),
+                State.bPlanning && Session.PlotOrder == ERegimentPlayerOrder::MeleeAssault && Session.PendingCommands.empty());
+            Key(EKeys::Escape, IE_Pressed);
+            Key(EKeys::Escape, IE_Released);
+            TestTrue(TEXT("Cancel clears aim with no residual drag or attack"),
+                !State.bPlanning && !Session.DragAnchor && Session.PendingCommands.empty());
         }
         else
         {
@@ -13869,6 +13888,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Session->LastOfficerPresenceTick.Reset();
         OfficerHudState.PresencePosition = OfficerHudState.PresenceEffects = FText::GetEmpty();
         OfficerHudState.PresenceSummary = OfficerHudState.PresenceDetails = FText::GetEmpty();
+        OfficerHudState.ChargeActivity = FText::GetEmpty();
         OfficerHudState.StaffOrderStatus = OfficerHudState.FireActivity = OfficerHudState.BatteryActivity = FText::GetEmpty();
         OfficerHudState.bActive = OfficerHudState.bCanCommand = OfficerHudState.bAdditionalRegiments = false;
         OfficerHudState.bFortress = false;
@@ -14283,6 +14303,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     {
         Session->LastOfficerPresenceTick = World.tick;
         Session->LastOfficerPresenceRegiment = PresenceRecipient;
+        OfficerHudState.ChargeActivity = Regiment ? RegimentOfficerOrders::DescribeCharge(World, *Regiment)
+            : FText::GetEmpty();
         DescribeOfficerPresence(battle::InspectOfficerPresence(World, PresenceRecipient, OfficerHudState.bRangedRegiment),
             OfficerHudState);
     }

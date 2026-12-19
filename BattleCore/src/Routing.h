@@ -28,6 +28,7 @@ private:
 
 std::array<Vec3, 8> RetreatDirections(Vec3 preferred);
 bool VacatesMarchLane(const World &, const RegimentState &moving, Pose goal, const RegimentState &other);
+bool CrossingAllyLeavesStation(const World &, const RegimentState &moving, Pose arrival, const RegimentState &other);
 PathRequest IndividualRoutRequest(const World &, const RegimentState &, Vec3 destination,
                                   bool rallying, const RetreatThreats &);
 std::vector<Pose> RoutWaypoints(Vec3 start, std::span<const Pose> path);

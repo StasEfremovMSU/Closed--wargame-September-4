@@ -202,6 +202,40 @@ TEST_CASE("navigation.a_broken_line_does_not_reserve_its_rectangle_for_a_ground_
     CHECK(FindGroundMarchRoute(nav, world, moving, goal.position, goal.yaw).status == Status::NoPath);
 }
 
+TEST_CASE("navigation.a_plotted_march_may_disengage_from_allied_ranks_clearing_its_station") {
+    auto s = test::Duel(12);
+    s.rules.regiment_tactics = s.rules.local_melee = true;
+    s.field_bounds = TerrainFieldBounds{100.f, 100.f};
+    s.regiments.back().team = 0;
+    s.regiments.front().formation = {3, 1.f, .25f};
+    s.regiments.back().formation = {12, 1.f, .25f};
+    auto created = CreateWorld(s, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &moving = world.regiments.front();
+    auto &other = world.regiments.back();
+    moving.pose = {{-8.f, 0.f, 0.f}, 0.f};
+    other.pose = {{-7.f, 0.f, 0.f}, 0.f};
+    const Pose goal{{-8.f, 5.f, 0.f}, 0.f};
+    moving.order = Order{.type = OrderType::MoveTo, .point = goal.position};
+    moving.order->player_direct = true;
+    moving.order->status = OrderStatus::Active;
+    moving.order->facing = goal.yaw;
+    other.order = Order{.type = OrderType::MoveTo, .point = {-7.f, -20.f, 0.f}};
+    other.order->status = OrderStatus::Active;
+    other.ai_action = OrderType::MoveTo;
+    bool passage = false;
+    SUBCASE("ranks already intersect and the ally is leaving") { passage = true; }
+    SUBCASE("ally halts across the station") { other.order->type = OrderType::Hold; }
+    SUBCASE("ally marches back toward the destination") { other.order->point.y = 20.f; }
+    SUBCASE("ally stops before clearing the previous ranks") { other.order->point.y = -2.f; }
+    SUBCASE("a distant march cannot target an occupied station") { moving.pose.position.y = -12.f; }
+    other.route = {{other.order->point, 0.f}};
+    CHECK_FALSE(FormationMarchArrivalClear(world, moving, goal));
+    const auto plan = FindGroundMarchRoute(FlatNavigationService{}, world, moving, goal.position, goal.yaw);
+    CHECK((plan.status == Status::Ok) == passage);
+}
+
 TEST_CASE("control.attached_foot_officer_can_cross_another_friendly_line_in_either_direction") {
     for (const float direction : {-1.f, 1.f}) {
         CAPTURE(direction);

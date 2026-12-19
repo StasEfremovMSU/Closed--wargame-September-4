@@ -90,6 +90,8 @@ PathResult FindFormationRoute(const NavigationService &, const World &, const Re
                               Pose goal, bool preserve_facing = false, bool ram_escort = false);
 PathResult FindGroundMarchRoute(const NavigationService &, const World &, const RegimentState &,
                                 Vec3 goal, std::optional<float> facing);
+// Eligibility for a new ungrouped MoveTo, before the order is active.
+bool CanPlanAlliedGroundPassage(const World &, const RegimentState &, Vec3 goal);
 bool UsesAlliedGroundPassage(const World &, const RegimentState &, bool rejoining = false);
 bool CanPassAlliedFormation(const World &, const RegimentState &moving, const RegimentState &other);
 bool FormationMarchArrivalClear(const World &, const RegimentState &, Pose);

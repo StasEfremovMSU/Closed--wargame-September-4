@@ -5,6 +5,7 @@
 #include "RegimentOfficerSettings.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/CavalryTuning.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
@@ -82,12 +83,12 @@ const battle::UnitState* ControlledOfficer(const battle::World& World, battle::R
 }
 
 void HoldExercisePosition(battle::World& World, const battle::RegimentState& Regiment,
-    int32 Priority = battle::PlayerOrderPriority - 1)
+    int32 Priority = battle::PlayerOrderPriority - 1, std::optional<float> Facing = {})
 {
     battle::Order Hold;
     Hold.recipient = Regiment.id;
     Hold.point = Regiment.pose.position;
-    Hold.facing = Regiment.pose.yaw;
+    Hold.facing = Facing.value_or(Regiment.pose.yaw);
     Hold.type = battle::OrderType::Hold;
     Hold.priority = Priority;
     Hold.created_tick = Hold.delivery_tick = World.tick;
@@ -188,6 +189,8 @@ TConstArrayView<RegimentMissionTutorial::FLesson> RegimentMissionTutorial::Lesso
           LOCTEXT("DragonDescription", "Взлетите на драконе, на малой высоте пролетите к отметке и поразите мишени огненным дыханием.") },
         { ERegimentTutorial::Heroism, LOCTEXT("Heroism", "Подвиг офицера"),
           LOCTEXT("HeroismDescription", "Античность. Поддержите соседний полк голосовым приказом и заслужите «Стену щитов».") },
+        { ERegimentTutorial::Charge, LOCTEXT("Charge", "Натиск кавалерии"),
+          LOCTEXT("ChargeDescription", "Вы командуете кирасирами. Научитесь набирать скорость для удара с разбега и собирать полк для нового захода.") },
     };
     return MakeArrayView(Catalogue);
 }
@@ -219,6 +222,20 @@ bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
         Place(Preset, FirstEnemy, {9, 0}, 34.f, BridgeY);
         Place(Preset, SecondEnemy, {37, 0}, 65.f, BridgeY);
         break;
+    case ERegimentTutorial::Charge:
+    {
+        Preset.Field = {120, 80};
+        FMissionRosterEntry Horse{0, 0};
+        Horse.bCavalry = true;
+        Horse.MountedClass = ERegimentMountClass::Heavy;
+        Horse.Mounted = 3;
+        Horse.FormationFiles = Horse.Total();
+        Place(Preset, Lead, Horse, -10.f, 0.f);
+        FMissionRosterEntry Infantry{23, 0};
+        Infantry.FormationFiles = Infantry.Total();
+        Place(Preset, FirstEnemy, Infantry, 10.f, 0.f);
+        break;
+    }
     case ERegimentTutorial::Cavalry:
     {
         Preset.Field = {132, 96};
@@ -304,6 +321,15 @@ void RegimentMissionTutorial::PrepareScenario(ERegimentTutorial Id, battle::Scen
             }
         Rename(Scenario, SecondEnemy, LOCTEXT("OpposingInfantry", "Полк противника"));
     }
+    else if (Id == ERegimentTutorial::Charge)
+    {
+        Rename(Scenario, Lead, LOCTEXT("ChargeHorse", "Кирасиры"));
+        Rename(Scenario, FirstEnemy, LOCTEXT("ChargeTargets", "Учебная шеренга"));
+        // Practice targets must survive ordinary melee long enough to retry a short approach.
+        for (auto& Unit : Scenario.units)
+            if (Unit.regiment == FirstEnemy)
+                Unit.health = 1000.f;
+    }
     else if (Id == ERegimentTutorial::Cavalry)
     {
         Rename(Scenario, Lead, LOCTEXT("TrainingCavalry", "Учебный кавалерийский полк"));
@@ -353,6 +379,16 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
             Targets->manual_frontage = true;
         SetGunSafety(World, Lead, true);
         break;
+    case ERegimentTutorial::Charge:
+        Step = EStep::ChargeAim;
+        if (auto* Targets = battle::FindRegiment(World, FirstEnemy))
+        {
+            Targets->manual_frontage = true;
+            TargetZone = Zone(Targets->pose.position, 2.f);
+        }
+        if (auto* Horse = battle::FindRegiment(World, Lead))
+            Horse->rally_point = Horse->pose.position;
+        break;
     case ERegimentTutorial::Cavalry:
         Step = EStep::CavalryPossess;
         SetGunSafety(World, Reserve, true);
@@ -391,7 +427,7 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
 
 bool FRegimentTutorialProgress::StartsPossessed() const
 {
-    return Lesson == ERegimentTutorial::Infantry || Lesson == ERegimentTutorial::Artillery ||
+    return Lesson == ERegimentTutorial::Charge || Lesson == ERegimentTutorial::Infantry || Lesson == ERegimentTutorial::Artillery ||
         Lesson == ERegimentTutorial::Mage || Lesson == ERegimentTutorial::Heroism;
 }
 
@@ -446,6 +482,7 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
     else switch (Lesson)
     {
     case ERegimentTutorial::Infantry: UpdateInfantry(World); break;
+    case ERegimentTutorial::Charge: UpdateCharge(World); break;
     case ERegimentTutorial::Cavalry: UpdateCavalry(World); break;
     case ERegimentTutorial::Artillery: UpdateArtillery(World, Station, Commands); break;
     case ERegimentTutorial::Command: UpdateCommand(World, bOfficerCommandsOpen); break;
@@ -607,6 +644,58 @@ void FRegimentTutorialProgress::UpdateInfantry(battle::World& World)
         break;
     default: break;
     }
+}
+
+void FRegimentTutorialProgress::UpdateCharge(battle::World& World)
+{
+    const auto* Horse = battle::FindRegiment(World, Lead);
+    const auto* Target = battle::FindRegiment(World, FirstEnemy);
+    if (!Horse || !Target || Horse->units.empty() || Target->units.empty())
+    {
+        Fail(World);
+        return;
+    }
+    bAway = !ControlledOfficer(World, Lead);
+    const bool bWithdraw = HasPlayerOrder(*Horse, 0, battle::OrderType::Withdraw) ||
+        HasPlayerOrder(*Horse, 0, battle::OrderType::FallBack);
+    const float Distance = battle::Distance(Horse->pose.position, Target->pose.position);
+    if (Step == EStep::ChargeWithdraw)
+    {
+        if (bWithdraw && !Horse->melee_engaged && Horse->cavalry_phase == battle::CavalryPhase::None &&
+            Distance >= 10.f)
+            Advance(EStep::ChargeReview, World);
+        return;
+    }
+
+    const bool bAttack = HasPlayerOrder(*Horse, 0, battle::OrderType::MeleeAssault) &&
+        Horse->order->target_regiment == FirstEnemy;
+    const auto* Rider = battle::FindUnit(World, Horse->units.front());
+    const bool bPace = Rider && bAttack && Horse->cavalry_target == FirstEnemy &&
+        Horse->charge_runup_m >= battle::HorseCavalryTuning(*Rider).charge_runup_m;
+    if (bPace && Horse->cavalry_phase == battle::CavalryPhase::Impact &&
+        std::ranges::any_of(World.events, [&](const auto& Event)
+        {
+            return Event.kind == battle::EventKind::CavalryImpact && Event.tick == World.tick &&
+                Event.source != World.controlled && FiredOn(World, Event, Lead, FirstEnemy, false);
+        }))
+    {
+        Advance(EStep::ChargeWithdraw, World);
+        TargetZone = Zone(Horse->rally_point, 3.f);
+        return;
+    }
+
+    // A long withdrawal turns the horses away from the target. For a retry, use a real
+    // hold-and-face order at the start line so the new run never starts backwards.
+    const auto Bearing = Target->pose.position - Horse->pose.position;
+    if (bWithdraw && !Horse->melee_engaged && Distance >= 15.f && !Horse->panic)
+        HoldExercisePosition(World, *Horse, battle::PlayerOrderPriority, std::atan2(Bearing.y, Bearing.x));
+    bChargeTurning = !bAttack && Distance >= 12.f &&
+        battle::Dot(Bearing, battle::Forward(Horse->pose.yaw)) < .999f * Distance;
+    bMissed = !bPace && (Horse->melee_engaged || (Distance < 12.f && !bAttack));
+    const auto Next = bAttack && !bMissed ? EStep::ChargeRun : EStep::ChargeAim;
+    if (Step != Next)
+        Advance(Next, World);
+    TargetZone = Zone(bMissed ? Horse->rally_point : Target->pose.position, 2.f);
 }
 
 void FRegimentTutorialProgress::UpdateCavalry(battle::World& World)
@@ -1007,6 +1096,7 @@ FText FRegimentTutorialProgress::Status() const
     EStep Last = EStep::InfantryWithdraw;
     switch (Lesson)
     {
+    case ERegimentTutorial::Charge: First = EStep::ChargeAim; Last = EStep::ChargeReview; break;
     case ERegimentTutorial::Cavalry: First = EStep::CavalryPossess; Last = EStep::ReserveShoot; break;
     case ERegimentTutorial::Artillery: First = EStep::ArtilleryEnter; Last = EStep::ArtilleryShoot; break;
     case ERegimentTutorial::Command: First = EStep::GroupPossess; Last = EStep::ArmyOrder; break;
@@ -1120,6 +1210,24 @@ FText FRegimentTutorialProgress::Instruction() const
             TutorialKey(Keys.Key(Action::Parry)), TutorialKey(Keys.Key(Action::Attack)));
     case EStep::DragonReview:
         return LOCTEXT("DragonDone", "Огненное дыхание попало в цель! Атака завершена. Отпустите кнопку и нажмите G для отчёта.");
+    case EStep::ChargeAim:
+        if (bAway)
+            return LOCTEXT("ChargeReturn", "Нажмите G и выберите командира кирасир.");
+        if (bChargeTurning)
+            return LOCTEXT("ChargeFace", "Дождитесь разворота к пехоте. Для ручного разворота нажмите M и протяните линию поперёк курса.");
+        if (bMissed)
+            return LOCTEXT("ChargeRetry", "Разгон сорван. Tab → 5 — отойти. Если нужен рубеж, укажите метку в тылу. Дождитесь разворота и повторите атаку.");
+        return LOCTEXT("ChargeAim", "Tab → 4, затем ЛКМ по пехоте впереди. Кирасирам нужно 5,5 м по прямой. Tab → 3 — удерживать позицию.");
+    case EStep::ChargeRun:
+        return LOCTEXT("ChargeRun", "Держите курс. Для удара передней шеренге нужны разгон и скорость от 1,25 м/с. Поворот или остановка срывают натиск.");
+    case EStep::ChargeWithdraw:
+        if (bAway)
+            return LOCTEXT("ChargeWithdrawAway", "Нажмите G и вернитесь к кирасирам, чтобы завершить отход.");
+        return LOCTEXT("ChargeWithdraw", "Удар засчитан! Tab → 5 — отойти. Если нужен рубеж, щёлкните у метки в тылу. Отойдите на 10 м и дождитесь сбора.");
+    case EStep::ChargeReview:
+        if (bAway)
+            return LOCTEXT("ChargeReviewAway", "Полк собран. Нажмите G, выберите кирасир и снова нажмите G для отчёта.");
+        return LOCTEXT("ChargeReview", "Полк собран. Alt+3 — рывок до 15 м без атаки. Для натиска нужен приказ 4 с целью. Нажмите G для отчёта.");
     case EStep::HeroPresence:
         return bAway ? LOCTEXT("HeroReturn", "Вернитесь к строю «Первого полка». На карте G — выбор командира полка.")
             : LOCTEXT("HeroInspect", "Ваше место в строю меняет усиление полка. Откройте Tab и проверьте влияние командира.");
