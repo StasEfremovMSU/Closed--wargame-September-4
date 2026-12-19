@@ -1378,13 +1378,16 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
                            const Pose *march_arrival = nullptr) {
     float fraction = w.magic_effects.empty() ? 1.f : FireWallMovementLimit(w, start, destination, footprint);
     const bool ram_escort = RamHasTravelPriority(w, r.id);
+    // Both marches and assaults use the same formation planner. Check the
+    // whole current leg when deciding if a withdrawal clears it.
+    const Pose leg_end = r.waypoint < r.route.size() ? r.route[r.waypoint] : destination;
     for (const auto &other : w.regiments) {
         if (other.id != r.id && !other.units.empty() && !FlightSeparates(r, other) &&
             (!ram_escort || other.team != r.team) &&
             (!r.panic || !w.scenario.rules.regiment_tactics || other.team != r.team)) {
             const auto size = Footprint(other);
             const float limited = SweepLimit(start, destination, footprint, other.pose, size);
-            if (limited < 1.f && ActiveMarch(r) && VacatesMarchLane(w, r, r.route[r.waypoint], other))
+            if (limited < 1.f && VacatesMarchLane(w, r, leg_end, other))
                 continue;
             if (limited < 1.f && march_arrival && other.team == r.team &&
                 !RectanglesOverlap(*march_arrival, footprint, other.pose, size) &&
@@ -1409,7 +1412,7 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
             const auto occupied = std::ranges::find_if(w.regiments, [&](const auto &other) {
                 const auto size = Footprint(other);
                 return other.id != r.id && !other.units.empty() &&
-                    !(ActiveMarch(r) && VacatesMarchLane(w, r, r.route[r.waypoint], other)) &&
+                    !VacatesMarchLane(w, r, leg_end, other) &&
                     TerrainAreaOverlaps(box, other.pose, size.depth_m * .5f, size.width_m * .5f);
             });
             if (occupied != w.regiments.end()) {

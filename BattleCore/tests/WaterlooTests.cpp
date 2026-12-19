@@ -294,29 +294,75 @@ TEST_CASE("control.voice_advance_allows_a_longer_mounted_rush_without_assault_mo
     CHECK(r.pose.position.y == doctest::Approx(start.y));
 }
 
-TEST_CASE("navigation.a_march_passes_the_vacated_files_of_a_scattered_line") {
-    auto s = test::Duel(3);
+TEST_CASE("navigation.march_and_assault_cross_vacated_ranks_but_stop_at_formed_guards") {
+    auto s = test::Duel(2);
     s.rules.regiment_tactics = s.rules.local_melee = s.rules.individual_rout = true;
     s.regiments.front().speed = 4.f;
+    for (auto &u : s.units) {
+        u.speed = 4.f;
+        u.weapon.damage = 0.f;
+    }
+    auto guards = s.regiments.back();
+    guards.id = {3};
+    guards.pose.position = {};
+    s.regiments.push_back(guards);
+    for (const UnitId id : {UnitId{5}, UnitId{6}}) {
+        auto u = s.units.back();
+        u.regiment = guards.id;
+        u.id = id;
+        u.pose = guards.pose;
+        u.speed = .25f;
+        s.units.push_back(u);
+    }
+    bool scattered = true;
+    bool assault = false;
+    SUBCASE("march past routed guards") {}
+    SUBCASE("march blocked by formed guards") { scattered = false; }
+    SUBCASE("assault past routed guards") { assault = true; }
+    SUBCASE("assault blocked by formed guards") { assault = true; scattered = false; }
     auto created = CreateWorld(s, 42);
     REQUIRE(created);
     auto &world = created.value;
-    auto &moving = world.regiments.front();
+    const auto &moving = world.regiments.front();
     auto &other = world.regiments.back();
-    const Pose goal{{13.f, 0.f, 0.f}, 0.f};
-    moving.order = Order{};
-    moving.order->type = moving.ai_action = OrderType::MoveTo;
-    moving.order->point = goal.position;
-    moving.order->status = OrderStatus::Active;
-    moving.route = {goal};
-    other.panic = other.individual_routing = other.cannot_rally = true;
-    for (const auto id : other.units)
-        FindUnit(world, id)->pose.position.y += 15.f;
-    for (int tick = 0; tick < 260; ++tick) {
-        other.pose.position = {10.f, 0.f, 0.f};
-        AdvanceFormations(world, .05f);
+    if (scattered) {
+        other.panic = other.individual_routing = other.cannot_rally = true;
+        FindUnit(world, {5})->pose.position.y = -12.f;
+        FindUnit(world, {6})->pose.position.y = 12.f;
+    } else {
+        Order hold;
+        hold.recipient = guards.id;
+        hold.type = OrderType::HoldLine;
+        REQUIRE(SubmitOrder(world, hold) == Status::Ok);
     }
-    CHECK(Distance(moving.pose.position, goal.position) < .05f);
+    const FlatNavigationService nav;
+    const Pose goal{{5.f, 0.f, 0.f}, 0.f};
+    if (assault) {
+        const auto plan = FindAttackRoute(nav, world, moving, world.regiments[1].pose, {2});
+        if (scattered)
+            REQUIRE(plan.status == Status::Ok);
+        Assault(world);
+    } else {
+        const auto plan = FindGroundMarchRoute(nav, world, moving, goal.position, goal.yaw);
+        CHECK((plan.status == Status::Ok) == scattered);
+        Order march;
+        march.type = OrderType::MoveTo;
+        march.recipient = moving.id;
+        march.point = goal.position;
+        march.facing = goal.yaw;
+        march.player_direct = true;
+        REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    }
+    bool passed_guards = false;
+    for (int tick = 0; tick < 150 && !moving.melee_engaged; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        passed_guards |= RectanglesOverlap(moving.pose, Footprint(moving), other.pose, Footprint(other));
+    }
+    CHECK(passed_guards == scattered);
+    if (scattered && assault)
+        CHECK(moving.melee_opponent == RegimentId{2});
+    if (scattered && !assault)
+        CHECK(Distance(moving.pose.position, goal.position) < .05f);
 }
 
 TEST_CASE("navigation.a_fresh_assault_replaces_an_old_detour_when_the_lane_is_clear") {
