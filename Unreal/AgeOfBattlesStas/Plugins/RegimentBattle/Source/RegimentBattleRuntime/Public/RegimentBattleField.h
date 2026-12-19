@@ -194,6 +194,7 @@ struct FRegimentFieldCard
     bool bArtillery = false;
     bool bMounted = false;
     bool bDisordered = false;
+    bool bWithdrawing = false;
     bool bContact = false;
 };
 
@@ -330,6 +331,7 @@ struct FRegimentOfficerHudState
     bool bActive = false;
     bool bCanPossess = false;
     bool bCanCommand = false;
+    bool bCanRetryDispatch = false;
     bool bAdditionalRegiments = false;
     bool bFortress = false;
     bool bWallPost = false;
@@ -615,6 +617,7 @@ private:
     bool StartBattle();
     void ClearBattle();
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FRegimentCommandDeskTest;
     friend class FRegimentFireWallLifecycleTest;
     friend class FRegimentFieldCardPresentationTest;
     friend class FRegimentVoiceOrdersInputContextTest;

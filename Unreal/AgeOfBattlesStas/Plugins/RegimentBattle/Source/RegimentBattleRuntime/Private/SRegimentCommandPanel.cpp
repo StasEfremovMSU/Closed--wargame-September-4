@@ -2,6 +2,8 @@
 
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "RegimentBattleField.h"
+#include "RegimentCommandStyle.h"
+#include "SRegimentOfficerDisplay.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
@@ -17,15 +19,13 @@
 
 namespace
 {
-const FLinearColor CommandInk(FColor::FromHex(TEXT("F7F3EB")));
-const FLinearColor CommandMuted(FColor::FromHex(TEXT("BDC8D0")));
-const FLinearColor CommandGold(FColor::FromHex(TEXT("F0C98E")));
-const FSlateRoundedBoxBrush CommandBackground(FLinearColor(FColor::FromHex(TEXT("101725FA"))),
-    10.f, FLinearColor(FColor::FromHex(TEXT("4A5A65"))), 1.f);
-const FSlateRoundedBoxBrush BranchBackground(FLinearColor(FColor::FromHex(TEXT("202D40EF"))), 4.f);
-const FSlateRoundedBoxBrush LabelBackground(FLinearColor(FColor::FromHex(TEXT("101923E8"))), 4.f);
-const FSlateRoundedBoxBrush GeneralLabelBackground(FLinearColor(FColor::FromHex(TEXT("101923E8"))),
-    4.f, CommandGold, 1.f);
+const auto& CommandInk = RegimentCommandStyle::Paper;
+const auto& CommandMuted = RegimentCommandStyle::Subdued;
+const auto& CommandGold = RegimentCommandStyle::Gold;
+const auto& CommandBackground = RegimentCommandStyle::Panel;
+const auto& BranchBackground = RegimentCommandStyle::Section;
+const auto& LabelBackground = RegimentCommandStyle::Section;
+const auto& GeneralLabelBackground = RegimentCommandStyle::Panel;
 
 FLinearColor TeamText(int32 Team)
 {
@@ -62,7 +62,7 @@ TSharedRef<SWidget> SRegimentCommandPanel::MakeBranch(const FRegimentDecisionHud
     if (Entry.Team == 0)
         Content->AddSlot().AutoHeight().Padding(6, 3, 6, 8)
         [
-            SNew(SButton)
+            SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).ButtonColorAndOpacity(RegimentCommandStyle::Highlight)
             .IsFocusable(false)
             .ContentPadding(FMargin(6, 4))
             .ToolTipText(LOCTEXT("PossessHelp", "Взять под управление этого офицера"))
@@ -81,13 +81,13 @@ TSharedRef<SWidget> SRegimentCommandPanel::MakeBranch(const FRegimentDecisionHud
             [
                 SNew(STextBlock)
                 .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
-                .Text(LOCTEXT("Possess", "Вселиться"))
+                .Text(LOCTEXT("Possess", "Выбрать офицера"))
             ]
         ];
     if (Entry.Regiment && Entry.Team == 0)
         Content->AddSlot().AutoHeight().Padding(6, 0, 6, 9)
         [
-            SNew(SButton)
+            SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).ButtonColorAndOpacity(RegimentCommandStyle::Highlight)
             .IsFocusable(false)
             .ContentPadding(FMargin(6, 4))
             .ToolTipText(LOCTEXT("RallyHelp", "Полк отходит в точку сбора и восстанавливает строй в безопасности."))
@@ -111,7 +111,7 @@ TSharedRef<SWidget> SRegimentCommandPanel::MakeBranch(const FRegimentDecisionHud
     if (Entry.Regiment && Entry.Team == 0)
         Content->AddSlot().AutoHeight().Padding(6, 0, 6, 9)
         [
-            SNew(SButton)
+            SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).ButtonColorAndOpacity(RegimentCommandStyle::Highlight)
             .IsFocusable(false)
             .ContentPadding(FMargin(6, 4))
             .ToolTipText(LOCTEXT("SkirmisherHelp", "Офицер выводит лучников для прикрытия полка или отзывает их в строй."))
@@ -210,7 +210,7 @@ TSharedRef<SWidget> SRegimentCommandPanel::MakeBranch(const FRegimentDecisionHud
                 SNew(STextBlock)
                 .ColorAndOpacity(TeamText(Entry.Team))
                 .Font(FCoreStyle::GetDefaultFontStyle("Bold", Depth == 0 ? 17 : 16))
-                .Text(Entry.Name)
+                .Text(Entry.Name).AutoWrapText(true)
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 1, 0, 0)
             [
@@ -291,7 +291,7 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
                     [
                         SNew(STextBlock)
                         .ColorAndOpacity(TeamText(Entry.Team))
-                        .Font(FCoreStyle::GetDefaultFontStyle("Bold", Entry.bGeneral ? 13 : 11))
+                        .Font(FCoreStyle::GetDefaultFontStyle("Bold", Entry.bGeneral ? 15 : 14))
                         .Text_Lambda([this, Node]
                         {
                             if (const auto* Current = Decision(Node))
@@ -313,13 +313,13 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
         + SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(TAttribute<FMargin>::CreateLambda(
             [Top = InArgs._TopInset, Right = InArgs._RightInset] { return FMargin(0, Top.Get(), Right, 0); }))
         [
-            SNew(SBox).WidthOverride(326.f)
+            SNew(SBox).WidthOverride(352.f)
             [
                 SNew(SExpandableArea)
                 .InitiallyCollapsed(true)
                 .AllowAnimatedTransition(false)
                 .AreaTitle(LOCTEXT("OfficerDecisions", "Решения офицеров"))
-                .AreaTitleFont(FCoreStyle::GetDefaultFontStyle("Bold", 17))
+                .AreaTitleFont(RegimentOfficerDisplay::Heading(19))
                 .BorderImage(&CommandBackground)
                 .HeaderPadding(FMargin(10, 9))
                 .Padding(FMargin(9, 2, 6, 8))
@@ -369,7 +369,8 @@ void SRegimentCommandPanel::Tick(const FGeometry& Geometry, const double Current
         FVector2D Position(Normalized.X * Size.X, Normalized.Y * Size.Y);
         if (Position.Y < 110 || Position.Y > Size.Y - 76)
             continue;
-        Position.X = FMath::Clamp(Position.X, 140.0, FMath::Max(140.0, Size.X - 140.0));
+        if (Position.X < 170. || Position.X > Size.X - RegimentCommandStyle::DockWidth - 180.)
+            continue;
         bool bOverlap = false;
         for (const auto& Existing : VisibleHints)
             bOverlap |= FMath::Abs(Existing.Value.X - Position.X) < 230.0 &&

@@ -1,4 +1,5 @@
 #include "SRegimentFieldOverlay.h"
+#include "RegimentCommandStyle.h"
 
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -19,8 +20,8 @@ namespace
 {
 const FSlateRoundedBoxBrush MarkerFlag(FLinearColor(.018f, .024f, .022f, .92f), 4.f,
     FLinearColor(.35f, .38f, .34f), 1.f);
-const FSlateRoundedBoxBrush SelectedFlag(FLinearColor(.019f, .031f, .051f, .97f), 5.f,
-    FLinearColor(FColor::FromHex(TEXT("EAC483"))), 1.5f);
+const FSlateRoundedBoxBrush SelectedFlag(FLinearColor(FColor(22, 25, 29, 249)), 1.f,
+    RegimentCommandStyle::Gold, 1.5f);
 const FSlateRoundedBoxBrush SpellStatusBox(FLinearColor(FColor::FromHex(TEXT("211A2DF8"))), 4.f,
     FLinearColor(FColor::FromHex(TEXT("816993"))), 1.f);
 const FLinearColor SpellStatusInk(FColor::FromHex(TEXT("E9C9FF")));
@@ -398,8 +399,8 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
 {
     MarkerHits.Reset();
     const FVector2D Size = Geometry.GetLocalSize();
-    const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 13);
-    const auto StatusFont = FCoreStyle::GetDefaultFontStyle("Regular", 12);
+    const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 15);
+    const auto StatusFont = FCoreStyle::GetDefaultFontStyle("Regular", 14);
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     TArray<FBox2D, TInlineAllocator<12>> Used;
     const auto* Battle = Cast<ARegimentBattleField>(Owner.Get());
@@ -528,16 +529,18 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
         const FText Detail = !Card.Activity.IsEmpty() ? Card.Activity : State;
         const FVector2D TextSize = Measure->Measure(Symbol, Font);
         const FVector2D DetailSize = bFocused ? Measure->Measure(Detail, StatusFont) : FVector2D::ZeroVector;
-        const FVector2D FlagSize(FMath::Max(TextSize.X, DetailSize.X) + 16, TextSize.Y + DetailSize.Y + (bFocused ? 11 : 8));
+        const FVector2D FlagSize(FMath::Max(TextSize.X, DetailSize.X) + (bFocused ? 32 : 16), TextSize.Y + DetailSize.Y + (bFocused ? 11 : 8));
         const FVector2D At(FMath::Clamp(Point.X - FlagSize.X * .5, 3.0, FMath::Max(3.0, Size.X - FlagSize.X - 3.0)),
             Point.Y - FlagSize.Y - 12);
         const FBox2D Bounds(At - FVector2D(3, 3), At + FlagSize + FVector2D(3, 3));
+        if (bCanSelect && Battle && Bounds.Max.X > Size.X - RegimentCommandStyle::DockWidth - 18.)
+            continue;
         if (Used.ContainsByPredicate([&Bounds](const auto& Other) { return Other.Intersect(Bounds); }))
             continue;
         Used.Add(Bounds);
         if (bCanSelect)
             MarkerHits.Add({Card.Id, Bounds});
-        const FLinearColor Tint = bFocused ? FLinearColor(FColor::FromHex(TEXT("EEF4FF"))) :
+        const FLinearColor Tint = bFocused ? RegimentCommandStyle::Paper :
             Card.bDisordered ? FLinearColor(FColor::FromHex(TEXT("FFAF92"))) :
             Card.bContact ? FLinearColor(FColor::FromHex(TEXT("F4D49A"))) :
             FLinearColor(FColor::FromHex(TEXT("84CDFA")));
@@ -553,7 +556,7 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
         if (bFocused)
             FSlateDrawElement::MakeText(Elements, Layer + 3,
                 Geometry.ToPaintGeometry(DetailSize, FSlateLayoutTransform(At + FVector2D(8, 6 + TextSize.Y))),
-                Detail, StatusFont, ESlateDrawEffect::None, FLinearColor(FColor::FromHex(TEXT("BCD1E8"))));
+                Detail, StatusFont, ESlateDrawEffect::None, RegimentCommandStyle::Subdued);
     }
     return Used;
 }

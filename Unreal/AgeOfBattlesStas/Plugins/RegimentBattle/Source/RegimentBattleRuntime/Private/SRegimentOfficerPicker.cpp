@@ -2,6 +2,8 @@
 
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "RegimentBattleField.h"
+#include "RegimentCommandStyle.h"
+#include "SRegimentOfficerDisplay.h"
 #include "SRegimentCommanderAvatar.h"
 #include "SRegimentCommanderTraits.h"
 #include "Styling/CoreStyle.h"
@@ -18,26 +20,10 @@
 
 namespace
 {
-const FLinearColor PickerGold(FColor::FromHex(TEXT("E7BF82")));
-const FLinearColor PickerInk(FColor::FromHex(TEXT("F6F0E3")));
-const FLinearColor PickerMuted(FColor::FromHex(TEXT("B9C9D3")));
-const FLinearColor PickerSteel(FColor::FromHex(TEXT("253544")));
-const FLinearColor PickerSelected(FColor::FromHex(TEXT("4C4230")));
+constexpr float PickerWidth = 532.f;
 const FLinearColor PickerDarkInk(FColor::FromHex(TEXT("211810")));
-const FLinearColor PickerEdge(FColor::FromHex(TEXT("806A49")));
-const FSlateRoundedBoxBrush PickerPanel(FLinearColor(FColor::FromHex(TEXT("111B25FA"))), 4.f, PickerEdge, 1.f);
-const FSlateRoundedBoxBrush PickerPortrait(FLinearColor(FColor::FromHex(TEXT("141D25"))), 3.f, PickerEdge, 1.f);
+const FSlateRoundedBoxBrush PickerPortrait(FLinearColor(FColor::FromHex(TEXT("141D25"))), 2.f, RegimentCommandStyle::Rule, 1.f);
 const FSlateRoundedBoxBrush PickerShade(FLinearColor(.015f, .024f, .036f, .26f), 0.f);
-
-const FButtonStyle& PickerButtonStyle()
-{
-    static const FButtonStyle Style = FButtonStyle(FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("Button"))
-        .SetNormal(FSlateRoundedBoxBrush(FLinearColor::White, 3.f))
-        .SetHovered(FSlateRoundedBoxBrush(FLinearColor::White, 3.f, PickerGold, 1.f))
-        .SetPressed(FSlateRoundedBoxBrush(FLinearColor::White, 3.f, PickerInk, 1.f))
-        .SetDisabled(FSlateRoundedBoxBrush(FLinearColor(.3f, .3f, .3f), 3.f));
-    return Style;
-}
 
 FText PickerTierName(int32 Tier)
 {
@@ -49,8 +35,8 @@ FText PickerTierName(int32 Tier)
         default: return LOCTEXT("PickerRegiments", "Полки и отдельные отряды");
     }
 }
-constexpr float BubbleWidth = 225.f;
-constexpr float BubbleHeight = 42.f;
+constexpr float BubbleWidth = 252.f;
+constexpr float BubbleHeight = 52.f;
 }
 
 void SRegimentOfficerPicker::Construct(const FArguments& Args)
@@ -67,19 +53,28 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
         + SOverlay::Slot()[SAssignNew(Bubbles, SConstraintCanvas)]
         + SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(12, 8)
         [
-            SNew(SBox).WidthOverride(439.f).MaxDesiredHeight(680.f)
+            SNew(SBox).WidthOverride(PickerWidth).MaxDesiredHeight(970.f)
             [
-                SNew(SBorder).BorderImage(&PickerPanel).Padding(FMargin(16, 13))
+                SNew(SBorder).BorderImage(&RegimentCommandStyle::Panel).Padding(FMargin(16, 13))
                 [
                     SNew(SVerticalBox)
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
                     [
                         SNew(STextBlock).Text(LOCTEXT("ChooseOfficer", "Выберите офицера"))
-                        .ColorAndOpacity(PickerGold).Font(FCoreStyle::GetDefaultFontStyle("Bold", 23))
+                        .ColorAndOpacity(RegimentCommandStyle::Gold).Font(RegimentOfficerDisplay::Heading(26))
+                    ]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SAssignNew(ArmyCommand, SVerticalBox)
                     ]
                     + SVerticalBox::Slot().AutoHeight()
                     [
                         SNew(SHorizontalBox)
+                        .Visibility_Lambda([this]
+                        {
+                            const auto* Entry = SelectedEntry();
+                            return Entry && Entry->bGeneral ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+                        })
                         + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 10, 0)
                         [
                             SNew(SBorder).BorderImage(&PickerPortrait).Padding(2.f)
@@ -107,7 +102,7 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                                     const auto* Entry = SelectedEntry();
                                     return Entry ? Entry->CommanderName : FText::GetEmpty();
                                 }).AutoWrapText(true)
-                                .ColorAndOpacity(PickerInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 20))
+                                .ColorAndOpacity(RegimentCommandStyle::Paper).Font(RegimentOfficerDisplay::Heading(22))
                             ]
                             + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)
                             [
@@ -117,7 +112,7 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                                     return Entry ? FText::Format(LOCTEXT("CommanderDuty", "{0} · {1}"),
                                         Entry->Duty, Entry->Name) : FText::GetEmpty();
                                 }).AutoWrapText(true)
-                                .ColorAndOpacity(PickerMuted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+                                .ColorAndOpacity(RegimentCommandStyle::Subdued).Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
                             ]
                         ]
                     ]
@@ -127,7 +122,7 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                         {
                             const auto* Entry = SelectedEntry();
                             return Entry ? Entry->TacticalSkill : FText::GetEmpty();
-                        }).ColorAndOpacity(PickerGold).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                        }).ColorAndOpacity(RegimentCommandStyle::Gold).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 10)
                     [
@@ -135,13 +130,18 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                         {
                             const auto* Entry = SelectedEntry();
                             return Entry ? &Entry->Traits : nullptr;
-                        }), 14, PickerGold, PickerInk)
+                        }), 14, RegimentCommandStyle::Gold, RegimentCommandStyle::Paper)
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
                     [
-                        SNew(SButton).ButtonStyle(&PickerButtonStyle()).HAlign(HAlign_Center).ContentPadding(FMargin(8, 8))
-                        .ButtonColorAndOpacity(PickerGold)
-                        .IsEnabled_Lambda([this] { return SelectedEntry() != nullptr; })
+                        SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).HAlign(HAlign_Center).ContentPadding(FMargin(8, 8))
+                        .IsFocusable(false).ButtonColorAndOpacity(RegimentCommandStyle::Slate)
+                        .Visibility_Lambda([this]
+                        {
+                            const auto* Entry = SelectedEntry();
+                            return Entry && Entry->bGeneral ? EVisibility::Collapsed : EVisibility::Visible;
+                        })
+                        .IsEnabled_Lambda([this] { return SelectedEntry() && Field->CanPossessOfficer(SelectedNode); })
                         .OnClicked_Lambda([this]
                         {
                             if (auto* Battle = Field.Get())
@@ -156,7 +156,7 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                                     ? LOCTEXT("PossessDragon", "Управлять драконом")
                                     : LOCTEXT("Possess", "Взять управление");
                             })
-                            .ColorAndOpacity(PickerDarkInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+                            .ColorAndOpacity(RegimentCommandStyle::Paper).Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
                         ]
                     ]
                     + SVerticalBox::Slot().FillHeight(1.f)
@@ -167,14 +167,14 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
                     [
-                        SNew(SButton).ButtonStyle(&PickerButtonStyle()).ButtonColorAndOpacity(PickerSteel)
+                        SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).ButtonColorAndOpacity(RegimentCommandStyle::Slate)
                         .ContentPadding(FMargin(8, 5)).IsFocusable(false).HAlign(HAlign_Center)
                         .OnClicked_Lambda([this]
                         {
                             if (auto* Battle = Field.Get()) Battle->CloseOfficerPicker();
                             return FReply::Handled();
                         })
-                        [SNew(STextBlock).Text(LOCTEXT("Cancel", "Esc · Отмена")).ColorAndOpacity(PickerInk)]
+                        [SNew(STextBlock).Text(LOCTEXT("Cancel", "Esc · Отмена")).Font(FCoreStyle::GetDefaultFontStyle("Bold", 15)).ColorAndOpacity(RegimentCommandStyle::Paper)]
                     ]
                 ]
             ]
@@ -188,29 +188,39 @@ TSharedRef<SWidget> SRegimentOfficerPicker::Choice(const FRegimentDecisionHudEnt
     auto Row = SNew(SHorizontalBox);
     Row->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)
     [
-        SNew(SRegimentCommanderAvatar).Size(bCompact ? 26.f : 39.f)
+        SNew(SRegimentCommanderAvatar).Size(bCompact ? 35.f : 46.f)
         .Portrait(Entry.Portrait).Rank(FText::FromString(Entry.RankIcon))
     ];
     auto Text = SNew(SVerticalBox);
     Text->AddSlot().AutoHeight()
     [
-        SNew(STextBlock).Text(Entry.CommanderName).ColorAndOpacity(PickerInk)
-        .Font(FCoreStyle::GetDefaultFontStyle("Bold", bCompact ? 11 : 14))
+        SNew(STextBlock).Text(Entry.CommanderName).ColorAndOpacity(RegimentCommandStyle::Paper)
+        .Font(FCoreStyle::GetDefaultFontStyle("Bold", bCompact ? 14 : 16))
         .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
     ];
+    FText Assignment = Entry.Duty;
+    if (!bCompact && Entry.Regiment)
+    {
+        FString Name = Entry.Name.ToString();
+        if (const auto* Battle = Field.Get(); Battle && !Battle->GetHudState().BlueFaction.IsEmpty())
+            Name.RemoveFromStart(Battle->GetHudState().BlueFaction.ToString() + TEXT(" · "));
+        Assignment = FText::AsCultureInvariant(MoveTemp(Name));
+    }
+    else if (!bCompact)
+        Assignment = FText::Format(LOCTEXT("PickerAssignment", "{0} · {1}"), Entry.Duty, Entry.Name);
     Text->AddSlot().AutoHeight()
     [
-        SNew(STextBlock).Text(Entry.Duty).ColorAndOpacity(PickerMuted)
-        .Font(FCoreStyle::GetDefaultFontStyle("Regular", bCompact ? 10 : 12))
-        .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+        SNew(STextBlock).Text(Assignment).ColorAndOpacity(RegimentCommandStyle::Subdued)
+        .Font(FCoreStyle::GetDefaultFontStyle("Regular", bCompact ? 12 : 15))
+        .AutoWrapText(!bCompact).OverflowPolicy(bCompact ? ETextOverflowPolicy::Ellipsis : ETextOverflowPolicy::Clip)
     ];
     Row->AddSlot().FillWidth(1.f).VAlign(VAlign_Center)[Text];
-    return SNew(SButton).ButtonStyle(&PickerButtonStyle()).IsFocusable(false)
+    return SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).IsFocusable(false)
         .HAlign(HAlign_Fill).ContentPadding(FMargin(6, 3))
         .ToolTipText(Entry.Name)
         .ButtonColorAndOpacity_Lambda([this, Node]
         {
-            return SelectedNode == Node ? PickerSelected : PickerSteel;
+            return SelectedNode == Node ? RegimentCommandStyle::Highlight : RegimentCommandStyle::Slate;
         })
         .OnClicked_Lambda([this, Node]
         {
@@ -234,6 +244,7 @@ void SRegimentOfficerPicker::Rebuild(ARegimentBattleField& Battle)
 {
     Bubbles->ClearChildren();
     Roster->ClearChildren();
+    ArmyCommand->ClearChildren();
     const uint64 Preferred = Battle.GetPreferredOfficerNode();
     SelectedNode = 0;
     for (int32 Tier = 4; Tier >= 1; --Tier)
@@ -243,19 +254,83 @@ void SRegimentOfficerPicker::Rebuild(ARegimentBattleField& Battle)
         {
             if (Entry.CommandTier != Tier || !Entry.Commander || !Battle.CanPossessOfficer(Entry.Node))
                 continue;
-            if (!bHasHeading)
+            const uint64 Node = Entry.Node;
+            const bool bArmy = Entry.bGeneral && Tier == 3;
+            if (bArmy)
+            {
+                ArmyCommand->AddSlot().AutoHeight().Padding(0, 0, 0, 12)
+                [
+                    SNew(SButton).Tag(FName(TEXT("PossessArmyCommander")))
+                    .ButtonStyle(&RegimentCommandStyle::Button()).IsFocusable(false)
+                    .ClickMethod(EButtonClickMethod::PreciseClick)
+                    .ButtonColorAndOpacity(RegimentCommandStyle::Gold)
+                    .ContentPadding(FMargin(10, 7)).HAlign(HAlign_Fill)
+                    .ToolTipText(LOCTEXT("TakeArmyHelp", "Сразу принять командование армией. Tab открывает штаб."))
+                    .IsEnabled_Lambda([this, Node] { return Field.IsValid() && Field->CanPossessOfficer(Node); })
+                    .OnClicked_Lambda([this, Node]
+                    {
+                        if (auto* Active = Field.Get()) Active->ChooseOfficer(Node);
+                        return FReply::Handled();
+                    })
+                    [
+                        SNew(SHorizontalBox)
+                        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 12, 0)
+                        [
+                            SNew(SRegimentCommanderAvatar).Size(83.f).Portrait(Entry.Portrait)
+                            .Rank(FText::FromString(Entry.RankIcon))
+                        ]
+                        + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                        [
+                            SNew(SVerticalBox)
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(STextBlock).Text(LOCTEXT("ArmyCommander", "Главнокомандующий"))
+                                .ColorAndOpacity(PickerDarkInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
+                            ]
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(STextBlock).Text(Entry.CommanderName).AutoWrapText(true)
+                                .ColorAndOpacity(PickerDarkInk).Font(RegimentOfficerDisplay::Heading(21))
+                            ]
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(STextBlock).Text(Entry.Name).AutoWrapText(true)
+                                .ColorAndOpacity(PickerDarkInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+                            ]
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(15, 0, 0, 0)
+                        [
+                            SNew(STextBlock).Text(LOCTEXT("TakeArmy", "Возглавить\nармию"))
+                            .ColorAndOpacity(PickerDarkInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                        ]
+                    ]
+                ];
+                ArmyCommand->AddSlot().AutoHeight().Padding(0, 0, 0, 8)
+                [
+                    SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).IsFocusable(false)
+                    .ButtonColorAndOpacity(RegimentCommandStyle::Slate).HAlign(HAlign_Center)
+                    .ContentPadding(FMargin(6, 4))
+                    .Visibility_Lambda([this, Node] { return SelectedNode == Node ? EVisibility::Collapsed : EVisibility::Visible; })
+                    .OnClicked_Lambda([this, Node] { SelectedNode = Node; return FReply::Handled(); })
+                    [
+                        SNew(STextBlock).Text(LOCTEXT("ViewGeneral", "Показать досье главнокомандующего"))
+                        .ColorAndOpacity(RegimentCommandStyle::Paper).Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+                    ]
+                ];
+            }
+            if (!bArmy && !bHasHeading)
             {
                 bHasHeading = true;
                 Roster->AddSlot().Padding(0, 6, 4, 3)
                 [
                     SNew(STextBlock).Text(PickerTierName(Tier))
-                    .ColorAndOpacity(PickerGold).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+                    .ColorAndOpacity(RegimentCommandStyle::Gold).Font(RegimentOfficerDisplay::Heading(18))
                 ];
             }
-            const uint64 Node = Entry.Node;
             if (!SelectedNode || Node == Preferred)
                 SelectedNode = Node;
-            Roster->AddSlot().Padding(0, 1, 4, 1)[Choice(Entry, false)];
+            if (!bArmy)
+                Roster->AddSlot().Padding(0, 1, 4, 1)[Choice(Entry, false)];
             Bubbles->AddSlot().Alignment(FVector2D(.5, 1))
             .Offset_Lambda([this, Node]
             {
@@ -271,7 +346,7 @@ void SRegimentOfficerPicker::Rebuild(ARegimentBattleField& Battle)
         Roster->AddSlot().Padding(0, 6)
         [
             SNew(STextBlock).Text(LOCTEXT("NoOfficers", "На поле нет доступных офицеров."))
-            .ColorAndOpacity(PickerMuted).AutoWrapText(true)
+            .ColorAndOpacity(RegimentCommandStyle::Subdued).AutoWrapText(true)
         ];
     }
     Roster->ScrollToStart();
@@ -292,10 +367,12 @@ void SRegimentOfficerPicker::Tick(const FGeometry& Geometry, double Now, float D
     for (const auto& Entry : Battle->GetDecisionEntries())
     {
         FVector2D Normalized;
-        if (!Entry.Commander || !Battle->ProjectCommander(Entry.Commander, Normalized))
+        if (!Entry.Commander || !Battle->CanPossessOfficer(Entry.Node) || !Battle->ProjectCommander(Entry.Commander, Normalized))
             continue;
         FVector2D Position = Normalized * FVector2D(Size);
-        Position.X = FMath::Clamp(Position.X, double(BubbleWidth / 2), FMath::Max(double(BubbleWidth / 2), double(Size.X - BubbleWidth / 2)));
+        if (Position.X < PickerWidth + 24 + BubbleWidth / 2 || Position.Y > Size.Y ||
+            Position.X > Size.X - BubbleWidth / 2)
+            continue;
         // Stack nearby labels above their officers. The roster remains available for offscreen figures.
         bool bMoved;
         do

@@ -111,6 +111,7 @@
 #include "InputKeyEventArgs.h"
 #include "Rendering/DrawElements.h"
 #include "SRegimentFieldOverlay.h"
+#include "SRegimentOfficerPicker.h"
 #include "StaticMeshResources.h"
 #include "Widgets/SWindow.h"
 #endif
@@ -6901,6 +6902,124 @@ bool FRegimentCrisisPossessionSafetyTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCommandDeskTest, "RegimentBattle.Presentation.CommandDesk",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCommandDeskTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!World)
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    FMissionPreset Preset;
+    Preset.Roster = MakeDefaultMissionRoster();
+    const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!Field || !Created || !Created.value.command_state)
+        return false;
+    Field->Session.Reset(new FRegimentBattleSession(std::move(Created.value), false, {}, battle::MarchTerrain::OpenField));
+    auto& Session = *Field->Session;
+    auto& Simulation = Session.Simulation;
+    Session.Opening.Reset();
+    const auto Locate = [&](const auto& Self, const FArrangedWidget& Widget, const FString& Caption) -> TOptional<FSlateRect>
+    {
+        if (Widget.Widget->GetType() == FName(TEXT("STextBlock")) &&
+            StaticCastSharedRef<STextBlock>(Widget.Widget)->GetText().ToString().Contains(Caption))
+            return Widget.Geometry.GetLayoutBoundingRect();
+        FArrangedChildren Children(EVisibility::Visible);
+        Widget.Widget->ArrangeChildren(Widget.Geometry, Children);
+        for (int32 Index = 0; Index < Children.Num(); ++Index)
+            if (const auto Found = Self(Self, Children[Index], Caption))
+                return Found;
+        return {};
+    };
+    const auto View = FGeometry::MakeRoot(FVector2D(1920, 1080), FSlateLayoutTransform(720.f / 1080.f));
+    auto& Front = Simulation.regiments.front();
+    Front.morale = .83f;
+    Front.fatigue = .17f;
+    Field->RefreshRegimentCards();
+    const auto Overview = SNew(SRegimentBattleHud).Field(Field);
+    Overview->SlatePrepass();
+    const auto Morale = Locate(Locate, FArrangedWidget(Overview, View), TEXT("83%"));
+    const auto Fatigue = Locate(Locate, FArrangedWidget(Overview, View), TEXT("17%"));
+    TestTrue(TEXT("Selected morale and fatigue have separately readable values in the narrow dock"),
+        Morale && Fatigue && Morale->Right < Fatigue->Left && Fatigue->Right <= 1280 && Morale->Left > 970);
+    Field->OpenOfficerPicker();
+    const auto Entries = Field->GetDecisionEntries();
+    const auto* General = Entries.FindByPredicate([](const auto& Entry) { return !Entry.Team && Entry.bGeneral; });
+    if (!TestTrue(TEXT("The test army has an eligible general"), General && Field->CanPossessOfficer(General->Node)))
+        return false;
+    const auto Officer = battle::UnitId{General->Commander};
+    const auto Picker = SNew(SRegimentOfficerPicker).Field(Field);
+    Picker->Tick(View, 0., 0.f);
+    Picker->SlatePrepass();
+    const auto Click = [](const TSharedRef<SWidget>& Root, FName Tag)
+    {
+        const auto Button = StaticCastSharedPtr<SButton>(FindCrisisWidget(Root, Tag));
+        if (!Button || !Button->IsEnabled() || !Button->GetVisibility().IsVisible())
+            return false;
+        const FVector2D Point(12, 12);
+        const auto Geometry = FGeometry::MakeRoot(FVector2D(240, 40), FSlateLayoutTransform());
+        const FPointerEvent Down(0, Point, Point, {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0.f, {});
+        const FPointerEvent Up(0, Point, Point, {}, EKeys::LeftMouseButton, 0.f, {});
+        Button->OnMouseEnter(Geometry, Down);
+        return Button->OnMouseButtonDown(Geometry, Down).IsEventHandled() &&
+            Button->OnMouseButtonUp(Geometry, Up).IsEventHandled();
+    };
+    TestTrue(TEXT("One action in the picker queues the friendly general"),
+        Click(Picker, TEXT("PossessArmyCommander")) &&
+        RegimentOfficerOrders::PendingOfficer(Simulation, Session.PendingCommands) == Officer);
+    Field->CloseOfficerPicker();
+    Session.PendingCommands.clear();
+    if (battle::AcquireControl(Simulation, Officer) != battle::Status::Ok)
+        return false;
+
+    Field->OfficerInput.bCommandsOpen = true;
+    Field->SelectedOfficerRegiment = 1;
+    auto& State = Field->OfficerHudState;
+    State.bActive = State.bCanCommand = State.bAdditionalRegiments = true;
+    State.CommandTier = 3;
+    State.Regiment = FText::FromString(TEXT("Французские вольтижёры 3"));
+    State.SignalWarning = FText::FromString(TEXT("Вне слышимости"));
+    State.SignalStatus = FText::FromString(TEXT("До полка 202 м · радиус 18 м"));
+    const auto Hud = SNew(SRegimentBattleHud).Field(Field);
+    const auto OnDesk = [&](const FString& Caption)
+    {
+        Hud->SlatePrepass();
+        const auto Rect = Locate(Locate, FArrangedWidget(Hud, View), Caption);
+        return Rect && Rect->Left > 0 && Rect->Right <= 505 && Rect->Top >= 45 &&
+            Rect->Bottom <= 560 && Rect->Right > Rect->Left && Rect->Bottom > Rect->Top;
+    };
+    for (const auto* Action : {TEXT("Всем группам выдвинуться"), TEXT("Назначить главный удар"),
+        TEXT("Группе выйти на рубеж"), TEXT("Группе оборонять сектор"), TEXT("Группе отойти"),
+        TEXT("Усилить участок резервом"), TEXT("Переместить полк"), TEXT("Вне слышимости")})
+        TestTrue(FString::Printf(TEXT("Visible above the officer strip without scrolling: %s"), Action), OnDesk(Action));
+    for (uint64 Id : {1u, 3u})
+    {
+        Field->SelectedOfficerRegiment = Id;
+        const auto* Leaf = Entries.FindByPredicate([Id](const auto& Entry) { return Entry.Regiment == Id; });
+        const auto* Group = Leaf ? Entries.FindByPredicate([Leaf](const auto& Entry) { return Entry.Node == Leaf->Parent; }) : nullptr;
+        TestTrue(TEXT("Changing the selected regiment updates the named recipient group"), Group && OnDesk(Group->Name.ToString()));
+    }
+    TestFalse(TEXT("The staff does not offer a retry before any dispatch failed"), OnDesk(TEXT("Повторить отправку")));
+    TestTrue(TEXT("An army-wide nearest-target action can be issued despite the local signal limit"),
+        OnDesk(TEXT("Всем атаковать ближайшего")));
+    Field->IssueOfficerOrder(ERegimentPlayerOrder::CommandAttackNearest);
+    TestTrue(TEXT("The nearest-target action dispatches a staff task to each of the three subordinate groups"),
+        Session.PendingCommands.size() == 3 && std::ranges::all_of(Session.PendingCommands, [&](const auto& Packet)
+        {
+            const auto& Task = Packet.command.command_task;
+            return Task.issuer.value == General->Node &&
+                Task.staff_directive == battle::command::StaffDirective::AttackScope;
+        }));
+    State.CommandTier = 1;
+    TestFalse(TEXT("A regimental officer has no army-wide attack control"), OnDesk(TEXT("Назначить главный удар")));
+    Field->IssueOfficerOrder(ERegimentPlayerOrder::GeneralMainAttack);
+    TestFalse(TEXT("A stale staff click cannot enter army targeting after a tier change"), Session.PlotOrder.IsSet());
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerHotkeyTest, "RegimentBattle.Officer.PossessionHotkeys",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -10230,6 +10349,8 @@ void ARegimentBattleField::RefreshRegimentCards()
         Card.Cohesion = FMath::RoundToInt(100 * Regiment.cohesion);
         Card.Fatigue = FMath::RoundToInt(100 * Regiment.fatigue);
         Card.bDisordered = Regiment.disordered || Regiment.panic;
+        Card.bWithdrawing = Regiment.panic || Regiment.ai_action == battle::OrderType::Withdraw ||
+            Regiment.ai_action == battle::OrderType::FallBack;
         Card.bContact = Regiment.melee_engaged;
         const auto Presentation = RegimentOfficerOrders::DescribeOrder(World, Regiment, {}, false);
         Card.Activity = Presentation.Activity;
@@ -14076,7 +14197,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             if (const auto Staff = battle::command::InspectArmyAdjutants(World, Unit->id))
             {
                 OfficerHudState.AdjutantStatus = FText::Format(LOCTEXT("ArmyStaffStatus",
-                    "Готовы {0} · С приказом {1} · К штабу {2}\nВыбыли {3} · Из кавалерии {4}"),
+                    "Готовы {0} · В пути {1} · К штабу {2}\nВыбыли {3} · Из кавалерии {4}"),
                     Staff->ready, Staff->delivering, Staff->coming_to_staff, Staff->lost, Staff->recruited);
                 const auto* Donor = battle::FindRegiment(World, Staff->donor);
                 OfficerHudState.AdjutantDonor = Donor
@@ -14322,6 +14443,9 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Session->LastOfficerStatusTick = World.tick;
         OfficerHudState.StaffOrderStatus = OfficerHudState.CommandTier >= 2
             ? RegimentStaffOrders::Latest(World, {SelectedOfficerRegiment}, Session->PendingCommands) : FText::GetEmpty();
+        OfficerHudState.bCanRetryDispatch = OfficerHudState.CommandTier >= 2 &&
+            !battle::command::PlanStaffOrders(World, Unit->id, battle::command::StaffDirective::Retry,
+                {SelectedOfficerRegiment}, {}, {}).empty();
         OfficerHudState.FireActivity = Regiment ? RegimentOfficerOrders::DescribeFireActivity(World, *Regiment)
             : FText::GetEmpty();
         OfficerHudState.BatteryActivity = FText::GetEmpty();

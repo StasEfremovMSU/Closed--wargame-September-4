@@ -23,6 +23,7 @@ private:
     void Rebuild(ARegimentBattleField&);
     TWeakObjectPtr<ARegimentBattleField> Field;
     TSharedPtr<SConstraintCanvas> Bubbles;
+    TSharedPtr<class SVerticalBox> ArmyCommand;
     TSharedPtr<SScrollBox> Roster;
     TMap<uint64, FVector2D> Positions;
     uint64 SelectedNode = 0;

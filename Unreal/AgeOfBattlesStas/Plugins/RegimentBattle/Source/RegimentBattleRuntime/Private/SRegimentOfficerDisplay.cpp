@@ -320,7 +320,14 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
     const double IdentityX = Wide ? 81. : 69.;
     const double Available = A - IdentityX - 10.;
     const double HeadingY = HQ ? 5. : 12.;
-    P.Text(IdentityX, HeadingY, Available, State.Officer.ToString(), Title, Ivory);
+    FString Identity = State.Officer.ToString();
+    if (Measure->Measure(Identity, Title).X > Available)
+    {
+        FString Rank, Name;
+        if (Identity.Split(TEXT(" · "), &Rank, &Name) && !Name.IsEmpty())
+            Identity = Name;
+    }
+    P.Text(IdentityX, HeadingY, Available, Identity, Title, Ivory);
     if (State.HealthFraction.IsSet())
     {
         const FString Percent = FText::AsPercent(State.HealthFraction.GetValue()).ToString();
@@ -350,7 +357,19 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
     {
         const FString Count = FString::Printf(TEXT("%d / %d"), Unit->Living, Unit->Starting);
         const double CountWidth = Measure->Measure(Count, Small).X + 4.;
-        P.Text(U, HeadingY, UW - CountWidth - 6., StaffName(*Battle, Unit->Name), Title, Ivory);
+        const double NameWidth = UW - CountWidth - 6.;
+        FString Name = StaffName(*Battle, Unit->Name);
+        const double Measured = Measure->Measure(Name, Title).X;
+        const auto UnitTitle = Measured <= NameWidth ? Title :
+            RegimentOfficerDisplay::Heading(FMath::Max(16.f, FMath::FloorToFloat(float(Title.Size * NameWidth / Measured))));
+        // Preserve the identifying ordinal even when the name needs an ellipsis.
+        if (Measure->Measure(Name, UnitTitle).X > NameWidth)
+        {
+            int32 Space;
+            if (Name.FindLastChar(TEXT(' '), Space) && Name.Mid(Space + 1).IsNumeric())
+                Name = Name.Mid(Space + 1) + TEXT(" · ") + Name.Left(Space);
+        }
+        P.Text(U, HeadingY, NameWidth, Name, UnitTitle, Ivory);
         P.Text(B - 12. - CountWidth, HeadingY + 6., CountWidth, Count, Small, Gold);
         if (Unit->Cohesion.IsSet())
         {
