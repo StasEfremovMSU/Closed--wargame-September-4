@@ -175,6 +175,12 @@ TEST_CASE("navigation.a_broken_line_does_not_reserve_its_rectangle_for_a_ground_
     bool clear = true;
     SUBCASE("broken enemy") { other.panic = other.individual_routing = true; }
     SUBCASE("panicking ally") { other.panic = true; other.team = moving.team; }
+    SUBCASE("a panicking regiment still occupies a fortress breach") {
+        clear = false;
+        other.panic = true;
+        world.scenario.fortress = MarchFortress{{20.f, 0.f, 0.f}, 10.f, 12.f, .8f, 4.8f};
+        world.scenario.obstacles = {{9.2f, -12.f, 10.8f, -2.5f}, {9.2f, 2.5f, 10.8f, 12.f}};
+    }
     SUBCASE("disengaged withdrawal vacating the lane") {
         other.ai_action = OrderType::Withdraw;
         other.route = {{{10.f, 10.f, 0.f}, Pi}};

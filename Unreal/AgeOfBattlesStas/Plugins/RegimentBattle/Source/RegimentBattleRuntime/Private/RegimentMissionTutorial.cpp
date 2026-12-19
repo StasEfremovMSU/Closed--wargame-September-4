@@ -1139,19 +1139,19 @@ FText FRegimentTutorialProgress::Instruction() const
     case EStep::InfantryEnemyApproaches:
         return LOCTEXT("WaitEnemy", "Мишени отходят. К переправе движется полк противника.");
     case EStep::InfantryAttack:
-        return LOCTEXT("MeleeAssaultEnemy", "В панели приказов (Tab) нажмите 4 «В рукопашную», затем щёлкните по отмеченному полку. Дождитесь удара по противнику в ближнем бою.");
+        return LOCTEXT("MeleeAssaultEnemy", "В панели приказов (Tab) нажмите 4 «Рукопашная атака», затем щёлкните по отмеченному полку. Дождитесь удара по противнику в ближнем бою.");
     case EStep::InfantryWithdraw:
         return LOCTEXT("WithdrawAfterMelee", "В панели приказов (Tab) нажмите 5 для отхода. Если появится указатель цели, щёлкните по метке у переправы. Дождитесь, пока полк отойдёт.");
     case EStep::CavalryPossess:
-        return LOCTEXT("ChooseCavalry", "На тактической карте нажмите G, выберите офицера учебного кавалерийского полка и нажмите «Вселиться». Резервная пехота ждёт.");
+        return LOCTEXT("ChooseCavalry", "На тактической карте нажмите G, выберите офицера учебного кавалерийского полка и нажмите «Взять управление». Резервная пехота ждёт.");
     case EStep::CavalryFlank:
         return LOCTEXT("CavalryFlank", "Нажмите M и щёлкните по золотой метке сбоку от противника. Доведите до неё конный полк.");
     case EStep::CavalryFlankAttack:
-        return LOCTEXT("CavalryFlankMelee", "С фланговой позиции нажмите 4 «В рукопашную» в панели приказов (Tab) и щёлкните по пехоте. Дождитесь, пока кавалерия начнёт сближение.");
+        return LOCTEXT("CavalryFlankMelee", "С фланговой позиции нажмите 4 «Рукопашная атака» в панели приказов (Tab) и щёлкните по пехоте. Дождитесь, пока кавалерия начнёт сближение.");
     case EStep::CavalryRear:
         return LOCTEXT("CavalryRear", "Первый заход остановлен перед строем. Нажмите M и обойдите противника до золотой метки в тылу.");
     case EStep::CavalryAttack:
-        return LOCTEXT("CavalryMeleeCharge", "В панели приказов (Tab) нажмите 4 «В рукопашную», затем щёлкните по отмеченной пехоте. Дождитесь, пока кавалерия вступит в бой.");
+        return LOCTEXT("CavalryMeleeCharge", "В панели приказов (Tab) нажмите 4 «Рукопашная атака», затем щёлкните по отмеченной пехоте. Дождитесь, пока кавалерия вступит в бой.");
     case EStep::CavalryWithdraw:
         return LOCTEXT("CavalryWithdraw", "В панели приказов (Tab) нажмите 5 для отхода. Если появится указатель цели, щёлкните позади конного полка. Дождитесь выхода из боя.");
     case EStep::CavalryLoss:

@@ -1067,6 +1067,8 @@ bool VacatesMarchLane(const World &world, const RegimentState &moving, Pose goal
     if (!other.panic && (!IsWithdrawing(other.ai_action) || other.melee_engaged ||
         other.waypoint >= other.route.size() || !world.scenario.rules.local_melee))
         return false;
+    if (world.scenario.fortress || !world.scenario.siege_segments.empty())
+        return false;
     if (other.wall_detachment || other.fortress_transit || other.flight_capable || other.siege_assault_release ||
         other.pose.position.z != 0.f || moving.pose.position.z != 0.f || moving.wall_detachment ||
         moving.fortress_transit || moving.flight_capable || ContainsSpecialGroundBody(world, other) ||

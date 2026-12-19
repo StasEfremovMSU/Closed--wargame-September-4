@@ -602,7 +602,7 @@ bool FRegimentFortressManeuverTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentManeuverPassageTest, "RegimentBattle.ManeuverOrder.AlliedPassage",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentManeuverPassageTest, "RegimentBattle.ManeuverPreview.AlliedPassage",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentManeuverPassageTest::RunTest(const FString&)
@@ -625,7 +625,7 @@ bool FRegimentManeuverPassageTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAvalancheColumnTest, "RegimentBattle.ManeuverOrder.AvalancheColumn",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAvalancheColumnTest, "RegimentBattle.ManeuverPreview.AvalancheColumn",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentAvalancheColumnTest::RunTest(const FString&)
@@ -675,7 +675,7 @@ bool FRegimentAvalancheColumnTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentManeuverAnchorTest, "RegimentBattle.ManeuverOrder.AnchoredWidth",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentManeuverAnchorTest, "RegimentBattle.ManeuverPreview.AnchoredWidth",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentManeuverAnchorTest::RunTest(const FString&)
