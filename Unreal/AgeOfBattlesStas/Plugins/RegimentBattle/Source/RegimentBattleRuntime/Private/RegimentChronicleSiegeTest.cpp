@@ -500,13 +500,15 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         {
             const auto Center = SiegeSegmentAimPoint(World, Id);
             Gates.push_back(Center);
-            const auto& Bounds = World.scenario.siege_segments[Id - 1].bounds;
+            const auto& Segment = World.scenario.siege_segments[Id - 1];
+            const auto& Bounds = Segment.bounds;
             const float X = Bounds.max_x - Bounds.min_x;
             const float Y = Bounds.max_y - Bounds.min_y;
-            const bool CrossesX = X < Y;
+            // The citadel collider spans its entire west-wall tunnel.
+            const bool CrossesX = Segment.kind == SiegeSegmentKind::Gate || X < Y;
             const bool InwardPositive = CrossesX ? Center.x < Fort.center.x : Center.y < Fort.center.y;
             GateProgress.push_back({Id, Center, CrossesX, InwardPositive ? 1.f : -1.f,
-                0.5f * FMath::Min(X, Y), 0.5f * FMath::Max(X, Y)});
+                0.5f * (CrossesX ? X : Y), 0.5f * (CrossesX ? Y : X)});
         }
 
     constexpr Tick GateSamplePeriod = 10;
