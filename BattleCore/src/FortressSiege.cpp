@@ -1256,7 +1256,7 @@ std::vector<SiegePotentialPoint> DefensePosts(const World &world) {
         };
         if (gate && !broken && pressure > 55.f) {
             // Defend the shoulders of an intact gate and keep the passage itself clear.
-            const auto shoulder = Vec3{-inward.y, inward.x} * (5.5f * scale);
+            const auto shoulder = Vec3{-inward.y, inward.x} * std::max(8.f, 5.5f * scale);
             add(inside + shoulder);
             add(inside - shoulder);
         } else {
@@ -1314,7 +1314,7 @@ void ReinforceSector(World &world, const NavigationService &nav, std::set<Regime
     for (const auto &post : posts) {
         if (post.value < 40.f)
             break;
-        if (post.kind == SiegePotentialKind::Gatehouse && post.value <= 55.f)
+        if (post.kind == SiegePotentialKind::Gatehouse && post.value < 70.f)
             continue;
         const auto court = GroundDefenseCourt(fort, post.position);
         const size_t first = candidates.size();
