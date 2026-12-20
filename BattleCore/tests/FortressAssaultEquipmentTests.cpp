@@ -471,6 +471,7 @@ TEST_CASE("fortress.equipment_reinforcements Daykan infantry approach their rais
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
     AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
     AddCompany(scenario, {2}, 1, {-77.f, 73.f, 0.f});
+    AddCompany(scenario, {3}, 1, {-105.f, 52.f, 0.f});
     auto created = CreateWorld(scenario, 23);
     REQUIRE(created);
     auto &world = created.value;
@@ -480,8 +481,11 @@ TEST_CASE("fortress.equipment_reinforcements Daykan infantry approach their rais
     ladder.phase = SiegeEquipmentPhase::Emplaced;
     ladder.pose.position = {-50.f - SiegeExteriorLadderRunM, 52.f, 0.f};
     ladder.outer_landing = Vec3{-50.f, 52.f, SiegeTowerBridgeHeightM};
-    ladder.crew_regiment = {2};
+    ladder.crew_regiment = {3};
     world.siege_equipment.push_back(ladder);
+    auto &crew = *FindRegiment(world, {3});
+    crew.order = Order{.recipient = crew.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
+                       .point = crew.pose.position, .status = OrderStatus::Active, .player_direct = true};
     const GridNavigationService nav(scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
     const auto &company = *FindRegiment(world, {2});
     std::set<UnitId> landed;
@@ -586,8 +590,8 @@ TEST_CASE("fortress.equipment_reinforcements a rear file advances from its old p
     auto &company = *FindRegiment(world, {3});
     company.siege_assault_release = 0;
     company.order = Order{.recipient = company.id, .type = OrderType::HoldLine,
-                          .point = rear, .facing = 0.f, .priority = SiegeAssaultPriority - 1,
-                          .status = OrderStatus::Completed};
+                          .priority = SiegeAssaultPriority - 1, .point = rear, .status = OrderStatus::Completed,
+                          .facing = 0.f};
     world.tick = 20;
 
     const FlatNavigationService nav;
