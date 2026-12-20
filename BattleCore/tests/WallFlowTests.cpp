@@ -211,7 +211,6 @@ TEST_CASE("fortress.wall_flow Daykan follows the wall toward a distant defender 
     CHECK(Distance(attacker.pose.position, enemy) <= 2.f);
 }
 
-
 TEST_CASE("fortress.wall_flow a connected gatehouse outranks garrison positions on either side") {
     const Vec3 start{-50.f, -30.f, 4.8f};
     const Vec3 defender{-50.f, -38.f, 4.8f};
@@ -258,4 +257,37 @@ TEST_CASE("fortress.wall_flow selects reachable archer positions ahead of ordina
     REQUIRE(FortressDeckMeleePath(world, start, bow_post));
     AdvanceCourtyardAssault(world, .05f, nullptr);
     CHECK(attacker.pose.position.y < start.y);
+}
+
+
+TEST_CASE("fortress.wall_flow a reachable ballista tower outranks a nearer archer tower") {
+    const Vec3 start{-50.f, 20.f, 4.8f};
+    const Vec3 bow_post{-49.4f, 5.f, 7.58f};
+    const Vec3 battery_post{-49.4f, 40.f, 7.58f};
+    auto scenario = WallFlow(MarchTerrain::EasternDaykan, start, bow_post);
+    auto &bow = scenario.units.front();
+    bow.archer = true;
+    bow.ranged_weapon = RangedWeapon::Bow;
+    bow.ammunition = 10;
+    auto battery = bow;
+    battery.id = {3};
+    battery.pose.position = battery_post;
+    battery.platform = BattlePlatform::Ballista;
+    scenario.units.push_back(battery);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    for (size_t i = 0; i < world.siege_segments.size(); ++i)
+        if (world.scenario.siege_segments[i].kind != SiegeSegmentKind::Wall)
+            world.siege_segments[i].remaining_hits = 0;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = start;
+    FindUnit(world, {1})->pose.position = bow_post;
+    FindUnit(world, {3})->pose.position = battery_post;
+    REQUIRE(CanStandOnFortressDeck(world, bow_post));
+    REQUIRE(CanStandOnFortressDeck(world, battery_post));
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(attacker.pose.position.y > start.y);
 }
