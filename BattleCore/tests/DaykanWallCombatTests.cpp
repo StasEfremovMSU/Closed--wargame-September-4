@@ -582,6 +582,20 @@ TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an inta
     constexpr Vec3 roof{-50.f, -20.f, 7.75f};
     auto scenario = DaykanWall(tower);
     scenario.units.back().speed = 0.f;
+    bool player_hold = false, full_gatehouse = false;
+    SUBCASE("idle infantry") {}
+    SUBCASE("infantry under a player hold order") { player_hold = true; }
+    SUBCASE("gatehouse already garrisoned") {
+        full_gatehouse = true;
+        for (const Vec3 point : {Vec3{-51.6f, -21.f, 7.75f}, Vec3{-51.6f, -19.f, 7.75f},
+                                 Vec3{-48.4f, -21.f, 7.75f}, Vec3{-48.4f, -19.f, 7.75f}}) {
+            auto guard = scenario.units.front();
+            guard.id = {scenario.units.size() + 1};
+            guard.pose.position = point;
+            guard.speed = 0.f;
+            scenario.units.push_back(guard);
+        }
+    }
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
     auto &world = created.value;
@@ -591,19 +605,67 @@ TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an inta
     REQUIRE(gatehouse->center == roof);
     REQUIRE(CanStandOnFortressDeck(world, tower));
     REQUIRE(SiegeSegmentIntact(world, gate));
+    if (player_hold) {
+        auto &post = *FindRegiment(world, {1});
+        post.order = Order{.id = {world.next_order_id++}, .recipient = post.id,
+            .type = OrderType::HoldLine, .priority = PlayerOrderPriority, .point = tower,
+            .status = OrderStatus::Active, .player_direct = true};
+    }
 
     FlatNavigationService nav;
-    auto &defender = *FindUnit(world, {1});
     bool crossed_curtain = false;
-    for (unsigned tick = 0; tick < 240 && !OnGatehouseRoof(*gatehouse, defender.pose.position, .02f); ++tick) {
+    for (unsigned tick = 0; tick < 240 &&
+         !OnGatehouseRoof(*gatehouse, FindUnit(world, {1})->pose.position, .02f); ++tick) {
         REQUIRE(Step(world, {}, {}, nav));
-        const auto point = defender.pose.position;
+        const auto point = FindUnit(world, {1})->pose.position;
         crossed_curtain |= std::abs(point.z - 4.8f) < .02f && point.y > -42.f && point.y < -25.f;
         REQUIRE(point.z > 0.f);
+        if (tick == 30 && !player_hold && !full_gatehouse) {
+            auto restored = Restore(Capture(world));
+            REQUIRE(restored);
+            world = std::move(restored.value);
+        }
     }
-    CHECK(crossed_curtain);
-    CHECK(OnGatehouseRoof(*gatehouse, defender.pose.position, .02f));
+    const auto point = FindUnit(world, {1})->pose.position;
+    if (player_hold)
+        CHECK(point == tower);
+    else if (full_gatehouse)
+        CHECK_FALSE(OnGatehouseRoof(*gatehouse, point, .02f));
+    else {
+        CHECK(crossed_curtain);
+        CHECK(OnGatehouseRoof(*gatehouse, point, .02f));
+    }
     CHECK(SiegeSegmentIntact(world, gate));
+}
+
+TEST_CASE("fortress.Daykan rear infantry reinforces a deployed assault crossing") {
+    constexpr Vec3 tower{-51.56f, -45.f, 7.58f};
+    constexpr Vec3 landing{-50.f, -31.f, 4.8f};
+    auto scenario = DaykanWall(tower);
+    scenario.units.back().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    bool use_ladder = false;
+    SUBCASE("siege tower") {
+        world.siege_towers = {{.pose = {{-54.f, -31.f, 0.f}, 0.f}, .landing = landing,
+            .regiment = {2}, .phase = SiegeTowerPhase::Deployed, .remaining_hits = 5}};
+    }
+    SUBCASE("ladder") {
+        use_ladder = true;
+        world.siege_equipment = {{.kind = SiegeEquipmentKind::Ladder,
+            .pose = {{-52.45f, -31.f, 0.f}, 0.f}, .phase = SiegeEquipmentPhase::Emplaced,
+            .outer_landing = landing}};
+    }
+    const auto &defender = *FindUnit(world, {1});
+    for (unsigned tick = 0; tick < 240; ++tick) {
+        if (use_ladder)
+            REQUIRE(world.siege_equipment.front().phase == SiegeEquipmentPhase::Emplaced);
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+    }
+    CHECK(defender.pose.position.z == doctest::Approx(landing.z));
+    CHECK(Distance(defender.pose.position, landing) < 3.5f);
 }
 
 TEST_CASE("fortress.Daykan posted archers aim along their own deck without abandoning the post") {
