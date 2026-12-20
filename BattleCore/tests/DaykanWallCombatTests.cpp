@@ -713,6 +713,68 @@ TEST_CASE("fortress.Daykan posted archers aim along their own deck without aband
     CHECK(Restore(Capture(world)));
 }
 
+TEST_CASE("fortress.Daykan a visible enemy behind a tower's firing arc does not pin its bowman") {
+    constexpr Vec3 tower{-51.56f, -45.f, 7.58f};
+    constexpr Vec3 enemy{-65.f, -45.f, 0.f};
+    auto scenario = DaykanWall(tower);
+    std::erase_if(scenario.obstacles, [](const Obstacle &area) { return area.feature != TerrainFeature::Barrier; });
+    scenario.regiments.front().pose.yaw = 0.f;
+    auto &bowman = scenario.units.front();
+    bowman.pose.yaw = 0.f;
+    bowman.archer = true;
+    bowman.ranged_weapon = RangedWeapon::Bow;
+    bowman.ammunition = 5;
+    bowman.weapon.range = 24.f;
+    scenario.regiments.back().pose.position = scenario.units.back().pose.position = enemy;
+    scenario.units.back().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(FortressAllowsShot(world, tower, enemy));
+    REQUIRE(ProjectileDistance(tower, enemy) < ProjectileRange(world, *FindUnit(world, {1}), enemy));
+    REQUIRE_FALSE(FortressDeckMeleePath(world, tower, enemy));
+    std::vector<BattleEvent> attacks;
+    BuildCombatEvents(world, attacks);
+    REQUIRE(std::ranges::none_of(attacks, [](const BattleEvent &event) {
+        return event.kind == EventKind::AttackLaunched && event.source == UnitId{1};
+    }));
+
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(FindUnit(world, {1})->pose.position != tower);
+}
+
+TEST_CASE("fortress.Daykan a wall defender on a damaged ladder can restore and climb to the roof") {
+    constexpr Vec3 home{-4.3f, -20.7f, 7.75f};
+    auto created = CreateWorld(DaykanWall(home), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto roof = FortressGatehouseRoof(world, FortressGateSegment(world));
+    REQUIRE(roof);
+    const auto ladders = FortressRoofLadderPaths(*world.scenario.fortress);
+    const auto flight = std::ranges::find_if(ladders, [&](const FortressRoofLadder &ladder) {
+        return OnGatehouseRoof(*roof, ladder.upper, .02f) && ladder.lower.y < roof->center.y;
+    });
+    REQUIRE(flight != ladders.end());
+    auto &guard = *FindUnit(world, {1});
+    guard.pose.position = (flight->lower + flight->upper) * .5f;
+    REQUIRE(Restore(Capture(world)));
+
+    const auto segment = SiegeSegmentAt(world, flight->lower);
+    REQUIRE(segment);
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), {2}, 100));
+    REQUIRE(DamageSiegeSegment(world, segment, {2}, 100));
+    REQUIRE(SiegeWallSectionCollapsed(world, segment));
+    REQUIRE_FALSE(FortressDeckMeleePath(world, flight->lower, flight->lower));
+
+    auto restored = Restore(Capture(world));
+    const auto diagnostic = restored.diagnostics.empty() ? "" : restored.diagnostics.front().message;
+    INFO(diagnostic);
+    REQUIRE(restored);
+    for (unsigned tick = 0; tick < 40; ++tick)
+        AdvanceCourtyardAssault(restored.value, .05f, nullptr);
+    CHECK(OnGatehouseRoof(*roof, FindUnit(restored.value, {1})->pose.position, .02f));
+}
+
 TEST_CASE("fortress.Daykan curtain, tower and ground use the same archer's appropriate arrow supply") {
     Vec3 post{-50.f, -40.f, 4.8f};
     bool tower = false;
