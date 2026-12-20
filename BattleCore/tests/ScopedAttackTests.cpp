@@ -99,6 +99,57 @@ TEST_CASE("runtime.scoped_attack_skips_a_nearer_enemy_the_commander_cannot_see")
     CHECK(plan[0].order.point == Vec3{10.f, 20.f, 0.f});
 }
 
+TEST_CASE("runtime.army_commands_reach_only_its_own_standalone_dragon") {
+    auto scenario = ScopedBattle();
+    constexpr RegimentId Friendly{5}, Enemy{6};
+    constexpr UnitId FriendlyDragon{12}, EnemyDragon{13}, General{4}, GroupCommander{2};
+    for (const auto team : {0, 1}) {
+        auto dragon = scenario.regiments[team];
+        dragon.id = team == 0 ? Friendly : Enemy;
+        dragon.formation.columns = 1;
+        dragon.pose.position.y = -4.f;
+        dragon.flight_capable = true;
+        dragon.autonomous_single_figure = true;
+        dragon.disallow_temporary_command = true;
+        scenario.regiments.push_back(dragon);
+
+        UnitSpec unit;
+        unit.id = team == 0 ? FriendlyDragon : EnemyDragon;
+        unit.regiment = dragon.id;
+        unit.pose = dragon.pose;
+        unit.monster_kind = MonsterKind::Dragon;
+        unit.dragon_body_wound_limit = 4;
+        scenario.units.push_back(unit);
+    }
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    CHECK_FALSE(CanCommandRegiment(world, GroupCommander, Friendly));
+    CHECK_FALSE(CanCommandRegiment(world, General, Enemy));
+    REQUIRE(AcquireControl(world, General) == Status::Ok);
+    CHECK(CanCommandRegiment(world, General, Friendly));
+    FlatNavigationService navigation;
+    const auto plan = c::PlanScopedAttacks(world, navigation, General);
+    const auto order = std::ranges::find_if(plan, [&](const auto &command) {
+        return command.kind == CommandKind::IssueOrder && command.order.recipient == Friendly;
+    });
+    REQUIRE(order != plan.end());
+    CHECK(order->order.type == OrderType::Attack);
+    CHECK(std::ranges::none_of(plan, [&](const auto &command) { return command.order.recipient == Enemy; }));
+    const CommandEnvelope packet{world.tick, 1, *order};
+    REQUIRE(Step(world, std::span(&packet, 1), {}, navigation));
+    CHECK(std::ranges::any_of(world.pending_orders, [&](const auto &pending) {
+        return pending.recipient == Friendly && pending.player_direct;
+    }));
+
+    world.scenario.rules.local_player_signals = true;
+    FindUnit(world, FriendlyDragon)->pose.position = {30.f, -35.f, 0.f};
+    CHECK(AssessLocalSignal(world, General, Friendly).status == LocalSignalStatus::OutOfRange);
+    FindUnit(world, FriendlyDragon)->alive = false;
+    CHECK_FALSE(CanCommandRegiment(world, General, Friendly));
+}
+
 TEST_CASE("runtime.scoped_attack_advances_on_a_contact_outside_the_recipient_sight") {
     auto scenario = ScopedBattle();
     for (auto &regiment : scenario.regiments)

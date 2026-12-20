@@ -694,7 +694,7 @@ bool IsOfficerOrderEnabled(TWeakObjectPtr<ARegimentBattleField> Field, ERegiment
     if (Order == O::NextArmyGroup)
         return Field.IsValid() && Field->IsOfficerOrderVisible(Order);
     if (State.CommandTier == 3 && RegimentStaffOrders::IsStaffOrder(Order))
-        return State.SelectedArmyGroup != 0;
+        return State.SelectedArmyGroup != 0 || Order == O::CommandHold || Order == O::CommandAttackNearest;
     if (RegimentStaffOrders::IsStaffOrder(Order))
         return State.bCanCommand || Order == O::CommandHold || Order == O::CommandAttackNearest ||
             Order == O::GeneralAllAdvance || Order == O::StaffRetry;
@@ -1582,7 +1582,7 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         ];
         AddOrder(Army, O::CommandAttackNearest, FText::GetEmpty(),
             LOCTEXT("ArmyAttackNearest", "Всем атаковать ближайшего"),
-            LOCTEXT("ArmyAttackNearestHelp", "Каждая группа атакует ближайшего известного противника."));
+            LOCTEXT("ArmyAttackNearestHelp", "Группы и драконы атакуют ближайших известных противников."));
     }
     AddOrder(StaffShortcuts, O::WingHold, LOCTEXT("WingHoldKey", "K"),
         LOCTEXT("WingHoldLabel", "Флангу удерживать позиции"), LOCTEXT("WingHoldHelp", "Приказ получат все группы того же соединения. Для самостоятельной группы он действует только на неё."));

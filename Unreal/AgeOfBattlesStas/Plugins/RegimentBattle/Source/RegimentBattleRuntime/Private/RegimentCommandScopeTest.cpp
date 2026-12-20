@@ -9,6 +9,85 @@
 #include "battle/command/Runtime.h"
 #include "battle/command/Services.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentArmyDragonOrdersTest, "RegimentBattle.OfficerOrders.ArmyDragons",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentArmyDragonOrdersTest::RunTest(const FString&)
+{
+    using namespace battle::command;
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Load the deployed fantasy figures encounter"),
+        RegimentMissionPresets::LoadBuiltIn(MissionFantasyFiguresId, Preset)))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset),
+        EMissionDeployment::AuthoredStart), 12);
+    if (!TestTrue(TEXT("The encounter has an army hierarchy"), bool(Created) && Created.value.command_state.has_value()))
+        return false;
+
+    auto& World = Created.value;
+    const auto& Nodes = World.command_state->hierarchy.nodes;
+    const auto Army = std::ranges::find_if(Nodes, [](const auto& Node)
+        { return Node.team == 0 && Node.level == Level::Army; });
+    const auto Group = std::ranges::find_if(Nodes, [](const auto& Node)
+        { return Node.team == 0 && Node.level == Level::Group; });
+    if (!TestTrue(TEXT("The allied side has a general and a group commander"),
+        Army != Nodes.end() && Group != Nodes.end()))
+        return false;
+
+    const auto General = RegimentOfficerOrders::FindOfficer(World, Army->id.value);
+    const auto GroupCommander = RegimentOfficerOrders::FindOfficer(World, Group->id.value);
+    const battle::RegimentId Fire{uint64(MissionRosterIndex(0, 0) + 1)};
+    const battle::RegimentId Ice{uint64(MissionRosterIndex(1, 0) + 1)};
+    TestTrue(TEXT("The army commander commands the allied standalone dragon"),
+        battle::CanCommandRegiment(World, General, Fire));
+    TestFalse(TEXT("The army commander has no authority over the enemy dragon"),
+        battle::CanCommandRegiment(World, General, Ice));
+    TestFalse(TEXT("A group commander cannot order the army's standalone dragon"),
+        battle::CanCommandRegiment(World, GroupCommander, Fire));
+    if (!TestTrue(TEXT("Possess the allied army commander"), battle::AcquireControl(World, General) == battle::Status::Ok))
+        return false;
+
+    auto* Ally = battle::FindRegiment(World, Fire);
+    auto* Enemy = battle::FindRegiment(World, Ice);
+    if (!TestNotNull(TEXT("The allied dragon has a regiment"), Ally) ||
+        !TestNotNull(TEXT("The enemy dragon has a regiment"), Enemy))
+        return false;
+    World.scenario.rules.local_player_signals = false;
+    World.scenario.obstacles.clear();
+    World.scenario.hill.reset();
+    const auto Eye = battle::FindUnit(World, General)->pose.position;
+    Ally->pose.position = Eye + battle::Vec3{2.f, 0.f, 0.f};
+    Enemy->pose.position = Eye + battle::Vec3{12.f, 0.f, 0.f};
+    battle::FindUnit(World, Ally->units.front())->pose.position = Ally->pose.position;
+    battle::FindUnit(World, Enemy->units.front())->pose.position = Enemy->pose.position;
+    const battle::FlatNavigationService Navigation;
+    uint64 Sequence = 1;
+    for (const auto Order : {ERegimentPlayerOrder::CommandHold, ERegimentPlayerOrder::CommandAttackNearest})
+    {
+        std::vector<battle::CommandEnvelope> Commands;
+        RegimentStaffOrders::Queue(World, Navigation, Order, {}, {}, {}, Commands, Sequence);
+        const auto IsDirect = [](const auto& Entry) { return Entry.command.kind == battle::CommandKind::IssueOrder; };
+        const auto Direct = std::ranges::find_if(Commands, IsDirect);
+        if (!TestEqual(TEXT("Only the allied dragon gets a direct order"),
+            int32(std::ranges::count_if(Commands, IsDirect)), 1))
+            continue;
+        const auto& Packet = Direct->command;
+        TestTrue(TEXT("The packet names the allied dragon and general"),
+            Packet.regiment == Fire && Packet.order.recipient == Fire && Packet.unit == General);
+        TestTrue(TEXT("The packet uses the requested order"),
+            Packet.order.type == (Order == ERegimentPlayerOrder::CommandHold
+                ? battle::OrderType::Hold : battle::OrderType::Attack));
+        auto Applied = World;
+        const battle::CommandEnvelope Envelope = *Direct;
+        if (TestTrue(TEXT("The dragon order enters the simulation"),
+            bool(battle::Step(Applied, std::span(&Envelope, 1), {}, Navigation))))
+            TestTrue(TEXT("The simulation accepts the general's order as a direct order to the allied dragon"),
+                std::ranges::any_of(Applied.pending_orders, [&](const auto& Pending)
+                    { return Pending.recipient == Fire && Pending.player_direct && Pending.type == Packet.order.type; }));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrderLinkTest, "RegimentBattle.OfficerOrders.OrderLink",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

@@ -2,11 +2,13 @@
 
 #include "RegimentBattleField.h"
 #include "RegimentBattleNotices.h"
+#include "RegimentBattlePlayback.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/command/Services.h"
 #include "battle/command/Runtime.h"
 #include "battle/Control.h"
+#include "battle/DragonOrders.h"
 #include "battle/Combat.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -626,7 +628,59 @@ FText Latest(const battle::World& World, battle::RegimentId Selected,
         DescribeDispatch(World, Dispatch, *Last, Selected));
 }
 
-FText Queue(const battle::World& World, const battle::NavigationService&, O Order, battle::RegimentId Selected,
+static std::vector<battle::Command> PlanDragonOrders(const battle::World& World,
+    const battle::NavigationService& Navigation, O Order, std::span<const battle::RegimentId> Excluded)
+{
+    if (Order != O::CommandHold && Order != O::CommandAttackNearest)
+        return {};
+    const auto* Army = PlayerArmy(World);
+    if (!Army)
+        return {};
+
+    std::vector<battle::RegimentId> Dragons;
+    for (const auto& Regiment : World.regiments)
+        if (!Regiment.panic && std::ranges::find(Excluded, Regiment.id) == Excluded.end() &&
+            battle::CanCommandUnassignedDragon(World, World.controlled, Regiment.id))
+            Dragons.push_back(Regiment.id);
+    if (Dragons.empty())
+        return {};
+
+    if (Order == O::CommandAttackNearest)
+    {
+        std::vector<battle::RegimentId> OtherRegiments;
+        for (const auto& Regiment : World.regiments)
+            if (std::ranges::find(Dragons, Regiment.id) == Dragons.end())
+                OtherRegiments.push_back(Regiment.id);
+        auto Plan = cmd::PlanScopedAttacks(World, Navigation, World.controlled, OtherRegiments);
+        std::erase_if(Plan, [](const auto& Command) { return Command.kind != battle::CommandKind::IssueOrder; });
+        return Plan;
+    }
+
+    std::vector<battle::Command> Plan;
+    for (const auto Id : Dragons)
+    {
+        if (World.scenario.rules.local_player_signals &&
+            battle::AssessLocalSignal(World, World.controlled, Id).status != battle::LocalSignalStatus::Ready)
+            continue;
+        const auto* Regiment = battle::FindRegiment(World, Id);
+        auto& Command = Plan.emplace_back();
+        Command.kind = battle::CommandKind::IssueOrder;
+        Command.unit = World.controlled;
+        Command.regiment = Id;
+        Command.order = {
+            .issuer = Army->commander,
+            .recipient = Id,
+            .type = battle::OrderType::Hold,
+            .priority = battle::PlayerOrderPriority,
+            .point = Regiment->pose.position,
+            .created_tick = World.tick,
+            .delivery_tick = World.tick + FRegimentBattlePlayback::StepsPerSecond
+        };
+    }
+    return Plan;
+}
+
+FText Queue(const battle::World& World, const battle::NavigationService& Navigation, O Order, battle::RegimentId Selected,
     std::optional<battle::Vec3> Point, battle::RegimentId Enemy,
     std::vector<battle::CommandEnvelope>& Pending, uint64& Sequence, std::span<const battle::RegimentId> Excluded)
 {
@@ -635,6 +689,13 @@ FText Queue(const battle::World& World, const battle::NavigationService&, O Orde
     const bool bProtected = std::ranges::any_of(Packets, [&](const auto& Packet)
         { return HasProtectedReserve(World, Packet, Excluded); });
     FilterRecipients(World, Order, Selected, Excluded, Packets);
+    const auto DragonOrders = PlanDragonOrders(World, Navigation, Order, Excluded);
+    for (const auto& Packet : DragonOrders)
+        Pending.push_back({World.tick, Sequence++, Packet});
+    const auto DragonNotice = FText::Format(LOCTEXT("DragonOrdersPrepared", "Приказ подготовлен · драконов {0}"),
+        FText::AsNumber(DragonOrders.size()));
+    if (Packets.empty() && !DragonOrders.empty())
+        return DragonNotice;
     if (Packets.empty() && Before && bProtected)
         return RestrictedReserve();
     if (Packets.empty())
@@ -656,9 +717,12 @@ FText Queue(const battle::World& World, const battle::NavigationService&, O Orde
     if (Order == O::GeneralMainAttack)
         return MainAttackPrepared(World, Packets.front().command_task);
     const auto& Task = Packets.front().command_task;
-    return Packets.size() == 1
+    const auto DispatchNotice = Packets.size() == 1
         ? FText::Format(LOCTEXT("DispatchPrepared", "{0} · {1}\nПриказ подготовлен"), NodeName(World, Task.recipient), Action(Task.staff_directive))
         : FText::Format(LOCTEXT("ScopePrepared", "{0} · групп {1}\nПриказ подготовлен"), Action(Task.staff_directive), int32(Packets.size()));
+    if (!DragonOrders.empty())
+        return FText::Format(LOCTEXT("DispatchWithDragons", "{0}\n{1}"), DispatchNotice, DragonNotice);
+    return DispatchNotice;
 }
 }
 

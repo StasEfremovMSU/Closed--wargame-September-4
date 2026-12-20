@@ -12,6 +12,9 @@ using P = ERegimentAncientPrimitive;
 using M = ERegimentAncientMaterial;
 using F = ERegimentAncientFeature;
 
+// The flight strokes run at about 1.1 beats per real second at normal battle playback.
+constexpr double DragonFlightTempo = 1.65;
+
 const FVector FrostBreath(432, 0, 460);
 const FVector LizardHips(-68, 0, 90);
 const FQuat LizardRear = FRotator(30, 0, 0).Quaternion();
@@ -507,7 +510,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
     const double Phase = M.Phase;
     const auto Idle = SampleCinder(CinderIdle, CinderClipFrame(Phase, 96.));
-    const auto Flight = SampleCinder(CinderFlight, CinderClipFrame(1.75 * Phase, 42.));
+    const auto Flight = SampleCinder(CinderFlight, CinderClipFrame(1.75 * DragonFlightTempo * Phase, 42.));
     const auto Breath = SampleCinder(CinderBreathWindup, CinderBreathFrame(M.ShotAge, M.SpellWindup));
 
     const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
@@ -526,7 +529,6 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         FRotator(3. * Air + 13. * Climb + 4. * Rise * Air - 3. * Lunge + 2. * Recoil + Step,
             0., Bank + Idle.Bank * IdleWeight + 1.3 * Step));
     const double Inhale = IdleWeight * (1. - Release) * (.5 - .5 * FMath::Cos(.48 * Phase));
-    BaseBody.SetScale3D(FVector(1. + .018 * Inhale, 1. + .05 * Inhale, 1. + .049 * Inhale));
     BaseBody.AddToTranslation(FVector(42. * Lunge + FMath::Lerp(24., 20., Air) * Release, 0., Air * Flight.Bob * Stroke +
         IdleWeight * Idle.Bob + (1. - Air) * 2. * FMath::Square(Step)));
     const FDragonFlinch Hit(M.HitRecoil * (1. - .55 * FMath::Max(Release, Lunge)));
@@ -601,6 +603,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Bank = 15. * FMath::Sin(.31 * Phase) * Flight;
     const double High = FMath::Clamp(M.HighFlight, 0., 1.) * Flight;
     const double Stroke = FMath::Lerp(27., 25., High);
+    const double FlightPhase = 1.24 * DragonFlightTempo * Phase;
 
     const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
     const double Release = FMath::SmoothStep(0., .11, M.ShotAge) *
@@ -615,8 +618,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     auto BaseBody = RotateAround(FVector(0, 0, 206),
         FRotator((15. - 6. * High) * Climb + 3. * Flight + 2. * Recoil - 3. * Lunge + 2. * Step, 0., Bank + 2. * Step));
     const double Inhale = (1. - Flight) * (1. - Walk) * (1. - Release) * (.5 - .5 * FMath::Cos(.52 * Phase));
-    BaseBody.SetScale3D(FVector(1. + .013 * Inhale, 1. + .055 * Inhale, 1. + .055 * Inhale));
-    BaseBody.AddToTranslation(FVector(42. * Lunge + 14. * Release, 0., Flight * FMath::Lerp(10., 7., High) * FMath::Sin(1.24 * Phase - .65) +
+    BaseBody.AddToTranslation(FVector(42. * Lunge + 14. * Release, 0., Flight * FMath::Lerp(10., 7., High) * FMath::Sin(FlightPhase - .65) +
         (1. - Flight) * (2. * FMath::Sin(.52 * Phase) + 3. * FMath::Square(Step))));
     const FDragonFlinch Hit(M.HitRecoil * (1. - .55 * FMath::Max(Release, Lunge)));
     const auto BodyRecoil = Hit.Body(206., Flight);
@@ -627,7 +629,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     case Part::LeftWing: case Part::RightWing: case Part::LeftWingTip: case Part::RightWingTip:
     {
         // The modeled outer membrane shares the shoulder transform at the seam.
-        const double WingPhase = 1.24 * Phase + Side * .18;
+        const double WingPhase = FlightPhase + Side * .18;
         const double Open = FMath::SmoothStep(0., .86, Flight);
         const double Spread = Open * (50. + Stroke * FMath::Sin(WingPhase)) + 11. * Climb;
         return RotateAround(FVector(68, Side * 50, 274),

@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "RegimentBattlePlayback.h"
 #include "RegimentFantasyCreatures.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFantasyCreatureGeometryTest, "RegimentBattle.Presentation.FantasyCreatureGeometry",
@@ -146,11 +147,6 @@ bool FRegimentDragonAttackPoseTest::RunTest(const FString& Parameters)
         const auto JawGeometry = RegimentCreatureSection(Dragon, Part::Jaw);
         const auto* Socket = JawGeometry.Parts.FindByPredicate([](const auto& Piece)
             { return Piece.Feature == ERegimentAncientFeature::LaunchPoint; });
-        const auto Exhale = RegimentCreaturePartPose(Dragon, Part::Body, {});
-        const auto Inhale = RegimentCreaturePartPose(Dragon, Part::Body, FRegimentCreatureMotion{.Phase = UE_PI / .5});
-        TestTrue(TEXT("A resting dragon expands its chest with each breath"),
-            Inhale.GetScale3D().Y > Exhale.GetScale3D().Y + .04 &&
-            Inhale.TransformPosition(FVector(0, 0, 250)).Z > Exhale.TransformPosition(FVector(0, 0, 250)).Z + 10.);
         for (const double Flight : {0., 1.})
         {
             FRegimentCreatureMotion Motion;
@@ -324,6 +320,50 @@ bool FRegimentDragonHitRigTest::RunTest(const FString&)
         Hit.StrikePhase = .5;
         TestTrue(TEXT("A dragon can still lunge while reacting to damage"),
             RegimentCreatureLaunchAt(Species, Hit).X > BeforeStrike.X + 10.);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonMotionTimingTest, "RegimentBattle.Presentation.DragonMotionTiming",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDragonMotionTimingTest::RunTest(const FString&)
+{
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+    for (const auto Species : {Creature::FireDragon, Creature::IceDragon})
+    {
+        const auto PartPose = [&](Part Section, const FRegimentCreatureMotion& Motion)
+        {
+            return RegimentCreaturePartPose(Species, Section, Motion);
+        };
+        const auto IdleHead = PartPose(Part::Head, {});
+        bool bHeadMoves = false;
+        bool bKeepsScale = true;
+        int32 Strokes = 0;
+        double PreviousRoll = 0.;
+        bool bRising = false;
+        for (int32 Frame = 0; Frame <= 165; ++Frame)
+        {
+            const double Phase = FRegimentBattlePlayback::BattleSeconds(Frame / 60.) * 5.2;
+            const FRegimentCreatureMotion Ground{.Phase = Phase};
+            for (const auto Section : {Part::Body, Part::Neck, Part::Head, Part::Jaw, Part::RightWing, Part::TailTip})
+                bKeepsScale &= PartPose(Section, Ground).GetScale3D().Equals(FVector::OneVector, .001);
+            bHeadMoves |= !PartPose(Part::Head, Ground).Equals(IdleHead, .01);
+
+            const FRegimentCreatureMotion Air{.Phase = Phase, .Flight = 1.};
+            const double Roll = PartPose(Part::RightWing, Air)
+                .GetRelativeTransform(PartPose(Part::Body, Air)).Rotator().Roll;
+            if (Frame > 0)
+            {
+                Strokes += bRising && Roll < PreviousRoll;
+                bRising = Roll > PreviousRoll;
+            }
+            PreviousRoll = Roll;
+        }
+        TestTrue(TEXT("The grounded dragon retains model scale through its breathing cycle"), bKeepsScale);
+        TestTrue(TEXT("The grounded dragon still breathes through head and neck motion"), bHeadMoves);
+        TestEqual(TEXT("Normal playback shows three wing strokes starting in 2.75 seconds"), Strokes, 3);
     }
     return !HasAnyErrors();
 }

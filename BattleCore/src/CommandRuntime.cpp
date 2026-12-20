@@ -3,6 +3,7 @@
 #include "LocalMelee.h"
 #include "StaffOrders.h"
 #include "battle/Control.h"
+#include "battle/DragonOrders.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include "battle/Officers.h"
@@ -1524,7 +1525,12 @@ std::vector<Command> PlanScopedAttacks(const World &world, const NavigationServi
             packets.push_back(std::move(packet));
         }
     }
-    for (const auto id : OwnedRegiments(state.hierarchy, scope->id)) {
+    auto direct_recipients = OwnedRegiments(state.hierarchy, scope->id);
+    if (scope->level == Level::Army)
+        for (const auto &regiment : world.regiments)
+            if (CanCommandUnassignedDragon(world, officer, regiment.id))
+                direct_recipients.push_back(regiment.id);
+    for (const auto id : direct_recipients) {
         if (addressed_by_courier.contains(id) || !eligible(id))
             continue;
         if (world.scenario.rules.local_player_signals &&

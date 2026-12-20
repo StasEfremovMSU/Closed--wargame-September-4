@@ -1,5 +1,6 @@
 #include "Heroism.h"
 #include "battle/Control.h"
+#include "battle/DragonOrders.h"
 #include "FieldCombat.h"
 #include "MagicRules.h"
 #include "LocalMelee.h"
@@ -240,6 +241,29 @@ OfficerPresenceDisplay InspectOfficerPresence(const World &w, RegimentId recipie
     return display;
 }
 
+bool CanCommandUnassignedDragon(const World &w, UnitId unit, RegimentId regiment) {
+    const auto *r = FindRegiment(w, regiment);
+    if (!r || !r->autonomous_single_figure || !r->flight_capable || r->units.size() != 1 || !w.command_state)
+        return false;
+    const auto *dragon = FindUnit(w, r->units.front());
+    const auto *sender = FindUnit(w, unit);
+    if (!dragon || !dragon->alive || dragon->control == ControlMode::PlayerControlled ||
+        EffectiveMonsterKind(*dragon) != MonsterKind::Dragon ||
+        !sender || !sender->alive || UnitTeam(w, *sender) != r->team)
+        return false;
+    const auto *officer = CommandingOfficer(w, unit);
+    if (!officer)
+        return false;
+    const auto &nodes = w.command_state->hierarchy.nodes;
+    const auto army_on_team = [&](const auto &node) {
+        return node.level == command::Level::Army && node.team == r->team;
+    };
+    const auto army = std::ranges::find_if(nodes, army_on_team);
+    return army != nodes.end() && army->commander == officer->id &&
+           std::ranges::find_if(std::next(army), nodes.end(), army_on_team) == nodes.end() &&
+           std::ranges::find(nodes, regiment, &command::CommandNode::regiment) == nodes.end();
+}
+
 bool CanCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
     const auto *u = FindUnit(w, unit);
     const auto *r = FindRegiment(w, regiment);
@@ -255,7 +279,9 @@ bool CanCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
 
     const auto &nodes = w.command_state->hierarchy.nodes;
     const auto leaf = std::ranges::find(nodes, regiment, &command::CommandNode::regiment);
-    auto *node = leaf != nodes.end() ? &*leaf : nullptr;
+    if (leaf == nodes.end())
+        return CanCommandUnassignedDragon(w, unit, regiment);
+    auto *node = &*leaf;
     for (size_t i = 0; node && i < nodes.size(); ++i) {
         if (node->commander == officer->id)
             return true;
