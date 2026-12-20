@@ -246,6 +246,42 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     return Preset;
 }
 
+void DeployDaykanAssault(FMissionPreset& Preset)
+{
+    // Each original entry is a weight in the 10,000-figure deployment. Split the weights,
+    // keeping odd soldiers with the first file. Both halves stay in the same assault lane.
+    constexpr int32 Companies = 24;
+    static_assert(Companies * 2 + 2 <= MissionMaxRegimentsPerTeam);
+    for (int32 Slot = 0; Slot < Companies; ++Slot)
+    {
+        auto& First = Preset.Roster[MissionRosterIndex(1, Slot)];
+        auto& Second = Preset.Roster[MissionRosterIndex(1, Slot + Companies)];
+        Second = First;
+        for (auto Role : {&FMissionRosterEntry::Swords, &FMissionRosterEntry::Archers, &FMissionRosterEntry::Spearmen})
+        {
+            Second.*Role /= 2;
+            First.*Role -= Second.*Role;
+        }
+        const float Spacing = First.Archers ? 1.8f : 1.1f;
+        Second.FormationFiles = First.FormationFiles / 2;
+        First.FormationFiles -= Second.FormationFiles;
+        *First.StartY -= .5f * Spacing * Second.FormationFiles;
+        *Second.StartY += .5f * Spacing * First.FormationFiles;
+    }
+
+    // Captured royal engines fire over the outer rampart at the west wall of the citadel.
+    // Leave the ram road and both tower approaches clear.
+    FMissionRosterEntry Battery;
+    Battery.Platform = battle::BattlePlatform::Catapult;
+    Battery.PlatformCount = 1;
+    Battery.FactionOverride = TEXT("humans");
+    Preset.Briefing += LOCTEXT("DaykanBatteries",
+        "\n\nУ Легиона две трофейные катапульты. Каждая может выпустить 12 камней по западной стене цитадели. "
+        "Прикройте возможные проломы.").ToString();
+    Place(Preset, MissionRosterIndex(1, 2 * Companies), Battery.Clamped(), -61.f, -33.f, 1);
+    Place(Preset, MissionRosterIndex(1, 2 * Companies + 1), Battery.Clamped(), -61.f, -6.f, 3);
+}
+
 struct FHistoricalPreset
 {
     FMissionPresetListItem Item;
@@ -272,6 +308,8 @@ TConstArrayView<FHistoricalPreset> HistoricalPresets()
                     *Item.Id.ToString(), *Error.ToString());
                 continue;
             }
+            if (Item.Id == MissionDaykanId)
+                DeployDaykanAssault(Preset);
             Preset.EditableCopyId.Invalidate();
             Item.bBuiltIn = true;
             Item.bPlayableExercise = Item.Id == MissionWaterlooStressId;
@@ -323,24 +361,44 @@ FMissionPreset FirstEncounterPreset(const FRegimentEraDefinition& Era)
     Preset.bReadOnlyPreset = true;
     EmptyRoster(Preset);
 
-    FMissionRosterEntry Vanguard{16, 0, 12};
-    Vanguard.FormationFiles = 4;
-    FMissionRosterEntry Bowmen{0, 22};
-    Bowmen.FormationFiles = 4;
-    FMissionRosterEntry RearGuard{21, 0, 4};
-    RearGuard.FormationFiles = 4;
-    Place(Preset, MissionRosterIndex(0, 0), Vanguard, -12.f, 0.f);
-    Place(Preset, MissionRosterIndex(0, 1), Bowmen, -27.f, 0.f);
-    Place(Preset, MissionRosterIndex(0, 2), RearGuard, -42.f, 0.f);
+    // A four-file column on the road, with an escort on either shoulder.
+    const auto March = [&](int32 Slot, FMissionRosterEntry Entry, float X, float Y, int32 Group)
+    {
+        Entry.FormationFiles = 4;
+        Place(Preset, MissionRosterIndex(0, Slot), Entry, X, Y, Group);
+    };
+    March(0, {20, 0, 14}, -12.f, 0.f, 2);
+    March(1, {0, 22}, -27.f, 0.f, 2);
+    March(2, {24, 0, 8}, -42.f, 0.f, 2);
+    March(3, {12, 0, 20}, -57.f, 0.f, 2);
+    for (int32 Wing = 0; Wing < 2; ++Wing)
+    {
+        const int32 Slot = 4 + 3 * Wing;
+        const int32 Group = Wing == 0 ? 1 : 3;
+        const float Y = Wing == 0 ? -10.f : 10.f;
+        March(Slot, {13, 0, 19}, -12.f, Y, Group);
+        March(Slot + 1, {0, 23}, -31.f, Y, Group);
+        March(Slot + 2, {21, 0, 10}, -50.f, Y, Group);
+    }
 
-    FMissionRosterEntry Left{0, 14, 14};
-    FMissionRosterEntry Front{20, 0, 8};
-    FMissionRosterEntry Right{0, 16, 12};
-    Left.ArrivalSeconds = Front.ArrivalSeconds = Right.ArrivalSeconds = 12;
-    Place(Preset, MissionRosterIndex(1, 0), Left, -14.f, -31.f, 1);
-    Place(Preset, MissionRosterIndex(1, 1), Front, 45.f, 0.f, 2);
-    Place(Preset, MissionRosterIndex(1, 2), Right, -14.f, 31.f, 3);
-    Place(Preset, MissionRosterIndex(1, 3), {0, 10}, 24.f, 0.f, 2);
+    // Scouts pin the vanguard. The flanks close successively from front to rear.
+    const auto Ambush = [&](int32 Slot, FMissionRosterEntry Entry, float X, float Y, int32 Group, int32 Arrival)
+    {
+        Entry.ArrivalSeconds = Arrival;
+        Place(Preset, MissionRosterIndex(1, Slot), Entry, X, Y, Group);
+    };
+    Ambush(0, {0, 16, 22}, 10.f, -31.f, 1, 11);
+    Ambush(1, {23, 0, 18}, 57.f, 0.f, 2, 12);
+    Ambush(2, {0, 17, 21}, 10.f, 31.f, 3, 13);
+    Ambush(3, {0, 24}, 24.f, 0.f, 2, 0);
+    Ambush(4, {19, 0, 20}, 41.f, -11.f, 2, 0);
+    Ambush(5, {19, 0, 20}, 41.f, 11.f, 2, 0);
+    for (int32 Rank = 0; Rank < 3; ++Rank)
+    {
+        const float X = -10.f - 20.f * Rank;
+        Ambush(6 + 2 * Rank, {0, 18, 19}, X, -31.f, 1, 15 + 3 * Rank);
+        Ambush(7 + 2 * Rank, {0, 19, 18}, X, 31.f, 3, 16 + 3 * Rank);
+    }
     RegimentMergon::ApplyEpisode(Preset);
     return Preset;
 }

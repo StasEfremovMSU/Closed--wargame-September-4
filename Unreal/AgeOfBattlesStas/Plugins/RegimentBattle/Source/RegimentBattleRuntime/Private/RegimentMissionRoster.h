@@ -11,7 +11,8 @@ THIRD_PARTY_INCLUDES_END
 inline constexpr int32 MissionRegimentsPerTeam = 6;
 inline constexpr int32 MissionRegimentCount = 2 * MissionRegimentsPerTeam;
 // Preset files store complete blocks of six slots per team.
-inline constexpr int32 MissionMaxRegimentsPerTeam = 4 * MissionRegimentsPerTeam;
+// Daykan fields 48 assault companies and two batteries. Keep the original blocks and slot IDs.
+inline constexpr int32 MissionMaxRegimentsPerTeam = 9 * MissionRegimentsPerTeam;
 inline constexpr int32 MissionRosterCapacity = 2 * MissionMaxRegimentsPerTeam;
 inline constexpr int32 MissionGroupsPerTeam = 3;
 inline constexpr int32 MissionDefaultRegimentsPerGroup = MissionRegimentsPerTeam / MissionGroupsPerTeam;

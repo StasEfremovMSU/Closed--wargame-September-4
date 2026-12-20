@@ -100,6 +100,12 @@ void MakeTimeCup(FMissionPreset& Preset)
     Place(Preset, 1, 0, {17, 0, 4}, 42.f, -24.f, 2, 5);
     Place(Preset, 1, 1, {0, 13}, 61.f, -55.f, 1, 6);
     Place(Preset, 1, 2, {12, 0, 7}, 76.f, -19.f, 3, 5);
+    Place(Preset, 0, 3, {11, 0, 15}, -44.f, -17.f, 3, 6);
+    Place(Preset, 0, 4, Escort, -41.f, 18.f, 2, 6);
+    Place(Preset, 0, 5, {19, 0, 6}, -76.f, 7.f, 2, 6);
+    Place(Preset, 1, 3, {14, 0, 11}, 44.f, -51.f, 1, 6);
+    Place(Preset, 1, 4, {0, 21}, 78.f, -48.f, 2, 6);
+    Place(Preset, 1, 5, {16, 0, 10}, 49.f, 6.f, 3, 6);
     SetIndividual(Preset, 0, 0, Kind::Hero, -53.f, -7.f);
 }
 
@@ -118,6 +124,18 @@ void MakeGoldenLion(FMissionPreset& Preset)
     Place(Preset, 1, 1, {0, 0, 37}, West + 50.f, Gate - 14.f, 1, 7);
     Place(Preset, 1, 2, {0, 24}, West + 53.f, Gate + 16.f, 3, 7);
     Place(Preset, 1, 3, {32, 0, 8}, West + 76.f, Gate, 2, 7);
+    for (int32 Wing = 0; Wing < 2; ++Wing)
+    {
+        const int32 Slot = 4 + 3 * Wing;
+        const int32 Group = Wing == 0 ? 1 : 3;
+        const float Side = Wing == 0 ? -1.f : 1.f;
+        Place(Preset, 0, Slot, {31, 0, 22}, West - 65.f, Gate + Side * 44.f, Group, 9);
+        Place(Preset, 0, Slot + 1, {0, 32}, West - 92.f, Gate + Side * 55.f, Group, 9);
+        Place(Preset, 0, Slot + 2, {19, 0, 31}, West - 120.f, Gate + Side * 35.f, Group, 9);
+        Place(Preset, 1, Slot, {30, 0, 24}, West + 30.f, Gate + Side * 38.f, Group, 9);
+        Place(Preset, 1, Slot + 1, {0, 33}, West + 61.f, Gate + Side * 52.f, Group, 9);
+        Place(Preset, 1, Slot + 2, {39, 0, 14}, West + 92.f, Gate + Side * 32.f, Group, 9);
+    }
     SetIndividual(Preset, 0, 0, Kind::Hero, West - 75.f, Gate + 11.f);
     SetIndividual(Preset, 1, 0, Kind::Grave, West + 69.f, Gate + 7.f);
 }
@@ -135,6 +153,12 @@ void MakeMageCouncil(FMissionPreset& Preset)
     Place(Preset, 1, 1, {0, 19}, 48.f, 13.f, 2, 7);
     Place(Preset, 1, 2, {15, 0, 13}, 52.f, 54.f, 3, 7);
     Place(Preset, 1, 3, {0, 0, 25}, 94.f, 14.f, 2, 7);
+    Place(Preset, 0, 4, {20, 0, 14}, -76.f, 7.f, 1, 7);
+    Place(Preset, 0, 5, {0, 25}, -81.f, 24.f, 1, 7);
+    Place(Preset, 0, 6, {15, 0, 16}, -52.f, 52.f, 2, 7);
+    Place(Preset, 1, 4, {22, 0, 15}, 46.f, 34.f, 2, 7);
+    Place(Preset, 1, 5, {0, 22}, 76.f, 59.f, 3, 7);
+    Place(Preset, 1, 6, {16, 0, 15}, 72.f, 4.f, 1, 7);
     SetIndividual(Preset, 0, 0, Kind::Air, -61.f, 18.f);
     SetIndividual(Preset, 0, 1, Kind::Water, ReliefPoint.x + 7.f, ReliefPoint.y - 5.f);
 }
@@ -154,6 +178,12 @@ void MakeBloodScorpion(FMissionPreset& Preset)
     Place(Preset, 1, 0, {16, 0, 7}, 34.f, 17.f, 2, 6);
     Place(Preset, 1, 1, {0, 16}, 49.f, -21.f, 1, 6);
     Place(Preset, 1, 2, {0, 0, 21}, 76.f, 22.f, 3, 6);
+    Place(Preset, 0, 3, {11, 0, 13}, -44.f, -22.f, 1, 6);
+    Place(Preset, 0, 4, {16, 0, 9}, -69.f, 17.f, 3, 6);
+    Place(Preset, 0, 5, {0, 18}, -80.f, 1.f, 3, 6);
+    Place(Preset, 1, 3, {14, 0, 10}, 35.f, -32.f, 1, 6);
+    Place(Preset, 1, 4, {0, 19}, 56.f, 33.f, 3, 6);
+    Place(Preset, 1, 5, {19, 0, 5}, 89.f, -12.f, 2, 6);
     SetIndividual(Preset, 1, 0, Kind::Grave, LegionCamp.x + 8.f, LegionCamp.y);
 }
 }
@@ -285,8 +315,8 @@ void RegimentMergon::ApplyEpisode(FMissionPreset& Preset)
     const FGuid Id = Preset.Id;
     if (Id == MissionFirstEncounterId)
         Preset.Briefing = LOCTEXT("FirstBrief",
-            "Логнир ведёт королевскую пехоту и Кольцо Власти по лесной дороге. Передовой дозор заметил эльфов. "
-            "Продвигайтесь по дороге, прикройте магов и сохраните строй при встрече с противником. "
+            "Логнир ведёт десять полков королевской пехоты по лесной дороге. Передовой дозор заметил эльфов. "
+            "Продвигайтесь по дороге, прикройте стрелков в центре колонны и сохраните строй. "
             "Разгромите неприятеля или к концу боя сохраните большую долю исходного войска в строю.").ToString();
     else if (Id == TimeCup)
         Preset.Briefing = LOCTEXT("CupBrief",
@@ -303,12 +333,23 @@ void RegimentMergon::ApplyEpisode(FMissionPreset& Preset)
         Preset.Briefing = LOCTEXT("FordBrief",
             "После боя у Умбрельштадта войска Деккера идут через Сухое море. Три орочьих племени держат брод у Со-Лейла. "
             "Используйте тотемы Снежного Волка, Саблезубого Тигра и Каменного Тура. "
-            "Легион приходит несколькими волнами. Разбейте их или продержитесь восемь минут. "
+            "Десять ваших полков противостоят трём волнам Легиона по четыре полка в каждой. Разбейте их или продержитесь восемь минут. "
             "Легион побеждает, если уничтожит оборону или проведёт через центральный брод два полка, "
             "сохранивших не менее половины исходного состава.").ToString();
-        constexpr int32 ArrivalSeconds[] = {0, 0, 55, 55, 110, 110};
-        for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(ArrivalSeconds); ++Slot)
-            Preset.Roster[MissionRosterIndex(1, Slot)].ArrivalSeconds = ArrivalSeconds[Slot];
+        // Each tribe holds its bank with a second line. Reinforce all three waves equally.
+        constexpr battle::Vec3 Reserves[] = {{-79, 0}, {-56, -34}, {-72, 26}, {-91, -24}, {-72, 46}};
+        for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Reserves); ++Slot)
+        {
+            const auto& Entry = Preset.Roster[MissionRosterIndex(0, Slot)];
+            Place(Preset, 0, Slot + 5, Entry, Reserves[Slot].x, Reserves[Slot].y, Entry.Group, Entry.FormationFiles);
+        }
+        constexpr battle::Vec3 Attackers[] = {{42, -39}, {45, 37}, {72, -4}, {82, 24}, {91, -31}, {88, 48}};
+        for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Attackers); ++Slot)
+        {
+            auto& Entry = Preset.Roster[MissionRosterIndex(1, Slot)];
+            Entry.ArrivalSeconds = 55 * (Slot / 2);
+            Place(Preset, 1, Slot + 6, Entry, Attackers[Slot].x, Attackers[Slot].y, Entry.Group, Entry.FormationFiles);
+        }
     }
     else if (Id == MissionSinenaBridgeId)
         Preset.Briefing = LOCTEXT("BridgeBrief",

@@ -823,7 +823,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         if (!Station && OuterCurtain)
             Station = FindDeployment(Anchor, DeploymentSize, Navigation, {}, Terrain, Field, nullptr, OuterCurtain);
         Regiment.pose = Station.value_or(Anchor);
-        Regiment.rally_point = RallyStation(Index, Regiment.team, Size, Field);
+        Regiment.rally_point = Terrain == battle::MarchTerrain::EasternDaykan && Regiment.team != GarrisonTeam
+            ? Regiment.pose.position : RallyStation(Index, Regiment.team, Size, Field);
         Regiment.speed = bMountedRegiment ? 5.2f : 3.f;
         const int32 ScreenCandidates = Infantry.bLooseOrder || Infantry.bAvalanche ? 0
             : Infantry.Profile ? (Infantry.Profile->bDetachesSkirmishers ? Count - StaffCount : 0)
@@ -1702,6 +1703,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     const bool bDefendingCrest = Preset.Objective.Goal == EMissionGoal::HillDefense;
     const bool bSinenaBridge = Preset.Terrain == battle::MarchTerrain::SinenaBridge;
     const bool bFirstEncounter = Preset.Id == MissionFirstEncounterId;
+    // Story episodes specify their own casters, including the bridge illusionist and zombie leaders.
+    const bool bStoryCasters = RegimentMergon::FindEpisode(Preset.Id) != nullptr;
     const auto BlueLead = std::ranges::find(Opening, 0, &battle::MarchRegiment::team);
     const bool bFortress = battle::MarchHasFortress(Preset.Terrain);
     const auto Defender = FortressDefendingTeam(Preset);
@@ -1715,11 +1718,11 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         {
             const auto& Faction = *Factions[Team];
             const auto& Schools = Faction.MagicSchools;
-            if (Faction.Id == TEXT("elves") && Schools.Contains(battle::MagicSchool::Time))
+            if (!bStoryCasters && Faction.Id == TEXT("elves") && Schools.Contains(battle::MagicSchool::Time))
                 TimeLoadouts[Team] = &Preset.Era.TimeLoadouts[Team];
             if (Faction.Id == TEXT("orcs") && !Preset.Era.UsesMountedOrcCommander(Team))
                 OrcCommandTeams |= uint8(1u << Team);
-            if (!bSinenaBridge && !bIndividualTraining && ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
+            if (!bStoryCasters && !bSinenaBridge && !bIndividualTraining && ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
                 (Faction.Id == TEXT("undead") && Schools.Num() == 1 && Schools[0] == battle::MagicSchool::Grave)))
                 MagicCircles[Team] = Schools;
         }
@@ -2085,7 +2088,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     }
     if (bSinenaBridge && Factions[0] && Factions[0]->Id == TEXT("humans"))
         PrepareSinenaBridge(Scenario, Preset, *Factions[0]);
-    if (Era && Scenario.command_setup && !bSinenaBridge)
+    if (Era && Scenario.command_setup && !bStoryCasters && !bSinenaBridge)
     {
         using namespace battle::command;
         const auto& Nodes = Scenario.command_setup->hierarchy.nodes;

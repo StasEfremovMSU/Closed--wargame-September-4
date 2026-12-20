@@ -227,8 +227,20 @@ bool FRegimentFirstEncounterTest::RunTest(const FString&)
         Front->formation.columns <= 4 && Center->formation.columns <= 4 && Rear->formation.columns <= 4 &&
         Front->pose.position.x > Center->pose.position.x + 8.f && Center->pose.position.x > Rear->pose.position.x + 8.f &&
         FMath::Abs(Front->pose.position.y - Rear->pose.position.y) < 2.f);
-    TestEqual(TEXT("Five mages accompany the human column"), int32(std::ranges::count_if(Scenario.officers,
-        [](const auto& Officer) { return Officer.magic_circle; })), 5);
+    TestFalse(TEXT("The column travels without a ring or automatically assigned mages"),
+        std::ranges::any_of(Scenario.officers, [](const auto& Officer)
+            { return Officer.magic_circle || Officer.magic_school != battle::MagicSchool::None; }));
+    int32 Companies[2] = {}, Soldiers[2] = {};
+    for (const auto& Regiment : World.value.regiments)
+    {
+        const auto Slot = MissionAuthoredRegimentSlot(Regiment.id);
+        if (Slot == INDEX_NONE)
+            continue;
+        ++Companies[Regiment.team];
+        Soldiers[Regiment.team] += int32(Regiment.units.size()) - Preset.Roster[Slot].CommandStaffCount();
+    }
+    TestTrue(TEXT("At least ten companies per army with a larger elven force"),
+        Companies[0] >= 10 && Companies[1] >= 10 && Soldiers[1] > Soldiers[0]);
 
     bool Approaches[3] = {};
     for (const auto& Regiment : World.value.regiments)

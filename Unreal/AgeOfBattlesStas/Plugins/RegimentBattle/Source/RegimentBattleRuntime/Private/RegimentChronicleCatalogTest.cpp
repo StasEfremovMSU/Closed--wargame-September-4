@@ -1,4 +1,5 @@
 #include "RegimentGameModules.h"
+#include "RegimentMergon.h"
 #include "RegimentMissionScenario.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -26,6 +27,22 @@ bool FRegimentChronicleCatalogTest::RunTest(const FString&)
             InGame && InEditor && InGame->bHistorical && InEditor->bHistorical);
     }
 
+    for (const auto& Episode : RegimentMergon::Episodes())
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("The chapter battle loads"), RegimentMissionPresets::LoadBuiltIn(Episode.Id, Preset)))
+            continue;
+        const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        TestFalse(Preset.Name + TEXT(" has no automatic faction ring"),
+            std::ranges::any_of(Scenario.officers, [](const auto& Officer) { return Officer.magic_circle; }));
+        int32 Counts[2] = {};
+        for (const auto& Regiment : Scenario.regiments)
+            if (MissionAuthoredRegimentSlot(Regiment.id) != INDEX_NONE)
+                ++Counts[Regiment.team];
+        const int32 Minimum = Episode.Id == MissionFirstEncounterId || Episode.Id == MissionLargeSoLeylId ? 10 : 6;
+        TestTrue(Preset.Name + TEXT(" fields the authored companies on both sides"),
+            Counts[0] >= Minimum && Counts[1] >= Minimum);
+    }
     FMissionPreset Starter;
     TestTrue(TEXT("The module starts with the first chapter of Mergon"),
         RegimentGameModules::OpenPlayable(MagicalMedievalEraId, Starter) && Starter.Id == MissionFirstEncounterId);

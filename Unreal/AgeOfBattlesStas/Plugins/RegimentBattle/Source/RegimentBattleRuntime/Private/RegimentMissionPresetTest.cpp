@@ -1735,6 +1735,49 @@ bool FExpandedBattalionPresetTest::RunTest(const FString&)
 }
 
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDaykanRosterTest, "RegimentBattle.MissionPresets.DaykanRoster",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDaykanRosterTest::RunTest(const FString&)
+{
+    const FMissionPresetTestFolder Folder;
+    FMissionPreset Preset, Source, Saved;
+    FGuid Copy;
+    FText Error;
+    const auto Directory = FPaths::ProjectContentDir() / TEXT("Battle/HistoricalPresets");
+    if (!TestTrue(TEXT("Daykan loads as both source and playable battle"),
+            RegimentMissionPresets::Load(Directory, MissionDaykanId, Source, Error) &&
+            RegimentMissionPresets::LoadBuiltIn(MissionDaykanId, Preset)))
+        return false;
+    Preset.Name = TEXT("Daykan assault roster copy");
+    if (!TestTrue(TEXT("The extended assault roster survives a save and reload"),
+            RegimentMissionPresets::SaveCopy(Folder.Path, Preset, Copy, Error) &&
+            RegimentMissionPresets::Load(Folder.Path, Copy, Saved, Error)))
+    {
+        AddError(Error.ToString());
+        return false;
+    }
+    TestEqual(TEXT("Daykan keeps its original deployment budget"), Preset.FigureTarget, Source.FigureTarget);
+    for (int32 Slot = 0; Slot < 24; ++Slot)
+    {
+        const auto& Original = Source.Roster[MissionRosterIndex(1, Slot)];
+        const auto& First = Saved.Roster[MissionRosterIndex(1, Slot)];
+        const auto& Second = Saved.Roster[MissionRosterIndex(1, Slot + 24)];
+        TestTrue(TEXT("Each pair keeps its original lane, role and full strength"),
+            First.bEnabled && Second.bEnabled && First.Group == Original.Group && Second.Group == Original.Group &&
+            First.InfantryProfile == Original.InfantryProfile && Second.InfantryProfile == Original.InfantryProfile &&
+            First.Swords + Second.Swords == Original.Swords && First.Spearmen + Second.Spearmen == Original.Spearmen &&
+            First.Archers + Second.Archers == Original.Archers && FMath::Abs(First.Total() - Second.Total()) <= 1);
+    }
+    for (int32 Slot : {48, 49})
+    {
+        const auto& Entry = Saved.Roster[MissionRosterIndex(1, Slot)];
+        TestTrue(TEXT("Each captured battery survives in the final save block"),
+            Entry.bEnabled && Entry.Platform == battle::BattlePlatform::Catapult && Entry.PlatformCount == 1);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionShooterSpecializationTest,
     "RegimentBattle.MissionPresets.ShooterSpecialization",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

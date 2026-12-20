@@ -365,21 +365,27 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
         }
         const auto BaseOfficers = OfficerUnits(Base.value);
         const auto LargeOfficers = OfficerUnits(World);
-        TestEqual(Label + TEXT(" retains the number of command figures"), LargeOfficers.Num(), BaseOfficers.Num());
+        if (Map.Source == MissionSoLeylId)
+            TestTrue(TEXT("Each additional ford company has its own command"), LargeOfficers.Num() > BaseOfficers.Num());
+        else
+            TestEqual(Label + TEXT(" retains the number of command figures"), LargeOfficers.Num(), BaseOfficers.Num());
 
         int32 OriginalFoot = 0;
         int32 LargeFoot = 0;
         for (int32 Slot = 0; Slot < MissionRosterCapacity; ++Slot)
         {
             constexpr int32 FordWaves[] = {0, 0, 55, 55, 110, 110};
-            const auto& BeforeEntry = Original.Roster[Slot];
+            // Decker's second line repeats the original five tribesmen and six Legion companies.
+            const int32 OriginalSlot = Map.Source == MissionSoLeylId && MissionTeamSlot(Slot) < (MissionTeam(Slot) ? 12 : 10)
+                ? MissionRosterIndex(MissionTeam(Slot), MissionTeamSlot(Slot) % (MissionTeam(Slot) ? 6 : 5)) : Slot;
+            const auto& BeforeEntry = Original.Roster[OriginalSlot];
             const auto& AfterEntry = Preset.Roster[Slot];
             const FString Company = FString::Printf(TEXT("%s team %d slot %d"),
                 *Label, MissionTeam(Slot), MissionTeamSlot(Slot) + 1);
             TestEqual(Company + TEXT(" retains eligibility"), AfterEntry.bEnabled, BeforeEntry.bEnabled);
             if (!BeforeEntry.bEnabled)
                 continue;
-            const int32 SlotOnSide = MissionTeamSlot(Slot);
+            const int32 SlotOnSide = MissionTeamSlot(OriginalSlot);
             const int32 Arrival = Map.Source == MissionSoLeylId && MissionTeam(Slot) == 1 &&
                 SlotOnSide < UE_ARRAY_COUNT(FordWaves) ? FordWaves[SlotOnSide] : BeforeEntry.ArrivalSeconds;
             TestTrue(Company + TEXT(" keeps its role and deploys in its authored wave"),
@@ -388,9 +394,9 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
                 AfterEntry.InfantryProfile == BeforeEntry.InfantryProfile &&
                 AfterEntry.FactionOverride == BeforeEntry.FactionOverride &&
                 AfterEntry.ArrivalSeconds == Arrival &&
-                MissionGroup(Slot, AfterEntry) == MissionGroup(Slot, BeforeEntry));
+                MissionGroup(Slot, AfterEntry) == MissionGroup(OriginalSlot, BeforeEntry));
             const RegimentId Id{uint64(Slot + 1)};
-            const auto Before = CountRegiment(Base.value, Id, BaseOfficers, BaseCompanies);
+            const auto Before = CountRegiment(Base.value, RegimentId{uint64(OriginalSlot + 1)}, BaseOfficers, BaseCompanies);
             const auto After = CountRegiment(World, Id, LargeOfficers, LargeCompanies);
             if (Map.Source == MissionThirdOutpostId && MissionTeam(Slot) == 0 &&
                 AfterEntry.Platform == BattlePlatform::Catapult)
@@ -408,7 +414,8 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
                 TestEqual(Company + TEXT(" retains its monster complement"), After.Foot(), Before.Foot());
                 continue;
             }
-            OriginalFoot += Before.Foot();
+            if (OriginalSlot == Slot)
+                OriginalFoot += Before.Foot();
             LargeFoot += After.Foot();
             const TPair<int32, int32> Ranks[] = {
                 {Before.Swords, After.Swords}, {Before.Spears, After.Spears}, {Before.Ranged, After.Ranged},

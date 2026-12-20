@@ -9,6 +9,7 @@
 #include "battle/Terrain.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
@@ -96,6 +97,29 @@ bool FRegimentChronicleSiegeTest::RunTest(const FString&)
         auto& World = Created.value;
         if (bDaykan)
         {
+            int32 Batteries = 0, AssaultCompanies = 0;
+            for (const auto& Regiment : World.regiments)
+                if (Regiment.team != DefendingTeam && Regiment.id.value <= MissionRosterCapacity &&
+                    Preset.Roster[Regiment.id.value - 1].Platform == BattlePlatform::None && !Regiment.units.empty())
+                    ++AssaultCompanies;
+            TestEqual(TEXT("All 48 Legion infantry companies deploy"), AssaultCompanies, 48);
+            for (const auto& Gun : World.units)
+            {
+                if (Gun.platform != BattlePlatform::Catapult || !IsSiegeAttacker(World, UnitTeam(World, Gun)))
+                    continue;
+                ++Batteries;
+                TestEqual(TEXT("Each captured catapult has twelve stones"), Gun.ammunition_remaining, 12u);
+                bool bWallInRange = false;
+                for (uint32 Segment = 1; Segment <= World.siege_segments.size(); ++Segment)
+                {
+                    if (World.scenario.siege_segments[Segment - 1].kind != SiegeSegmentKind::Wall)
+                        continue;
+                    const auto FireStatus = AssessRegimentSiegeTarget(World, Gun.regiment, Segment);
+                    bWallInRange |= FireStatus == RegimentFireStatus::Ready || FireStatus == RegimentFireStatus::Waiting;
+                }
+                TestTrue(TEXT("The catapult can reach the citadel wall from its actual position"), bWallInRange);
+            }
+            TestEqual(TEXT("The Legion brings two catapults"), Batteries, 2);
             int32 Outer = 0, Inner = 0, Outside = 0;
             for (const auto& Unit : World.units)
             {
