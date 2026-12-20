@@ -24,6 +24,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegePotentialViewTest, "RegimentBattl
 bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
 {
     using namespace RegimentSiegePotential;
+    TestTrue(TEXT("Siege maps suppress floating battle labels"),
+        IsMapMode(EMode::Walls) && IsMapMode(EMode::Attack) && IsMapMode(EMode::Defense));
+    TestFalse(TEXT("Motion preserves floating battle labels"), IsMapMode(EMode::Motion));
+    TestFalse(TEXT("Off preserves floating battle labels"), IsMapMode(EMode::Off));
     TestTrue(TEXT("Disabled by default"), FView{}.Mode == EMode::Off);
     TestTrue(TEXT("The open-field shortcut enables motion"), NextMode(EMode::Off, false) == EMode::Motion);
     TestTrue(TEXT("The open-field cycle ends after motion"), NextMode(EMode::Motion, false) == EMode::Off);
@@ -44,6 +48,33 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     TestEqual(TEXT("Maximum potential is hot"), Heat(EMode::Defense, 100.f), 1.f);
     TestEqual(TEXT("First rank is hot"), Heat(EMode::Walls, 1.f), 1.f);
     TestEqual(TEXT("Sixth rank is cool"), Heat(EMode::Walls, 6.f), 0.f);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeCourtLabelTest, "RegimentBattle.Eras.SiegeCourtLabels",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegeCourtLabelTest::RunTest(const FString&)
+{
+    using namespace RegimentSiegePotential;
+    const FBox2D Area({6., 74.}, {314., 220.});
+    TArray<FBox2D> Used;
+    for (const FVector2D Anchor : {FVector2D(159., 137.), FVector2D(164., 144.), FVector2D(164., 143.)})
+    {
+        FBox2D Bounds;
+        if (!TestTrue(TEXT("Each cluster of court anchors gets a label"),
+            PlaceCourtLabel(Anchor, {125., 18.}, Area, Used, Bounds)))
+            return false;
+        TestTrue(TEXT("The court label stays within the label area"), Area.IsInside(Bounds.Min) && Area.IsInside(Bounds.Max));
+        TestFalse(TEXT("Court labels do not overlap"), Used.ContainsByPredicate([&](const FBox2D& Prior)
+        {
+            return Prior.Intersect(Bounds);
+        }));
+        Used.Add(Bounds);
+    }
+    FBox2D Edge;
+    TestTrue(TEXT("A visible court near the top edge still gets a label"),
+        PlaceCourtLabel({15., 32.}, {125., 18.}, Area, Used, Edge));
     return !HasAnyErrors();
 }
 

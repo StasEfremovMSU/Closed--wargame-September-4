@@ -45,6 +45,47 @@ struct FView
     double NextSample = 0.0;
 };
 
+inline bool IsMapMode(EMode Mode)
+{
+    return Mode == EMode::Walls || Mode == EMode::Attack || Mode == EMode::Defense;
+}
+
+inline bool PlaceCourtLabel(FVector2D Anchor, FVector2D LabelSize, const FBox2D& Area,
+    TConstArrayView<FBox2D> Used, FBox2D& Bounds)
+{
+    const FVector2D Max = Area.Max - LabelSize;
+    if (Max.X < Area.Min.X || Max.Y < Area.Min.Y)
+        return false;
+
+    constexpr double Gap = 4.;
+    constexpr double Leader = 12.;
+    TArray<double, TInlineAllocator<12>> XPositions{Anchor.X - LabelSize.X * .5};
+    TArray<double, TInlineAllocator<12>> YPositions{Anchor.Y - LabelSize.Y - Leader, Anchor.Y + Leader};
+    for (const FBox2D& UsedBox : Used)
+    {
+        XPositions.Add(UsedBox.Min.X - LabelSize.X - Gap);
+        XPositions.Add(UsedBox.Max.X + Gap);
+        YPositions.Add(UsedBox.Min.Y - LabelSize.Y - Gap);
+        YPositions.Add(UsedBox.Max.Y + Gap);
+    }
+
+    bool bPlaced = false;
+    double Best = TNumericLimits<double>::Max();
+    for (double RawX : XPositions)
+        for (double RawY : YPositions)
+        {
+            const FVector2D At(FMath::Clamp(RawX, Area.Min.X, Max.X), FMath::Clamp(RawY, Area.Min.Y, Max.Y));
+            const FBox2D Candidate(At, At + LabelSize);
+            const double Distance = (Candidate.GetCenter() - Anchor).SizeSquared();
+            if (Distance >= Best || Used.ContainsByPredicate([&](const FBox2D& Other) { return Other.Intersect(Candidate); }))
+                continue;
+            Bounds = Candidate;
+            Best = Distance;
+            bPlaced = true;
+        }
+    return bPlaced;
+}
+
 inline EMode NextMode(EMode Mode, bool bSiege)
 {
     if (!bSiege)

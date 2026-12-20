@@ -10752,6 +10752,12 @@ const RegimentSiegePotential::FView* ARegimentBattleField::GetSiegePotentialView
     return &Session->SiegePotential;
 }
 
+bool ARegimentBattleField::IsSiegePotentialMapOpen() const
+{
+    const auto* View = GetSiegePotentialView();
+    return View && RegimentSiegePotential::IsMapMode(View->Mode);
+}
+
 TConstArrayView<FRegimentFieldCard> ARegimentBattleField::GetRegimentCards() const
 {
     if (!Session)
@@ -12992,6 +12998,7 @@ void ARegimentBattleField::UpdateSiegePotential()
         case Kind::InnerCourt: return TEXT("Внутренний двор");
         case Kind::CitadelCourt: return TEXT("Двор цитадели");
         case Kind::Threat: return TEXT("Стена под угрозой");
+        case Kind::Intruder: return TEXT("Перехват во дворе");
         default: return nullptr;
         }
     };

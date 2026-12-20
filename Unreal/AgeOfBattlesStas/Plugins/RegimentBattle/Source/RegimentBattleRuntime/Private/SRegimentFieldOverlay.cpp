@@ -79,24 +79,36 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
         if (PlacedLabels.Num() >= MaxLabels)
             break;
         FVector2D At;
-        if (!Project(Point.Location, At) || At.ContainsNaN() || At.X < 8.0 || At.X > Width - 8.0 ||
-            At.Y < MarkerTop || At.Y > Bottom || (bLegendFits && Legend.IsInside(At)))
+        if (!Project(Point.Location, At) || At.X < 0. || At.X > Width ||
+            At.Y < 0. || At.Y > Geometry.GetLocalSize().Y)
             continue;
         const FLinearColor Color = SiegeHeatColor(Point.Heat);
-        constexpr double RepeatDistance = 150.0;
-        if (PlacedLabels.ContainsByPredicate([&](const FPlacedLabel& Prior)
-        {
-            const FVector2D Delta = Prior.Anchor - At;
-            return (FMath::Abs(Delta.X) < 52.0 && FMath::Abs(Delta.Y) < 25.0) ||
-                (Delta.SizeSquared() < FMath::Square(RepeatDistance) && *Prior.Text == Point.Label);
-        }))
-            continue;
         const FVector2D TextSize = Measure->Measure(Point.Label, Font);
         const FVector2D LabelSize = TextSize + FVector2D(14., 7.);
         FBox2D Bounds;
-        if (!RegimentSpellStatuses::PlaceLabel(At, LabelSize, Width, MarkerTop, Bottom, Used, Bounds) ||
-            FMath::Abs(Bounds.GetCenter().Y - At.Y) > 48.0)
-            continue;
+        if (Point.bCourt)
+        {
+            const FBox2D LabelArea(FVector2D(6., MarkerTop), FVector2D(Width - 6., Bottom));
+            if (!PlaceCourtLabel(At, LabelSize, LabelArea, Used, Bounds))
+                continue;
+        }
+        else
+        {
+            if (At.X < 8. || At.X > Width - 8. || At.Y < MarkerTop || At.Y > Bottom ||
+                (bLegendFits && Legend.IsInside(At)))
+                continue;
+            constexpr double RepeatDistance = 150.0;
+            if (PlacedLabels.ContainsByPredicate([&](const FPlacedLabel& Prior)
+            {
+                const FVector2D Delta = Prior.Anchor - At;
+                return (FMath::Abs(Delta.X) < 52.0 && FMath::Abs(Delta.Y) < 25.0) ||
+                    (Delta.SizeSquared() < FMath::Square(RepeatDistance) && *Prior.Text == Point.Label);
+            }))
+                continue;
+            if (!RegimentSpellStatuses::PlaceLabel(At, LabelSize, Width, MarkerTop, Bottom, Used, Bounds) ||
+                FMath::Abs(Bounds.GetCenter().Y - At.Y) > 48.0)
+                continue;
+        }
         PlacedLabels.Add({At, &Point.Label});
         Used.Add(Bounds);
         const FVector2D Tail(FMath::Clamp(At.X, Bounds.Min.X + 4.0, Bounds.Max.X - 4.0),
@@ -392,7 +404,8 @@ void SRegimentFieldOverlay::Construct(const FArguments& Args)
     SetVisibility(TAttribute<EVisibility>::CreateLambda([Weak = Owner]
     {
         const auto* Battle = Cast<ARegimentBattleField>(Weak.Get());
-        return Battle && Battle->CanSelectBattleMarker() ? EVisibility::Visible : EVisibility::HitTestInvisible;
+        return Battle && Battle->CanSelectBattleMarker() && !Battle->IsSiegePotentialMapOpen()
+            ? EVisibility::Visible : EVisibility::HitTestInvisible;
     }));
     ForceVolatile(true);
 }
@@ -410,7 +423,8 @@ FReply SRegimentFieldOverlay::OnMouseButtonDoubleClick(const FGeometry& Geometry
 FReply SRegimentFieldOverlay::SelectMarker(const FGeometry& Geometry, const FPointerEvent& Event, bool bFollowCamera)
 {
     auto* Battle = Cast<ARegimentBattleField>(Owner.Get());
-    if (!Battle || !Battle->CanSelectBattleMarker() || Event.GetEffectingButton() != EKeys::LeftMouseButton)
+    if (!Battle || !Battle->CanSelectBattleMarker() || Battle->IsSiegePotentialMapOpen() ||
+        Event.GetEffectingButton() != EKeys::LeftMouseButton)
         return FReply::Unhandled();
     const auto Point = Geometry.AbsoluteToLocal(Event.GetScreenSpacePosition());
     const auto* Hit = MarkerHits.FindByPredicate([Point](const auto& Marker) { return Marker.Bounds.IsInside(Point); });
@@ -636,14 +650,21 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             Stroke({Root + Normal * 4.0, Tip, Root - Normal * 4.0}, Tint, 1.8f);
         }
     }
+    if (!SiegePotential && Units.IsEmpty() && SpellStatuses.IsEmpty())
+        return Layer + 3;
+    constexpr double Top = 78.0;
+    const double Bottom = Size.Y - (Field && Field->OfficerCommandsOpen() ? 230.0 :
+        Field && Field->GetOfficerControlState().bActive ? 98.0 : 66.0);
+    if (SiegePotential && RegimentSiegePotential::IsMapMode(SiegePotential->Mode))
+    {
+        TArray<FBox2D, TInlineAllocator<12>> Used;
+        return PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project);
+    }
+
     auto Used = PaintRegimentMarkers(Geometry, Elements, Layer, Units, Field ? Field->GetSelectedRegimentCard() : 0,
         Field && Field->CanSelectBattleMarker(), Project);
     if (SpellStatuses.IsEmpty() && !SiegePotential)
         return Layer + 3;
-
-    constexpr double Top = 78.0;
-    const double Bottom = Size.Y - (Field->OfficerCommandsOpen() ? 230.0 :
-        Field->GetOfficerControlState().bActive ? 98.0 : 66.0);
     if (SpellStatuses.IsEmpty())
         return PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project);
 

@@ -190,7 +190,7 @@ public:
         FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle& WidgetStyle, bool) const override
     {
         const auto* Battle = Field.Get();
-        if (!Battle || Battle->GetBattleNotices().IsEmpty())
+        if (!Battle || Battle->IsSiegePotentialMapOpen() || Battle->GetBattleNotices().IsEmpty())
             return Layer;
         const auto* World = Battle->GetWorld();
         const auto* Controller = World ? World->GetFirstPlayerController() : nullptr;

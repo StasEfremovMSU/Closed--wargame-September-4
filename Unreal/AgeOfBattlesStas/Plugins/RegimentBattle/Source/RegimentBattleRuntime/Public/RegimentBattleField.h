@@ -514,6 +514,7 @@ public:
     TConstArrayView<FRegimentFieldLine> GetArtilleryLines() const;
     TConstArrayView<FVector> GetArtillerySector() const;
     const RegimentSiegePotential::FView* GetSiegePotentialView() const;
+    bool IsSiegePotentialMapOpen() const;
     TConstArrayView<FRegimentFieldCard> GetRegimentCards() const;
     uint64 GetSelectedRegimentCard() const;
     uint64 GetActiveCrisisRegiment() const;

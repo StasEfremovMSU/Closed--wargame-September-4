@@ -358,7 +358,7 @@ void SRegimentCommandPanel::Tick(const FGeometry& Geometry, const double Current
     SCompoundWidget::Tick(Geometry, CurrentTime, DeltaTime);
     VisibleHints.Reset();
     const auto* Battle = Field.Get();
-    if (!Battle)
+    if (!Battle || Battle->IsSiegePotentialMapOpen())
         return;
 
     const FVector2D Size = Geometry.GetLocalSize();
