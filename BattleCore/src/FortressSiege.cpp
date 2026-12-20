@@ -2300,7 +2300,9 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         // Companies on the main gate road keep their place while the leading files clear it.
         // The wave release still controls when those companies can enter.
         auto *probes = fort.castle_town ? &daykan_probes : nullptr;
-        if (!inside && !gate_company && bow_range == 0.f &&
+        // A large two-door assault has its own ram relief queue. Keep spare
+        // companies available for the light ram if its crew falls at the bend.
+        if ((!court_gate || reserve_gate_company) && !inside && !gate_company && bow_range == 0.f &&
             StageForUncrewedEquipment(world, nav, regiment, entrances, player_regiments))
             continue;
         if (!inside && !gate_company &&
