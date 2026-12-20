@@ -720,13 +720,17 @@ TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a sh
                           .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
     auto &company = *FindRegiment(world, {3});
     company.siege_assault_release = 0;
-    Tick plan_tick = 13;
-    bool waiting_for_recovery = false;
-    SUBCASE("ordinary Hold at a fully screened forward lane") {
+    enum class Movement { Holding, Exhausted, Recovering, PendingYield, BlockedYield };
+    auto movement = Movement::Holding;
+    SUBCASE("ordinary Hold at a fully screened forward lane") {}
+    SUBCASE("march controller exhausted local recovery") { movement = Movement::Exhausted; }
+    SUBCASE("local recovery still in progress") { movement = Movement::Recovering; }
+    SUBCASE("brief wait when the orders first cross") { movement = Movement::PendingYield; }
+    SUBCASE("an allied march has not cleared the lane") { movement = Movement::BlockedYield; }
+    if (movement == Movement::Holding) {
         company.order = Order{.recipient = company.id, .type = OrderType::Hold,
                               .point = {-54.f, 61.f, 0.f}, .status = OrderStatus::Active};
-    }
-    SUBCASE("march controller exhausted local recovery") {
+    } else {
         const Pose old_goal{{-133.f, 2.f, 0.f}, 0.f};
         company.order = Order{.id = {77}, .recipient = company.id, .type = OrderType::MoveTo,
                               .priority = SiegeAssaultPriority - 1, .point = old_goal.position,
@@ -734,30 +738,21 @@ TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a sh
         company.route = {old_goal};
         company.march_lane = MarchLane{.waypoint = old_goal, .goal = old_goal, .order = company.order->id,
                                        .stalled_seconds = MarchLane::StallSeconds,
-                                       .recovery_attempts = MarchLane::MaxAttempts};
-        SUBCASE("local recovery still in progress") {
-            company.march_lane->recovery_attempts = 0;
-            waiting_for_recovery = true;
-        }
-        SUBCASE("an allied march has not cleared the lane") {
+                                       .recovery_attempts = movement == Movement::Exhausted ?
+                                           MarchLane::MaxAttempts : uint8_t{0}};
+        if (movement == Movement::PendingYield || movement == Movement::BlockedYield) {
             blocker.order->type = OrderType::MoveTo;
             blocker.order->point = {-140.f, 2.f, 0.f};
             blocker.route = {{blocker.order->point, 0.f}};
-            company.march_lane->recovery_attempts = 0;
             company.march_lane->yield_to = blocker.id;
-            plan_tick = 213;
-            SUBCASE("brief wait when the orders first cross") {
-                plan_tick = 13;
-                waiting_for_recovery = true;
-            }
         }
     }
-    world.tick = plan_tick;
+    world.tick = movement == Movement::BlockedYield ? 213 : 13;
 
     const FlatNavigationService nav;
     PlanFortressAssault(world, nav);
     const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
-    if (waiting_for_recovery) {
+    if (movement == Movement::Recovering || movement == Movement::PendingYield) {
         CHECK(order == world.pending_orders.end());
         return;
     }
