@@ -5001,16 +5001,23 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                             .Visibility_Lambda([Field] { return RegimentOfficerDisplay::GetMode(Field.Get()) != RegimentOfficerLayout::Mode::Hidden
                                 ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
                             [
-                                SNew(STextBlock).Font(RegimentOfficerDisplay::Heading(18)).ColorAndOpacity(Ink)
+                                SNew(STextBlock).Font(RegimentOfficerDisplay::Heading(16)).ColorAndOpacity(Ink)
                                 .Text_Lambda([Field]
                                 {
                                     if (!Field.IsValid()) return FText::GetEmpty();
                                     const auto& S = Field->GetHudState();
                                     const FText Time = FText::AsCultureInvariant(FString::Printf(TEXT("%02llu:%02llu"),
                                         static_cast<unsigned long long>(S.ElapsedSeconds / 60), static_cast<unsigned long long>(S.ElapsedSeconds % 60)));
-                                    return FText::Format(LOCTEXT("CompactOfficerScore", "{0}   |   {1} {2}   ·   {3} {4}"), Time,
-                                        S.BlueFaction.IsEmpty() ? LOCTEXT("BlueSide","Синие") : S.BlueFaction, FText::AsNumber(S.BlueAlive),
-                                        S.OrangeFaction.IsEmpty() ? LOCTEXT("OrangeSide","Оранжевые") : S.OrangeFaction, FText::AsNumber(S.OrangeAlive));
+                                    const auto ShortSide = [](const FText& Side, const FText& Fallback)
+                                    {
+                                        const FString Label = Side.ToString();
+                                        return Label.IsEmpty() || Label.Len() > 13 ? Fallback : Side;
+                                    };
+                                    const auto BlueSide = ShortSide(S.BlueFaction, LOCTEXT("BlueSide","Синие"));
+                                    const auto OrangeSide = ShortSide(S.OrangeFaction, LOCTEXT("OrangeSide","Оранжевые"));
+                                    return FText::AsCultureInvariant(FString::Printf(TEXT("%s  |  %s %d  ·  %s %d"),
+                                        *Time.ToString(), *BlueSide.ToString(), int32(S.BlueAlive),
+                                        *OrangeSide.ToString(), int32(S.OrangeAlive)));
                                 })
                             ]
                         ]
