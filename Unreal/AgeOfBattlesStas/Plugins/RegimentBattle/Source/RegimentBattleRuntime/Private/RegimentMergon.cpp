@@ -343,7 +343,7 @@ void RegimentMergon::ApplyEpisode(FMissionPreset& Preset)
             const auto& Entry = Preset.Roster[MissionRosterIndex(0, Slot)];
             Place(Preset, 0, Slot + 5, Entry, Reserves[Slot].x, Reserves[Slot].y, Entry.Group, Entry.FormationFiles);
         }
-        constexpr battle::Vec3 Attackers[] = {{42, -39}, {45, 37}, {72, -4}, {82, 24}, {91, -31}, {88, 48}};
+        constexpr battle::Vec3 Attackers[] = {{42, -39}, {45, 53}, {72, -4}, {82, 24}, {91, -31}, {88, 48}};
         for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(Attackers); ++Slot)
         {
             auto& Entry = Preset.Roster[MissionRosterIndex(1, Slot)];

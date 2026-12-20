@@ -387,15 +387,15 @@ FMissionPreset FirstEncounterPreset(const FRegimentEraDefinition& Era)
         Entry.ArrivalSeconds = Arrival;
         Place(Preset, MissionRosterIndex(1, Slot), Entry, X, Y, Group);
     };
-    Ambush(0, {0, 16, 22}, 10.f, -31.f, 1, 11);
+    Ambush(0, {0, 16, 22}, 14.f, -31.f, 1, 11);
     Ambush(1, {23, 0, 18}, 57.f, 0.f, 2, 12);
-    Ambush(2, {0, 17, 21}, 10.f, 31.f, 3, 13);
+    Ambush(2, {0, 17, 21}, 14.f, 31.f, 3, 13);
     Ambush(3, {0, 24}, 24.f, 0.f, 2, 0);
     Ambush(4, {19, 0, 20}, 41.f, -11.f, 2, 0);
     Ambush(5, {19, 0, 20}, 41.f, 11.f, 2, 0);
     for (int32 Rank = 0; Rank < 3; ++Rank)
     {
-        const float X = -10.f - 20.f * Rank;
+        const float X = 2.f - 12.f * Rank;
         Ambush(6 + 2 * Rank, {0, 18, 19}, X, -31.f, 1, 15 + 3 * Rank);
         Ambush(7 + 2 * Rank, {0, 19, 18}, X, 31.f, 3, 16 + 3 * Rank);
     }
