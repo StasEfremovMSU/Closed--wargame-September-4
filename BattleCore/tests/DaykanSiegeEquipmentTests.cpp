@@ -173,12 +173,17 @@ TEST_CASE("fortress.Daykan supplied bows close on a wall archer while a ladder c
             if (unit.regiment == RegimentId{2})
                 unit.pose.position.y = -20.f;
     }
+    SUBCASE("the rear line has to work around an obstruction before it can shoot") {
+        scenario.regiments[2].formation.columns = 4;
+        scenario.regiments[2].formation.spacing_m = 1.f;
+        scenario.obstacles.push_back({-95.f, -54.f, -91.f, -38.f, false, TerrainFeature::River});
+    }
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
     auto &world = created.value;
     FlatNavigationService nav;
     bool shot = false;
-    for (unsigned tick = 0; tick < 460 && !shot; ++tick) {
+    for (unsigned tick = 0; tick < 620 && !shot; ++tick) {
         REQUIRE(Step(world, {}, {}, nav));
         shot = std::ranges::any_of(world.events, [&](const BattleEvent &event) {
             return event.kind == EventKind::AttackLaunched && event.projectile &&
@@ -226,6 +231,38 @@ TEST_CASE("fortress.Daykan supplied rear bows bypass their occupied staging stat
     CHECK(order->type == OrderType::MoveTo);
     CHECK(order->point != screen.pose.position);
     CHECK(order->point.x > scenario.regiments[2].pose.position.x);
+}
+
+TEST_CASE("fortress.Daykan bows hold their station immediately after an approach finishes") {
+    auto scenario = DaykanSiege();
+    scenario.regiments[2].pose.position = {-108.f, -88.f, 0.f};
+    scenario.regiments[2].formation.columns = 4;
+    scenario.regiments[2].formation.spacing_m = 1.f;
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{3})
+            unit.pose = scenario.regiments[2].pose;
+
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    FlatNavigationService nav;
+    world.tick = 3;
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, RegimentId{3}, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    REQUIRE(order->type == OrderType::MoveTo);
+    auto &regiment = *FindRegiment(world, {3});
+    regiment.order = *order;
+    regiment.order->status = OrderStatus::Completed;
+    regiment.pose.position = order->point;
+    world.pending_orders.erase(order);
+
+    world.tick = 11;
+    PlanFortressAssault(world, nav);
+    const auto hold = std::ranges::find(world.pending_orders, RegimentId{3}, &Order::recipient);
+    REQUIRE(hold != world.pending_orders.end());
+    CHECK(hold->type == OrderType::HoldLine);
+    CHECK(hold->point == regiment.pose.position);
 }
 
 TEST_CASE("fortress.Daykan the two siege tower rooftop archers shoot with empty quivers") {
