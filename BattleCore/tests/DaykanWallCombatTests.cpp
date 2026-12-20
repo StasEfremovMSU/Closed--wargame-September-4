@@ -508,17 +508,15 @@ TEST_CASE("fortress.Daykan a deployed tower feeder uses the open outer gate when
     CHECK(through_gate);
 }
 
-TEST_CASE("fortress.Daykan landing infantry descends toward the ward and resumes a saved route") {
-    auto scenario = DaykanWall({-36.f, -35.f, 0.f});
+TEST_CASE("fortress.Daykan landing infantry descends when the nearest wall enemy is seven sections away") {
+    auto scenario = DaykanWall({-50.f, -25.f, 4.8f});
     scenario.units.front().speed = 0.f;
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
     auto &world = created.value;
     auto &attacker = *FindUnit(world, {2});
     attacker.pose.position = {-50.f, -60.f, 4.8f};
-    for (uint32_t id = 1; id <= world.siege_segments.size(); ++id)
-        if (world.scenario.siege_segments[id - 1].kind != SiegeSegmentKind::Wall)
-            REQUIRE(DamageSiegeSegment(world, id, attacker.id, SiegeGateHits));
+    REQUIRE(FortressDeckMeleePath(world, attacker.pose.position, scenario.units.front().pose.position));
     FlatNavigationService nav;
     REQUIRE(Step(world, {}, {}, nav));
     REQUIRE(attacker.fortress_descending);

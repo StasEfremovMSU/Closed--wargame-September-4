@@ -1023,7 +1023,8 @@ public:
     }
 
     DeckDestination ChooseRoute(Vec3 from, float radius, const std::vector<DeckDestination> *descent,
-                                const DeckAdvance *ranked = nullptr, std::optional<size_t> blocked = {}) const {
+                                const DeckAdvance *ranked = nullptr, std::optional<size_t> blocked = {},
+                                std::span<const UnitState *const> unavailable = {}) const {
         const auto &route = descent ? *descent : ranked ? ranked->route : Advance();
         DeckDestination best;
         float cost = NoRoute;
@@ -1072,7 +1073,8 @@ public:
                 for (const auto point : ranked->posts)
                     consider(point);
             for (const auto *unit : ranked ? ranked->targets : garrison_)
-                consider(unit->pose.position, unit);
+                if (std::ranges::find(unavailable, unit) == unavailable.end())
+                    consider(unit->pose.position, unit);
         }
         for (size_t i = 0; i < ends_.size(); ++i) {
             if (route[i].distance == NoRoute || on_ground != OnGround(ends_[i]) || blocked == i)
@@ -1118,39 +1120,62 @@ public:
                 radius + bodies.Radius(*enemy));
             if (gap <= reach && std::pair{gap, enemy->id} <
                     std::pair{contact.distance, contact.enemy ? contact.enemy->id : UnitId{}} &&
-                UnitTeam(world_, *enemy) == fort_.defending_team && SameDeck(from, point)) {
+                UnitTeam(world_, *enemy) == fort_.defending_team && std::abs(from.z - point.z) <= EndpointTolerance &&
+                SameDeck(from, point)) {
                 contact = {point, gap, false};
                 contact.enemy = enemy;
             }
         }
         if (contact.enemy)
             return contact;
-        for (const auto &tier : *rampart_) {
+        const auto descent = Choose(from, radius, true);
+        const float local_gate_reach = 5.f * fort_.wall_half_thickness / .8f;
+        const bool at_deck = SameDeck(from, from);
+        const auto near_gate = [&](Vec3 center) {
+            return SameDeck(from, center) || std::ranges::any_of(links_, [&](const DeckLink &link) {
+                return link.connected && SameDeck(link.upper, center) &&
+                    (OnClimb(link, from) || (Distance(from, link.lower) <= local_gate_reach &&
+                                             SameDeck(from, link.lower)));
+            });
+        };
+        for (size_t rank = 0; rank < rampart_->size(); ++rank) {
+            const auto &tier = (*rampart_)[rank];
             if (tier.targets.empty() && tier.posts.empty())
                 continue;
-            auto goal = ChooseRoute(from, radius, nullptr, &tier);
-            if (goal.departure && ReserveClimb(bodies, unit, radius, goal).distance == NoRoute)
-                goal = ChooseRoute(from, radius, nullptr, &tier, goal.departure);
-            if (goal.distance == NoRoute)
+            // Capturing a neighboring gate takes precedence. A distant gate
+            // should not turn a landing party away from an open ward entrance
+            // or a fight on its own stretch of curtain.
+            if (rank == 0 && (descent.distance != NoRoute || !garrison_.empty()) &&
+                std::ranges::none_of(tier.posts, near_gate))
                 continue;
-            if (goal.enemy) {
-                if (const auto open = SpreadDeckEngagement(unit, radius, goal, bodies, claims))
-                    return *open;
-                continue;
+            std::vector<const UnitState *> unavailable;
+            for (;;) {
+                auto goal = ChooseRoute(from, radius, nullptr, &tier, {}, unavailable);
+                if (goal.departure && ReserveClimb(bodies, unit, radius, goal).distance == NoRoute)
+                    goal = ChooseRoute(from, radius, nullptr, &tier, goal.departure, unavailable);
+                if (goal.distance == NoRoute ||
+                    (rank != 0 && at_deck && descent.distance != NoRoute && goal.distance > descent.distance))
+                    break;
+                if (goal.enemy) {
+                    if (const auto open = SpreadDeckEngagement(unit, radius, goal, bodies, claims))
+                        return *open;
+                    unavailable.push_back(goal.enemy);
+                    continue;
+                }
+                const auto gate = std::ranges::find(topology_->gates, goal.point,
+                    [](const auto &entry) { return entry.second.center; });
+                if (gate != topology_->gates.end() && SameDeck(from, goal.point)) {
+                    if (const auto post = SpreadGatehouse(unit, radius, bodies, claims, gate->first, gate->second))
+                        return *post;
+                    break;
+                }
+                if (!goal.climbing) {
+                    const auto end = std::ranges::find(ends_, goal.point);
+                    if (end != ends_.end())
+                        ++rampart_approach_[end - ends_.begin()];
+                }
+                return goal;
             }
-            const auto gate = std::ranges::find(topology_->gates, goal.point,
-                [](const auto &entry) { return entry.second.center; });
-            if (gate != topology_->gates.end() && SameDeck(from, goal.point)) {
-                if (const auto post = SpreadGatehouse(unit, radius, bodies, claims, gate->first, gate->second))
-                    return *post;
-                continue;
-            }
-            if (!goal.climbing) {
-                const auto end = std::ranges::find(ends_, goal.point);
-                if (end != ends_.end())
-                    ++rampart_approach_[end - ends_.begin()];
-            }
-            return goal;
         }
         return {};
     }
@@ -1326,6 +1351,10 @@ private:
         DeckDestination best;
         const auto from = unit.pose.position;
         for (const auto point : GatehouseGuardPosts(world_, gate, roof)) {
+            if (std::ranges::any_of(guards_, [&](const GateGuard &guard) {
+                    return guard.id != unit.id && guard.point == point;
+                }))
+                continue;
             const float distance = Distance(from, point);
             if (distance < best.distance && SameDeck(from, point) &&
                 OpenRampartSeat(unit, radius, point, bodies, claims))

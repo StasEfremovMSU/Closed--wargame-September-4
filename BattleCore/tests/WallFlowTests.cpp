@@ -212,8 +212,8 @@ TEST_CASE("fortress.wall_flow Daykan follows the wall toward a distant defender 
 }
 
 TEST_CASE("fortress.wall_flow a connected gatehouse outranks garrison positions on either side") {
-    const Vec3 start{-50.f, -30.f, 4.8f};
-    const Vec3 defender{-50.f, -38.f, 4.8f};
+    const Vec3 start{-50.f, -26.f, 4.8f};
+    const Vec3 defender{-50.f, -31.f, 4.8f};
     auto scenario = WallFlow(MarchTerrain::EasternDaykan, start, defender);
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
@@ -273,6 +273,7 @@ TEST_CASE("fortress.wall_flow a reachable ballista tower outranks a nearer arche
     battery.id = {3};
     battery.pose.position = battery_post;
     battery.platform = BattlePlatform::Ballista;
+    battery.ranged_weapon = RangedWeapon::None;
     scenario.units.push_back(battery);
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
