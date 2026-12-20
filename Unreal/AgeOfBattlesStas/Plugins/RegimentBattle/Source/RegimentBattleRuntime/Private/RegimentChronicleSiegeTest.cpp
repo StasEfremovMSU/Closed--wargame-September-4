@@ -465,9 +465,144 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             Unit.platform == BattlePlatform::None && EffectiveMonsterKind(Unit) == MonsterKind::None;
     };
     std::vector<Vec3> Gates;
+    struct FGateSample
+    {
+        Vec3 Point;
+        bool Attacker;
+    };
+    struct FGateProgress
+    {
+        uint32 Segment;
+        Vec3 Center;
+        bool CrossesX;
+        float Inward, HalfDepth, HalfWidth;
+        Tick Opened = 0, FirstCrossing = 0, LastCrossing = 0;
+        Tick Sampled = 0, StallStart = 0;
+        TMap<uint64, FGateSample> Previous;
+        TSet<uint64> Entrants;
+        int32 Crossings = 0, PeakQueue = 0, PeakStagnant = 0;
+        int32 PeakMelee = 0, PeakScreened = 0, PeakUnscreened = 0;
+        std::vector<std::pair<Tick, Tick>> Stalls;
+
+        float Depth(Vec3 Point) const
+        {
+            return Inward * (CrossesX ? Point.x - Center.x : Point.y - Center.y);
+        }
+
+        float Lateral(Vec3 Point) const
+        {
+            return CrossesX ? Point.y - Center.y : Point.x - Center.x;
+        }
+    };
+    std::vector<FGateProgress> GateProgress;
     for (uint32 Id = 1; Id <= World.siege_segments.size(); ++Id)
         if (World.scenario.siege_segments[Id - 1].kind != SiegeSegmentKind::Wall)
-            Gates.push_back(SiegeSegmentAimPoint(World, Id));
+        {
+            const auto Center = SiegeSegmentAimPoint(World, Id);
+            Gates.push_back(Center);
+            const auto& Bounds = World.scenario.siege_segments[Id - 1].bounds;
+            const float X = Bounds.max_x - Bounds.min_x;
+            const float Y = Bounds.max_y - Bounds.min_y;
+            const bool CrossesX = X < Y;
+            const bool InwardPositive = CrossesX ? Center.x < Fort.center.x : Center.y < Fort.center.y;
+            GateProgress.push_back({Id, Center, CrossesX, InwardPositive ? 1.f : -1.f,
+                0.5f * FMath::Min(X, Y), 0.5f * FMath::Max(X, Y)});
+        }
+
+    constexpr Tick GateSamplePeriod = 10;
+    TMap<uint64, Tick> LastMelee;
+    const auto SampleGates = [&]()
+    {
+        for (auto& Gate : GateProgress)
+        {
+            if (!Gate.Opened)
+                continue;
+            TMap<uint64, FGateSample> Nearby;
+            int32 Crossings = 0, Queue = 0, Stagnant = 0, Melee = 0, Screened = 0, Unscreened = 0;
+            for (const auto& Unit : World.units)
+            {
+                const auto Point = Unit.pose.position;
+                const float Depth = Gate.Depth(Point);
+                const float Lane = Gate.Lateral(Point);
+                if (FMath::Abs(Depth) > Gate.HalfDepth + 10.f || FMath::Abs(Lane) > Gate.HalfWidth + 3.f ||
+                    FMath::Abs(Point.z - Fort.center.z) > 1.f || !Foot(Unit))
+                    continue;
+                const bool Attacker = IsSiegeAttacker(World, UnitTeam(World, Unit));
+                Nearby.Add(Unit.id.value, FGateSample{Point, Attacker});
+                if (!Attacker)
+                    continue;
+                Queue += Depth < 0.f && Depth >= -Gate.HalfDepth - 6.f &&
+                    FMath::Abs(Lane) <= Gate.HalfWidth + 1.f;
+                const auto* Previous = Gate.Previous.Find(Unit.id.value);
+                if (!Previous)
+                    continue;
+                const float Before = Gate.Depth(Previous->Point);
+                if (Before <= 0.f && Depth > 0.f)
+                {
+                    const float CrossingLane = FMath::Lerp(Gate.Lateral(Previous->Point), Lane, -Before / (Depth - Before));
+                    if (FMath::Abs(CrossingLane) <= Gate.HalfWidth)
+                    {
+                        ++Crossings;
+                        Gate.Entrants.Add(Unit.id.value);
+                    }
+                }
+            }
+            for (const auto& Entry : Nearby)
+            {
+                const auto Point = Entry.Value.Point;
+                const float Depth = Gate.Depth(Point);
+                const float Lane = Gate.Lateral(Point);
+                const auto* Previous = Gate.Previous.Find(Entry.Key);
+                if (!Entry.Value.Attacker || !Previous || FMath::Abs(Depth) > Gate.HalfDepth + 2.f ||
+                    FMath::Abs(Lane) > Gate.HalfWidth || GroundDistance(Previous->Point, Point) >= 0.15f)
+                    continue;
+                ++Stagnant;
+                const Tick* LastStrike = LastMelee.Find(Entry.Key);
+                if (LastStrike && World.tick - *LastStrike <= 20)
+                {
+                    ++Melee;
+                    continue;
+                }
+                bool bAllyAhead = false;
+                for (const auto& Other : Nearby)
+                {
+                    const float Ahead = Gate.Depth(Other.Value.Point) - Depth;
+                    if (Other.Value.Attacker && Ahead > 0.f && Ahead <= 1.5f &&
+                        FMath::Abs(Gate.Lateral(Other.Value.Point) - Lane) <= 0.65f)
+                    {
+                        bAllyAhead = true;
+                        break;
+                    }
+                }
+                Screened += bAllyAhead;
+                Unscreened += !bAllyAhead;
+            }
+            Gate.Crossings += Crossings;
+            if (Crossings)
+            {
+                if (!Gate.FirstCrossing)
+                    Gate.FirstCrossing = World.tick;
+                Gate.LastCrossing = World.tick;
+            }
+            Gate.PeakQueue = FMath::Max(Gate.PeakQueue, Queue);
+            Gate.PeakStagnant = FMath::Max(Gate.PeakStagnant, Stagnant);
+            Gate.PeakMelee = FMath::Max(Gate.PeakMelee, Melee);
+            Gate.PeakScreened = FMath::Max(Gate.PeakScreened, Screened);
+            Gate.PeakUnscreened = FMath::Max(Gate.PeakUnscreened, Unscreened);
+            if (Gate.Sampled && Queue >= 3 && !Crossings)
+            {
+                if (!Gate.StallStart)
+                    Gate.StallStart = Gate.Sampled;
+            }
+            else if (Gate.StallStart)
+            {
+                Gate.Stalls.emplace_back(Gate.StallStart, Gate.Sampled);
+                Gate.StallStart = 0;
+            }
+            Gate.Sampled = World.tick;
+            Gate.Previous = MoveTemp(Nearby);
+        }
+    };
 
     std::vector<Vec3> Equipment;
     for (const auto& Device : World.siege_equipment)
@@ -848,8 +983,21 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
                 ++Failure.Count;
             }
         }
+        bool bGateOpened = false;
         for (const auto& Event : World.events)
         {
+            if (Event.kind == EventKind::SiegeBreached)
+                for (auto& Gate : GateProgress)
+                    if (Gate.Segment == Event.siege_segment && !Gate.Opened)
+                    {
+                        Gate.Opened = World.tick;
+                        bGateOpened = true;
+                    }
+            if (Event.kind == EventKind::AttackLaunched && !Event.projectile && Event.source && Event.target)
+            {
+                LastMelee.Add(Event.source.value, World.tick);
+                LastMelee.Add(Event.target.value, World.tick);
+            }
             if (Event.kind != EventKind::CommandRejected && Event.kind != EventKind::DecisionTrace &&
                 (Event.kind != EventKind::AttackLaunched || !Event.projectile))
                 continue;
@@ -880,6 +1028,9 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
         if (World.tick % 20 == 0 || World.tick == Deadline || World.outcome != BattleOutcome::Running)
             SampleMovement();
+        if (bGateOpened || World.tick % GateSamplePeriod == 0 || World.tick == Deadline ||
+            World.outcome != BattleOutcome::Running)
+            SampleGates();
 
         for (size_t Index = 0; Index < Tracks.size(); ++Index)
         {
@@ -921,6 +1072,26 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
                     Track.Attackers.Add(Event.source.value);
             }
         }
+    }
+
+    AddInfo(TEXT("Daykan gate samples every 10 ticks: inward crossings interpolate the ground-level opening plane. Queued means at least three foot attackers on the approach. Stagnant means under 0.15 m of motion at the mouth, with melee launches in the previous 20 ticks or a nearby ally ahead reported separately."));
+    for (auto& Gate : GateProgress)
+    {
+        if (Gate.StallStart)
+            Gate.Stalls.emplace_back(Gate.StallStart, Gate.Sampled);
+        FString Intervals;
+        Tick Longest = 0;
+        for (const auto& [Start, End] : Gate.Stalls)
+        {
+            Longest = FMath::Max(Longest, End - Start);
+            if (End - Start >= 20)
+                Intervals += FString::Printf(TEXT("%s%llu-%llu"), Intervals.IsEmpty() ? TEXT("") : TEXT(","), Start, End);
+        }
+        AddInfo(FString::Printf(
+            TEXT("Daykan gate %u (%.1f,%.1f) opened=%llu inward=%d unique=%d first=%llu last=%llu peakQueue=%d peakStagnant=%d peakMelee=%d peakAllyScreen=%d peakUnscreened=%d longestQueuedNoFlow=%llu noFlowAtLeast20=%s"),
+            Gate.Segment, Gate.Center.x, Gate.Center.y, Gate.Opened, Gate.Crossings, Gate.Entrants.Num(),
+            Gate.FirstCrossing, Gate.LastCrossing, Gate.PeakQueue, Gate.PeakStagnant, Gate.PeakMelee,
+            Gate.PeakScreened, Gate.PeakUnscreened, Longest, Intervals.IsEmpty() ? TEXT("-") : *Intervals));
     }
 
     AddInfo(FString::Printf(
