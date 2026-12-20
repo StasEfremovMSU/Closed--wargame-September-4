@@ -318,6 +318,37 @@ TEST_CASE("navigation.a_reached_waypoint_does_not_interrupt_an_allied_traffic_re
     CHECK(marching.waypoint == marching.route.size());
 }
 
+TEST_CASE("navigation.a_local_allied_detour_rejoins_diagonally_when_there_is_room") {
+    auto scenario = test::Duel();
+    scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose = {{-3.f, 0.f, 0.f}, 0.f};
+    scenario.regiments[1].pose = {};
+    scenario.regiments[1].team = 0;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &marching = world.regiments.front();
+    const auto &ally = world.regiments.back();
+    const Pose finish{{10.f, 0.f, 0.f}, 0.f};
+    marching.ai_action = OrderType::MoveTo;
+    marching.route = {finish};
+
+    bool diagonal_rejoin = false;
+    for (unsigned tick = 0; tick < 240 && marching.waypoint < marching.route.size(); ++tick) {
+        AdvanceFormations(world, .05f);
+        CHECK_FALSE(RectanglesOverlap(marching.pose, Footprint(marching), ally.pose, Footprint(ally)));
+        if (const auto &lane = marching.march_lane; lane && lane->detour.size() == 3) {
+            const auto leg = lane->detour.back() - lane->detour[1];
+            diagonal_rejoin |= leg.x > .1f && std::abs(leg.y) > .1f;
+        }
+    }
+    CHECK(marching.pose == finish);
+    CHECK(marching.waypoint == marching.route.size());
+    CHECK(diagonal_rejoin);
+}
+
 TEST_CASE("navigation.a_cut_off_soldier_rejoins_around_an_allied_column") {
     bool walled = false;
     SUBCASE("the soldier can rejoin") {}
