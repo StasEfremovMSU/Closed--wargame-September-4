@@ -54,18 +54,15 @@ float3 Grey = pow(max(.001, Luma), 1.12) * Tone * float3(1.03, 1.02, .99);
 Grey *= .76 + .31 * Mineral + .33 * Chips;
 Grey *= lerp(.69, 1.04, smoothstep(.17, .58, Runoff));
 
-float MossBank = Weathering.Filtered(P.xy * .005 + 37.0);
-// Groundwater stains exposed foundations, with denser growth sheltered by the joints.
-float Reach = 83.0 + 175.0 * MossBank + 59.0 * (Chips - .5);
-float Wet = 1.0 - smoothstep(-90.0, Reach + 45.0, P.z);
-float Moss = Wet * smoothstep(.26, .77, .70 * Mineral + .30 * Chips);
+// Groundwater darkens the existing masonry and collects in the recessed joints.
+float Ground = Weathering.Filtered(P.xy * .006 + 37.0);
+float Wet = 1.0 - smoothstep(-130.0, 130.0 + 110.0 * Ground, P.z);
 float Joint = 1.0 - smoothstep(.11, .33, Luma);
-Moss = saturate(Moss * (1.0 + .48 * Joint));
-float3 MossColor = lerp(float3(.038, .046, .022), float3(.110, .118, .045), Chips);
-Grey *= 1.0 - .29 * Wet;
-Grey = lerp(Grey, MossColor * (.58 + .42 * saturate(Luma * 3.0)), .88 * Moss);
+float Mottle = Weathering.Filtered(Face * float2(.071, .095) + 109.0);
+float Darkening = .22 + .035 * Mottle + Joint * (.07 + .065 * Mottle);
+Grey *= (1.0 - Wet * Darkening) * lerp(float3(1.0, 1.0, 1.0), float3(.95, .96, 1.0), Wet);
 
-return float4(Grey, clamp(lerp(Roughness, .66, Wet) + .11 * Moss, .49, .99));
+return float4(Grey, clamp(lerp(Roughness, min(Roughness, .72), .55 * Wet), .49, .99));
 """
 
 
