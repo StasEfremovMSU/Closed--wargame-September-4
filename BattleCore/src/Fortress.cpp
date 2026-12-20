@@ -2,6 +2,7 @@
 #include "Fortress.h"
 #include "FortressBodies.h"
 #include "LocalMelee.h"
+#include "MagicRules.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
@@ -640,6 +641,11 @@ bool OnClimb(const DeckLink &link, Vec3 point) {
         (near_segment(path[0], path[1]) || near_segment(path[1], path[2]) || near_segment(path[2], path[3]));
 }
 
+bool OnSurvivingRampartLadder(const World &world, const DeckLink &link, Vec3 point) {
+    return link.lower.z > world.scenario.fortress->center.z && OnClimb(link, point) &&
+        (link.connected || ShareFortressDeck(world, link.upper, link.upper));
+}
+
 struct DeckAdvance {
     std::vector<const UnitState *> targets;
     std::vector<DeckDestination> route;
@@ -892,11 +898,21 @@ public:
             return false;
         if (post.fire_discipline == FireDiscipline::Cease || IsFireDesignation(post.fire_directive.mode))
             return true;
-        if (contact && contact->DaggerDrawn(unit))
+        if (attackers_.empty() || (contact && contact->DaggerDrawn(unit)))
             return false;
         const auto range = MaxProjectileRange(world_, unit, post.fire_discipline);
+        const auto from = unit.pose.position;
+        const auto forward = Forward(unit.archer ? unit.slot.yaw : unit.pose.yaw);
         return std::ranges::any_of(bodies.Nearby(unit.pose.position, range), [&](const UnitState *enemy) {
-            return IsSiegeAttacker(world_, UnitTeam(world_, *enemy)) &&
+            if (!IsSiegeAttacker(world_, UnitTeam(world_, *enemy)))
+                return false;
+            const auto point = enemy->pose.position;
+            const Vec3 offset{point.x - from.x, point.y - from.y, 0.f};
+            // Match AssessLane: a foot shooter covers a 55-degree half-arc,
+            // except that Daykan archers can turn to an enemy on their own deck.
+            constexpr float InfantryArcCosine = .5735764f;
+            const bool in_arc = Dot(forward, offset) + .00001f >= Length(offset) * InfantryArcCosine;
+            return (in_arc || (unit.archer && SameDeck(from, point))) &&
                 CanAimAt(unit, *enemy, post.fire_discipline, contact);
         });
     }
@@ -1200,6 +1216,23 @@ public:
         const auto advance = DeckAdvance{{}, RouteToDeck({}, nullptr, std::span(&point, 1)), {point}};
         auto goal = ChooseRoute(from, radius, nullptr, &advance);
         return OnGround(goal.point) ? DeckDestination{} : goal;
+    }
+
+    DeckDestination RecoverDamagedRampartLadder(Vec3 from) const {
+        if (SameDeck(from, from))
+            return {};
+        for (size_t i = 0; i < links_.size(); ++i) {
+            const auto &link = links_[i];
+            if (link.connected || !OnSurvivingRampartLadder(world_, link, from))
+                continue;
+            if (!link.roof_lip)
+                return {link.upper, Distance(from, link.upper), true};
+            std::vector<DeckDestination> route(ends_.size());
+            route[2 * i + 1] = {link.upper, 0.f, false};
+            if (const auto recovery = FollowRoofLadder(from, i, route, true))
+                return *recovery;
+        }
+        return {};
     }
 
     DeckDestination ChooseRelief(const UnitState &unit, float radius, const FortressBodies &bodies,
@@ -1530,6 +1563,7 @@ private:
             (!contact || contact->RangedTargetAllowed(enemy, shooter.skirmisher)) &&
             !EvaluateTerrainShot(from, point, world_.scenario.obstacles).blocked &&
             FortressAllowsShot(world_, from, point) &&
+            !MagicBlocksShot(world_, from, point) &&
             (!world_.scenario.hill || HillHasLineOfSight(*world_.scenario.hill, from, point));
     }
 
@@ -1686,7 +1720,8 @@ private:
     }
 
     std::optional<DeckDestination> FollowRoofLadder(Vec3 from, size_t index,
-                                                    const std::vector<DeckDestination> &route) const {
+                                                    const std::vector<DeckDestination> &route,
+                                                    bool recover_to_roof = false) const {
         const auto &link = links_[index];
         const auto horizontal = [](Vec3 offset) { return std::hypot(offset.x, offset.y); };
         if (from.z < link.lower.z || from.z > link.roof_lip->front().z ||
@@ -1724,7 +1759,7 @@ private:
 
         const size_t lower = 2 * index, upper = lower + 1;
         const float descend = climbed + route[lower].distance;
-        const float ascend = link.connected ? remaining + route[upper].distance : NoRoute;
+        const float ascend = link.connected || recover_to_roof ? remaining + route[upper].distance : NoRoute;
         if (std::min(ascend, descend) >= NoRoute)
             return DeckDestination{};
         const bool go_up = ascend < descend;
@@ -2139,14 +2174,21 @@ void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBo
         auto &unit = *FindUnit(world, id);
         if (!IsDaykanWallPost(world, unit, &post) || !unit.alive || unit.speed <= 0.f ||
             unit.control != ControlMode::FormationControlled || world.controlled == id || unit.time_skiff ||
-            unit.troop == UnitTroop::Mounted || IsSiegeEquipmentCrew(world, id) ||
-            routes.CoveringRampart(unit, post, bodies, contact))
+            unit.troop == UnitTroop::Mounted || IsSiegeEquipmentCrew(world, id))
             continue;
         const auto from = unit.pose.position;
         const auto station = unit.slot.position;
         if (routes.OnGround(from))
             continue;
         const auto radius = CourtyardBodyRadius(post, unit, contact);
+        const auto recovery = routes.RecoverDamagedRampartLadder(from);
+        if (recovery.distance != NoRoute) {
+            MoveCourtyardFile(world, bodies, unit, routes.ReserveClimb(bodies, unit, radius, recovery), radius, dt,
+                              contact);
+            continue;
+        }
+        if (routes.CoveringRampart(unit, post, bodies, contact))
+            continue;
         const bool at_home = WithinDaykanWallPost(world, station, from);
         const UnitState *threat = nullptr;
         float nearest = NoRoute;
@@ -2211,7 +2253,7 @@ bool IsDaykanRampartPosition(const World &world, Vec3 point) {
     return fort && fort->castle_town && point.z > fort->center.z &&
         (ShareFortressDeck(world, point, point) ||
             std::ranges::any_of(GetDeckTopology(world)->links, [&](const DeckLink &link) {
-                return link.connected && link.lower.z > fort->center.z && OnClimb(link, point);
+                return OnSurvivingRampartLadder(world, link, point);
             }));
 }
 
