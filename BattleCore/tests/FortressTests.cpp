@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "../src/Fortress.h"
 #include "JsonBindings.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
@@ -1109,6 +1110,74 @@ TEST_CASE("fortress.Palaepaphos stages four assault ladders across distinct appr
     const auto reloaded = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
     REQUIRE(reloaded);
     CHECK(StateHash(reloaded.value) == StateHash(world));
+}
+
+TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer gate") {
+    bool active_transit = false;
+    bool protected_blocker = false;
+    SUBCASE("a company cannot start its passage") {}
+    SUBCASE("a company stops during its passage") { active_transit = true; }
+    SUBCASE("a player-controlled blocker keeps their position") {
+        active_transit = protected_blocker = true;
+    }
+    constexpr MarchField field{360, 260};
+    constexpr auto terrain = MarchTerrain::EasternDaykan;
+    auto scenario = test::Duel();
+    scenario.fortress = MarchFortressLayout(field, terrain);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.obstacles = MarchObstacles(terrain, field);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    auto &defenders = scenario.regiments.front();
+    defenders.pose.position = {90.f, -50.f, 0.f};
+    defenders.speed = 0.f;
+    auto &attackers = scenario.regiments.back();
+    attackers.pose = {{-57.f, -20.f, 0.f}, 0.f};
+    attackers.formation.body_radius_m = .72f;
+    scenario.units[0].pose = defenders.pose;
+    scenario.units[0].speed = 0.f;
+    scenario.units[1].pose = attackers.pose;
+    UnitSpec blocker;
+    blocker.id = {3};
+    blocker.pose.position = {-50.f, -20.f, 0.f};
+    blocker.independent_team = 1;
+    blocker.speed = 0.f;
+    scenario.units.push_back(blocker);
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, SiegeGateHits));
+    auto &company = *FindRegiment(world, {2});
+    if (active_transit) {
+        company.order = Order{.id = {world.next_order_id++}, .recipient = company.id,
+                              .type = OrderType::MoveTo, .priority = SiegeAssaultPriority,
+                              .point = {-42.f, -20.f, 0.f}, .status = OrderStatus::Active};
+        company.fortress_transit = FortressTransit{.segment = gate, .order = company.order->id,
+            .entry = {-54.f, -20.f, 0.f}, .exit = {-46.f, -20.f, 0.f},
+            .destination = {{-42.f, -20.f, 0.f}, 0.f}, .best_remaining_m = 100.f};
+    }
+    if (protected_blocker)
+        REQUIRE(AcquireControl(world, blocker.id) == Status::Ok);
+    const GridNavigationService nav(world.scenario.obstacles, .8f, 151, 151, {-100.f, -60.f, 0.f});
+    for (unsigned tick = 0; tick < 25; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindUnit(world, blocker.id)->pose == blocker.pose);
+    if (!active_transit)
+        CHECK_FALSE(company.fortress_transit);
+    for (unsigned tick = 25; tick < 260 && FindUnit(world, {2})->pose.position.x < -48.f; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CAPTURE(FindUnit(world, {2})->pose.position.x);
+    CAPTURE(FindUnit(world, blocker.id)->pose.position.x);
+    CAPTURE(FindUnit(world, blocker.id)->pose.position.y);
+    if (protected_blocker) {
+        CHECK(FindUnit(world, blocker.id)->pose == blocker.pose);
+        CHECK(FindUnit(world, {2})->pose.position.x < -50.f);
+    } else {
+        CHECK(Distance(FindUnit(world, blocker.id)->pose.position, blocker.pose.position) > .5f);
+        CHECK(FindUnit(world, {2})->pose.position.x >= -48.f);
+    }
 }
 
 TEST_CASE("fortress.two infantry companies clear the Palaepaphos gate in turn") {
