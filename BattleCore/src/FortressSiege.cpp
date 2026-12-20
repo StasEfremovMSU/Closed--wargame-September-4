@@ -1820,7 +1820,8 @@ bool StageForSiegeEquipment(World &world, const NavigationService &nav, const Re
 
 bool StageRearDaykanCompany(World &world, const NavigationService &nav, const RegimentState &regiment,
                             std::span<const AssaultEntrance> entrances, std::span<const EquipmentRelief> reliefs,
-                            const std::set<RegimentId> &players, unsigned &route_probes) {
+                            std::span<const unsigned> equipment_queues, const std::set<RegimentId> &players,
+                            unsigned &route_probes) {
     const auto &fort = *world.scenario.fortress;
     const auto start = regiment.pose.position;
     if (!fort.castle_town || InDaykanOuterCurtain(fort, start) || regiment.melee_engaged ||
@@ -1867,9 +1868,11 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
         if (distance <= 120.f && Dot(offset, Forward(peak.yaw)) > 0.f)
             objectives.emplace_back(distance - credit, peak);
     };
-    for (const auto &entrance : entrances)
-        if (entrance.outer)
+    for (size_t index = 0; index < entrances.size(); ++index) {
+        const auto &entrance = entrances[index];
+        if (entrance.outer && (entrance.segment || equipment_queues[index] < LadderQueueCapacity))
             look(entrance.approach, AssaultPotential(fort, entrance));
+    }
     for (const auto &relief : reliefs)
         if (CanFollowEquipment(world, regiment, relief, players, true))
             look(relief.peak, AssaultDistanceCredit(fort, relief.strength));
@@ -2854,7 +2857,8 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
     const auto entrances = AssaultEntrances(world);
     const auto reliefs = EquipmentReliefs(world);
     unsigned equipment_route_probes = 4;
-    auto equipment_queues = world.tick % 10 == 0 ? EquipmentApproachQueues(world, entrances) : std::vector<unsigned>{};
+    auto equipment_queues = fort.castle_town || world.tick % 10 == 0
+        ? EquipmentApproachQueues(world, entrances) : std::vector<unsigned>{};
     CommitAssaultWaves(world, candidates, entrances);
     ReplaceSpentBows(world, nav, candidates);
     const auto lining_up = [&](const RegimentState &regiment) {
@@ -2990,11 +2994,14 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
                 if (!HasEntrance(fort, regiment, entrance) ||
                     (entrance.segment && occupied_breaches.contains(entrance.segment)))
                     return false;
-                // The rear feeder stops outside the short approach range.
-                // Daykan's ladders can already accept a company at that depth.
-                if (probes && NearDaykanEntrance(fort, regiment, entrance))
+                if (probes && entrance.segment)
+                    return NearDaykanEntrance(fort, regiment, entrance);
+                if (EntranceDistance(regiment, entrance.approach.position) <= 22.f)
                     return true;
-                return (!probes || !entrance.segment) && EntranceDistance(regiment, entrance.approach.position) <= 22.f;
+                // Daykan's ladders can take over at feeder depth while they
+                // still have space for another company.
+                return probes && equipment_queues[&entrance - entrances.data()] < LadderQueueCapacity &&
+                    NearDaykanEntrance(fort, regiment, entrance);
             });
         if (at_entrance &&
             AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches, equipment_queues, probes))
@@ -3006,7 +3013,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
                                    !court_gate || reserve_gate_company, equipment_route_probes))
             continue;
         if (!at_entrance && !inside && !gate_company && bow_range == 0.f &&
-            StageRearDaykanCompany(world, nav, regiment, entrances, reliefs, player_regiments,
+            StageRearDaykanCompany(world, nav, regiment, entrances, reliefs, equipment_queues, player_regiments,
                                    equipment_route_probes))
             continue;
         if (!at_entrance && !inside && !gate_company &&
