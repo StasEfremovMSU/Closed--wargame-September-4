@@ -480,7 +480,9 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                 if (Layout.Full() && !bGroup) continue;
                 FVector2D Anchor;
                 if (!Project(Card.Location,Anchor) || Anchor.ContainsNaN()) continue;
-                const double Top = Incident && Anchor.X > Size.X-340.-Width*.5 ? 280. : 108.;
+                const bool bUnderReceipt = !Battle->GetOfficerControlState().IncomingOrderAction.IsEmpty() &&
+                    FMath::Abs(Anchor.X - Size.X*.54) < Width*.5 + 205.;
+                const double Top = Incident && Anchor.X > Size.X-340.-Width*.5 ? 280. : bUnderReceipt ? 255. : 108.;
                 RegimentOfficerLayout::Rect Rect;
                 if (!Layout.Place(Anchor.X,Anchor.Y,Width,58.,Size.X,Top,Size.Y-216.,Rect))
                 {
@@ -534,8 +536,8 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                 Label(At+FVector2D(Width-CountWidth-6,28),CountWidth,Count,Small,Ivory);
                 const FText Status = Priority==0 && Incident ? Incident->Title : !Card.FlagState.IsEmpty() ? Card.FlagState :
                     Card.bDisordered ? LOCTEXT("FlagBroken","Строй нарушен") : Card.bContact ? LOCTEXT("FlagContact","Контакт") :
-                    Priority==1 ? LOCTEXT("OfficerSelected","Выбранный полк") : LOCTEXT("FlagReady","В строю");
-                Label(At+FVector2D(30,28),Width-CountWidth-43.,Status.ToString(),Small,Priority==0 ? Alarm : Ivory);
+                    Priority==1 ? LOCTEXT("OfficerSelected","Выбран") : LOCTEXT("FlagReady","В строю");
+                Label(At+FVector2D(30,28),Width-CountWidth-50.,Status.ToString(),Small,Priority==0 ? Alarm : Ivory);
                 if (Card.Starting>0)
                 {
                     const double Meter = Width-39.;

@@ -381,7 +381,7 @@ FText ShortFriendlyRegimentName(TWeakObjectPtr<ARegimentBattleField> Field, cons
     FString ShortName = FullName.ToString();
     const FString Prefix = Battle->GetHudState().BlueFaction.ToString() + TEXT(" · ");
     if (ShortName.RemoveFromStart(Prefix, ESearchCase::CaseSensitive) && !ShortName.IsEmpty())
-        return FText::AsCultureInvariant(MoveTemp(ShortName));
+        return CompactFieldName(FText::AsCultureInvariant(MoveTemp(ShortName)));
     return FullName;
 }
 
@@ -1849,9 +1849,9 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                     return FText::Format(State.bTemporaryCommand
                         ? LOCTEXT("TemporaryRecipient", "{0} · без офицера")
                         : LOCTEXT("SelectedRecipient", "{0}"),
-                        ShortFriendlyRegimentName(Field, State.Regiment));
+                        CompactFieldName(State.Regiment));
                 })
-                .ToolTipText_Lambda([Field] { return OfficerState(Field).CommandScope; })
+                .ToolTipText_Lambda([Field] { return OfficerState(Field).Regiment; })
                 .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
                 .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
             ]
@@ -5052,7 +5052,12 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                     ]
                 ]
             ]
-            + SHorizontalBox::Slot().FillWidth(.44f).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(8, 0, 0, 0)
+            // Leave room for both columns of the staff sheet, including the dispatch below the mission.
+            + SHorizontalBox::Slot().FillWidth(TAttribute<float>::CreateLambda([Field]
+            {
+                return Field.IsValid() && Field->OfficerCommandsOpen() && OfficerState(Field).CommandTier >= 2
+                    ? .84f : .44f;
+            })).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(8, 0, 0, 0)
             [
                 SNew(SScaleBox).Stretch(EStretch::ScaleToFitX).StretchDirection(EStretchDirection::DownOnly)
                 .Visibility(EVisibility::SelfHitTestInvisible)
