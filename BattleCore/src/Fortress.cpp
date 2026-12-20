@@ -1154,7 +1154,8 @@ public:
                 if (goal.departure && ReserveClimb(bodies, unit, radius, goal).distance == NoRoute)
                     goal = ChooseRoute(from, radius, nullptr, &tier, goal.departure, unavailable);
                 if (goal.distance == NoRoute ||
-                    (rank != 0 && at_deck && descent.distance != NoRoute && goal.distance > descent.distance))
+                    (rank != 0 && fort_.castle_town && at_deck &&
+                     descent.distance != NoRoute && goal.distance > descent.distance))
                     break;
                 if (goal.enemy) {
                     if (const auto open = SpreadDeckEngagement(unit, radius, goal, bodies, claims))
@@ -1165,8 +1166,13 @@ public:
                 const auto gate = std::ranges::find(topology_->gates, goal.point,
                     [](const auto &entry) { return entry.second.center; });
                 if (gate != topology_->gates.end() && SameDeck(from, goal.point)) {
-                    if (const auto post = SpreadGatehouse(unit, radius, bodies, claims, gate->first, gate->second))
-                        return *post;
+                    const auto reserved = std::ranges::count_if(guards_, [&](const GateGuard &guard) {
+                        return OnGatehouseRoof(gate->second, guard.point, EndpointTolerance);
+                    });
+                    // Gate occupation awards guard posts in arrival order.
+                    // An unassigned arrival waits for that allocator on the roof.
+                    if (reserved < FortressGateGuardCount)
+                        return {from, 0.f, false};
                     break;
                 }
                 if (!goal.climbing) {
@@ -1343,27 +1349,6 @@ private:
             std::ranges::none_of(claims, [&](const LandingClaim &claim) {
                 return Distance(point, claim.point) < radius + claim.radius + .02f;
             });
-    }
-
-    std::optional<DeckDestination> SpreadGatehouse(const UnitState &unit, float radius,
-                                                  const FortressBodies &bodies, std::vector<LandingClaim> &claims,
-                                                  uint32_t gate, const GatehouseRoof &roof) const {
-        DeckDestination best;
-        const auto from = unit.pose.position;
-        for (const auto point : GatehouseGuardPosts(world_, gate, roof)) {
-            if (std::ranges::any_of(guards_, [&](const GateGuard &guard) {
-                    return guard.id != unit.id && guard.point == point;
-                }))
-                continue;
-            const float distance = Distance(from, point);
-            if (distance < best.distance && SameDeck(from, point) &&
-                OpenRampartSeat(unit, radius, point, bodies, claims))
-                best = {point, distance, false};
-        }
-        if (best.distance == NoRoute)
-            return {};
-        claims.push_back({best.point, radius});
-        return best;
     }
 
     std::optional<DeckDestination> SpreadDeckEngagement(const UnitState &unit, float radius, DeckDestination goal,
