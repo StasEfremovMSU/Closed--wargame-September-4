@@ -119,12 +119,14 @@
 #include "UObject/ConstructorHelpers.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/SViewport.h"
+#include "RegimentSiegePotential.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/AirClearance.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/FortressSiege.h"
 #include "battle/Magic.h"
 #include "battle/MagicCircle.h"
 #include "battle/OfficerPresence.h"
@@ -2736,6 +2738,7 @@ struct FRegimentBattleSession
     TOptional<battle::Tick> LastGunpowderAudioTick;
     FRegimentSmokePresentation Smoke;
     TArray<FRegimentFieldLine> FieldLines;
+    RegimentSiegePotential::FView SiegePotential;
     TArray<FRegimentFieldCard> FieldCards;
     struct FFormationAnchor
     {
@@ -8521,6 +8524,12 @@ bool ARegimentBattleField::StartBattle()
     Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain, PresetId));
     Session->Units.Reserve(int32(Session->Simulation.units.size()));
     const TCHAR* CommandLine = FCommandLine::Get();
+    if (Session->Simulation.scenario.fortress && !Session->Simulation.siege_segments.empty())
+    {
+        FString PotentialMode;
+        if (FParse::Value(CommandLine, TEXT("-RegimentSiegePotential="), PotentialMode))
+            Session->SiegePotential.Mode = RegimentSiegePotential::ParseMode(PotentialMode);
+    }
 #if WITH_DEV_AUTOMATION_TESTS
     Session->bBuildCrisisPreview = !bCampaign && FApp::IsUnattended() &&
         FParse::Param(CommandLine, TEXT("RegimentFieldOnly")) && FParse::Param(CommandLine, TEXT("RegimentCrisisPreview"));
@@ -10581,6 +10590,14 @@ TConstArrayView<FRegimentFieldLine> ARegimentBattleField::GetArtilleryLines() co
 TConstArrayView<FVector> ARegimentBattleField::GetArtillerySector() const
 {
     return Session ? TConstArrayView<FVector>(Session->ArtillerySector) : TConstArrayView<FVector>();
+}
+
+const RegimentSiegePotential::FView* ARegimentBattleField::GetSiegePotentialView() const
+{
+    if (!Session || Session->SiegePotential.Mode == RegimentSiegePotential::EMode::Off ||
+        IsConfirmingDefeat() || (Mission && Mission->IsBattleReportOpen()))
+        return nullptr;
+    return &Session->SiegePotential;
 }
 
 TConstArrayView<FRegimentFieldCard> ARegimentBattleField::GetRegimentCards() const
@@ -12774,6 +12791,78 @@ void ARegimentBattleField::ProcessOfficerInput()
 {
     auto* Controller = GetWorld()->GetFirstPlayerController();
     ProcessOfficerInput(Controller, RegimentOfficerSettings(), OfficerViewportFocused(Controller));
+}
+
+void ARegimentBattleField::UpdateSiegePotential()
+{
+    using namespace RegimentSiegePotential;
+    using Kind = battle::SiegePotentialKind;
+    const auto& World = Session->Simulation;
+    if (!World.scenario.fortress || World.siege_segments.empty())
+        return;
+
+    auto& View = Session->SiegePotential;
+    if (const auto* Controller = GetWorld()->GetFirstPlayerController();
+        Controller && Controller->WasInputKeyJustPressed(EKeys::F8) &&
+        (Controller->IsInputKeyDown(EKeys::LeftControl) || Controller->IsInputKeyDown(EKeys::RightControl)) &&
+        !IsChoosingOfficer() && OfficerViewportFocused(Controller))
+    {
+        View.Mode = NextMode(View.Mode);
+        View.Points.Reset();
+        View.NextSample = 0.0;
+    }
+    if (View.Mode == EMode::Off)
+        return;
+
+    const double Now = FPlatformTime::Seconds();
+    if (Now < View.NextSample)
+        return;
+    View.NextSample = Now + .25;
+
+    const bool bWalls = View.Mode == EMode::Walls;
+    const auto Points = battle::SiegePotentialDebug(World, bWalls);
+    float Min = 0.f;
+    float Max = 0.f;
+    if (!bWalls)
+        for (const auto& Point : Points)
+        {
+            Min = FMath::Min(Min, Point.value);
+            Max = FMath::Max(Max, Point.value);
+        }
+
+    const auto NameOf = [](Kind Type) -> const TCHAR*
+    {
+        switch (Type)
+        {
+        case Kind::Equipment: return TEXT("Техника");
+        case Kind::Breach: return TEXT("Пролом");
+        case Kind::Entrance: return TEXT("Вход");
+        case Kind::Courtyard: return TEXT("Двор");
+        case Kind::Gatehouse: return TEXT("Ворота");
+        case Kind::BallistaTower: return TEXT("Баллиста");
+        case Kind::ArcherTower: return TEXT("Башня лучников");
+        case Kind::WallArchers: return TEXT("Лучники");
+        case Kind::DefendedWall: return TEXT("Гарнизон");
+        case Kind::EmptyWall: return TEXT("Пустая стена");
+        }
+        return TEXT("");
+    };
+    const FVector Origin = GetBattleOrigin();
+    View.Points.Reset(int32(Points.size()));
+    for (const auto& Point : Points)
+    {
+        const TCHAR* Name = NameOf(Point.kind);
+        FString Label = bWalls ? FString::Printf(TEXT("%s  %d"), Name, FMath::RoundToInt(Point.value))
+            : FString::Printf(TEXT("%s  %.1f м"), Name, Point.value);
+        View.Points.Add({Session->WorldLocation(Point.position, Origin), MoveTemp(Label),
+            Heat(View.Mode, Point.value, Min, Max), Point.kind == Kind::Courtyard});
+    }
+    View.Points.StableSort([](const FPoint& A, const FPoint& B)
+    {
+        if (A.bCourtyard != B.bCourtyard)
+            return !A.bCourtyard;
+        return A.Heat > B.Heat;
+    });
 }
 
 void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
@@ -15583,7 +15672,10 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     if (PresentedTick.IsSet() && Session->Perf && Session->Perf->IsMeasuring())
         Session->Perf->RecordGameFrame(Session->IsPerfOfficerView(), FPlatformTime::Seconds(), Session->Simulation.tick);
     if (!bSubmittingDefeat && !Session->IsScriptedPerf() && !bSmokeRun && !(Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
+    {
+        UpdateSiegePotential();
         ProcessOfficerInput();
+    }
     else
         SuspendPersonalOfficerInput();
 

@@ -26,6 +26,7 @@ struct FRegimentBattleSession;
 struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
 struct FRegimentBattleCrisisCard;
+namespace RegimentSiegePotential { struct FView; }
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
 namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; struct RegimentStandardState; struct UnitState; }
 
@@ -512,6 +513,7 @@ public:
     TConstArrayView<FRegimentFieldLine> GetFieldLines() const;
     TConstArrayView<FRegimentFieldLine> GetArtilleryLines() const;
     TConstArrayView<FVector> GetArtillerySector() const;
+    const RegimentSiegePotential::FView* GetSiegePotentialView() const;
     TConstArrayView<FRegimentFieldCard> GetRegimentCards() const;
     uint64 GetSelectedRegimentCard() const;
     uint64 GetActiveCrisisRegiment() const;
@@ -669,6 +671,7 @@ private:
     void UpdatePreparedMagic();
     void ClearPreparedMagic();
     void ProcessOfficerInput();
+    void UpdateSiegePotential();
     void ProcessOfficerInput(APlayerController* Controller, const FRegimentOfficerSettings& Bindings, bool bViewportFocused);
     const battle::RegimentStandardState* StandardPickupTarget() const;
     void QueueStandardPickup(uint64 ExpectedActor = 0, uint64 ExpectedBearer = 0);

@@ -10,6 +10,7 @@
 #include "RegimentSpellStatuses.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentBattleCrisisPresentation.h"
+#include "RegimentSiegePotential.h"
 #include "SRegimentOfficerDisplay.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
@@ -26,6 +27,131 @@ const FSlateRoundedBoxBrush SelectedFlag(FLinearColor(FColor(22, 25, 29, 249)), 
 const FSlateRoundedBoxBrush SpellStatusBox(FLinearColor(FColor::FromHex(TEXT("211A2D91"))), 4.f,
     FLinearColor(FColor::FromHex(TEXT("9F82B670"))), 1.f);
 const FLinearColor SpellStatusInk(FColor::FromHex(TEXT("F4DEFFDB")));
+
+FLinearColor SiegeHeatColor(float Heat)
+{
+    const FLinearColor Cool(FColor(92, 190, 245));
+    const FLinearColor Warm(FColor(255, 213, 122));
+    const FLinearColor Hot(FColor(255, 105, 78));
+    return Heat < .5f ? FMath::Lerp(Cool, Warm, Heat * 2.f) : FMath::Lerp(Warm, Hot, Heat * 2.f - 1.f);
+}
+
+int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer,
+    const RegimentSiegePotential::FView& View, double Bottom, TArray<FBox2D, TInlineAllocator<12>>& Used,
+    TFunctionRef<bool(FVector, FVector2D&)> Project)
+{
+    static const FSlateRoundedBoxBrush Surface(FLinearColor(.018f, .026f, .038f, .94f), 5.f,
+        FLinearColor(.29f, .38f, .46f, .86f), 1.f);
+    const auto Font = FCoreStyle::GetDefaultFontStyle("Regular", 11);
+    const auto Bold = FCoreStyle::GetDefaultFontStyle("Bold", 12);
+    const auto Renderer = FSlateApplication::Get().GetRenderer();
+    const auto Measure = Renderer->GetFontMeasureService();
+    const auto* White = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
+    const double Width = Geometry.GetLocalSize().X;
+    constexpr double LegendTop = 16.0;
+    constexpr double MarkerTop = 74.0;
+    const bool bWalls = View.Mode == RegimentSiegePotential::EMode::Walls;
+    const FText Title = bWalls ? LOCTEXT("SiegeWallTitle", "ПОТЕНЦИАЛЫ ОСАДЫ · СТЕНЫ")
+        : LOCTEXT("SiegeGroundTitle", "ПОТЕНЦИАЛЫ ОСАДЫ · ЗЕМЛЯ");
+    const FText Shortcut = LOCTEXT("SiegePotentialShortcut", "Ctrl+F8");
+    const FText ScaleText = bWalls ? LOCTEXT("SiegeWallScale", "Ранг 1 — высший   ·   6 — низший")
+        : LOCTEXT("SiegeGroundScale", "Приоритет в метрах · больше — лучше · двор 0 — цель");
+    const FVector2D TitleSize = Measure->Measure(Title, Bold);
+    const FVector2D ScaleSize = Measure->Measure(ScaleText, Font);
+    const FVector2D KeySize = Measure->Measure(Shortcut, Font);
+    const FVector2D PanelSize(
+        FMath::Max(TitleSize.X + KeySize.X + 32.0, ScaleSize.X + 80.0), TitleSize.Y + ScaleSize.Y + 19.0);
+    const FVector2D PanelAt((Width - PanelSize.X) * .5, LegendTop);
+    const FBox2D Legend(PanelAt, PanelAt + PanelSize);
+    const bool bLegendFits = PanelSize.X + 16.0 <= Width && Legend.Max.Y <= Bottom;
+    if (bLegendFits)
+        Used.Add(Legend);
+
+    TArray<FVector2D, TInlineAllocator<64>> Anchors;
+    TArray<FVector2D, TInlineAllocator<24>> LabelAnchors;
+    TArray<FSlateVertex> Vertices;
+    TArray<SlateIndex> Indices;
+    const auto Transform = Geometry.GetAccumulatedRenderTransform();
+    constexpr int32 VerticesPerDiamond = 4;
+    const auto Diamond = [&](FVector2D Point, double Radius, FColor Tint)
+    {
+        const SlateIndex First = SlateIndex(Vertices.Num());
+        const FVector2D Corners[] = {{0., -Radius}, {Radius, 0.}, {0., Radius}, {-Radius, 0.}};
+        for (const FVector2D& Corner : Corners)
+            Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(Transform, FVector2f(Point + Corner),
+                FVector2f(.5f, .5f), FVector2f::ZeroVector, Tint));
+        Indices.Append({First, SlateIndex(First + 1), SlateIndex(First + 2),
+            First, SlateIndex(First + 2), SlateIndex(First + 3)});
+    };
+
+    for (const auto& Point : View.Points)
+    {
+        FVector2D At;
+        if (!Project(Point.Location, At) || At.ContainsNaN() || At.X < 8.0 || At.X > Width - 8.0 ||
+            At.Y < MarkerTop || At.Y > Bottom || (bLegendFits && Legend.IsInside(At)) ||
+            Anchors.ContainsByPredicate([At](FVector2D Prior) { return FVector2D::DistSquared(Prior, At) < 81.0; }))
+            continue;
+        // Slate indices can be 16-bit. Start a new batch before reaching that ceiling.
+        if (int64(Vertices.Num()) + 3 * VerticesPerDiamond > int64(TNumericLimits<SlateIndex>::Max()))
+        {
+            FSlateDrawElement::MakeCustomVerts(Elements, Layer + 1, Renderer->GetResourceHandle(*White),
+                Vertices, Indices, nullptr, 0, 0);
+            Vertices.Reset();
+            Indices.Reset();
+        }
+        Anchors.Add(At);
+        const FLinearColor Color = Point.bCourtyard ? FLinearColor(FColor(205, 178, 255)) : SiegeHeatColor(Point.Heat);
+        const double Radius = Point.bCourtyard ? 8.0 : 4.5 + 2.5 * Point.Heat;
+        Diamond(At, Radius + 4.0, Color.CopyWithNewOpacity(.24f).ToFColor(true));
+        Diamond(At, Radius + 1.0, FColor(14, 21, 31, 218));
+        Diamond(At, Radius - .5, Color.CopyWithNewOpacity(.92f).ToFColor(true));
+
+        if (LabelAnchors.ContainsByPredicate([At](FVector2D Prior)
+            { return FMath::Abs(Prior.X - At.X) < 52.0 && FMath::Abs(Prior.Y - At.Y) < 25.0; }))
+            continue;
+        const FVector2D TextSize = Measure->Measure(Point.Label, Font);
+        const FVector2D LabelSize = TextSize + FVector2D(14., 7.);
+        FBox2D Bounds;
+        if (!RegimentSpellStatuses::PlaceLabel(At, LabelSize, Width, MarkerTop, Bottom, Used, Bounds) ||
+            FMath::Abs(Bounds.GetCenter().Y - At.Y) > 48.0)
+            continue;
+        LabelAnchors.Add(At);
+        Used.Add(Bounds);
+        const FVector2D Tail(FMath::Clamp(At.X, Bounds.Min.X + 4.0, Bounds.Max.X - 4.0),
+            At.Y > Bounds.Max.Y ? Bounds.Max.Y : Bounds.Min.Y);
+        FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), {Tail, At},
+            ESlateDrawEffect::None, Color.CopyWithNewOpacity(.8f), true, 1.f);
+        FSlateDrawElement::MakeBox(Elements, Layer + 3, Geometry.ToPaintGeometry(LabelSize, FSlateLayoutTransform(Bounds.Min)),
+            &Surface, ESlateDrawEffect::None, Surface.GetTint(FWidgetStyle()));
+        FSlateDrawElement::MakeText(Elements, Layer + 4,
+            Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(Bounds.Min + FVector2D(7., 3.))),
+            Point.Label, Font, ESlateDrawEffect::None, Color);
+    }
+
+    if (!Indices.IsEmpty())
+        FSlateDrawElement::MakeCustomVerts(Elements, Layer + 1, Renderer->GetResourceHandle(*White),
+            Vertices, Indices, nullptr, 0, 0);
+    if (!bLegendFits)
+        return Layer + 4;
+
+    FSlateDrawElement::MakeBox(Elements, Layer + 6, Geometry.ToPaintGeometry(PanelSize, FSlateLayoutTransform(PanelAt)),
+        &Surface, ESlateDrawEffect::None, Surface.GetTint(FWidgetStyle()));
+    FSlateDrawElement::MakeText(Elements, Layer + 7,
+        Geometry.ToPaintGeometry(TitleSize, FSlateLayoutTransform(PanelAt + FVector2D(10., 6.))),
+        Title, Bold, ESlateDrawEffect::None, FLinearColor(FColor(245, 240, 218)));
+    FSlateDrawElement::MakeText(Elements, Layer + 7, Geometry.ToPaintGeometry(KeySize,
+        FSlateLayoutTransform(PanelAt + FVector2D(PanelSize.X - KeySize.X - 10., 7.))),
+        Shortcut, Font, ESlateDrawEffect::None, FLinearColor(FColor(160, 202, 232)));
+    const FVector2D ScaleAt = PanelAt + FVector2D(10., TitleSize.Y + 10.);
+    for (int32 Index = 0; Index < 5; ++Index)
+        FSlateDrawElement::MakeBox(Elements, Layer + 7, Geometry.ToPaintGeometry(FVector2D(10., 5.),
+            FSlateLayoutTransform(ScaleAt + FVector2D(Index * 10., ScaleSize.Y * .5 - 2.5))),
+            White, ESlateDrawEffect::None, SiegeHeatColor(1.f - Index * .25f));
+    FSlateDrawElement::MakeText(Elements, Layer + 7,
+        Geometry.ToPaintGeometry(ScaleSize, FSlateLayoutTransform(ScaleAt + FVector2D(59., 0.))),
+        ScaleText, Font, ESlateDrawEffect::None, FLinearColor(FColor(214, 225, 233)));
+    return Layer + 7;
+}
 
 FLinearColor LineColor(ERegimentFieldLineKind Kind)
 {
@@ -159,7 +285,8 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
     const auto Artillery = Field ? Field->GetArtilleryLines() : TConstArrayView<FRegimentFieldLine>();
     const auto Units = Cards ? Cards() : TConstArrayView<FRegimentFieldCard>();
     const auto SpellStatuses = Field ? Field->GetSpellStatuses() : TConstArrayView<FRegimentSpellStatus>();
-    if (Segments.IsEmpty() && Artillery.IsEmpty() && Units.IsEmpty() && SpellStatuses.IsEmpty())
+    const auto* SiegePotential = Field ? Field->GetSiegePotentialView() : nullptr;
+    if (Segments.IsEmpty() && Artillery.IsEmpty() && Units.IsEmpty() && SpellStatuses.IsEmpty() && !SiegePotential)
         return Layer;
     int32 Width = 0, Height = 0;
     Controller->GetViewportSize(Width, Height);
@@ -334,22 +461,26 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             Stroke({Root + Normal * 4.0, Tip, Root - Normal * 4.0}, Tint, 1.8f);
         }
     }
-    auto Used = PaintRegimentMarkers(Geometry, Elements, Layer, Units, Field ? Field->GetSelectedRegimentCard() : 0,
-        Field && Field->CanSelectBattleMarker(), [Controller, Scale](FVector Location, FVector2D& Point)
+    const auto Project = [Controller, Scale](FVector Location, FVector2D& Point)
     {
         if (!Controller->ProjectWorldLocationToScreen(Location, Point, true))
             return false;
         Point *= Scale;
         return true;
-    });
-    if (SpellStatuses.IsEmpty())
+    };
+    auto Used = PaintRegimentMarkers(Geometry, Elements, Layer, Units, Field ? Field->GetSelectedRegimentCard() : 0,
+        Field && Field->CanSelectBattleMarker(), Project);
+    if (SpellStatuses.IsEmpty() && !SiegePotential)
         return Layer + 3;
 
-    const auto Font = FCoreStyle::GetDefaultFontStyle("Regular", 11);
-    const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     constexpr double Top = 78.0;
     const double Bottom = Size.Y - (Field->OfficerCommandsOpen() ? 230.0 :
         Field->GetOfficerControlState().bActive ? 98.0 : 66.0);
+    if (SpellStatuses.IsEmpty())
+        return PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project);
+
+    const auto Font = FCoreStyle::GetDefaultFontStyle("Regular", 11);
+    const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     for (const auto& Status : SpellStatuses)
     {
         FVector2D Anchor;
@@ -390,7 +521,8 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             TextY += TextSize.Y + 1.0;
         }
     }
-    return Layer + 5;
+    return SiegePotential ? FMath::Max(Layer + 5,
+        PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project)) : Layer + 5;
 }
 
 TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers(

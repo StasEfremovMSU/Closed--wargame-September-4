@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "RegimentSiegePresentation.h"
+#include "RegimentSiegePotential.h"
 #include "RegimentGameModules.h"
 #include "RegimentHillPresentation.h"
 #include "RegimentMissionScenario.h"
@@ -16,6 +17,27 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Magic.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegePotentialViewTest, "RegimentBattle.Eras.SiegePotentialView",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
+{
+    using namespace RegimentSiegePotential;
+    TestTrue(TEXT("Disabled by default"), FView{}.Mode == EMode::Off);
+    TestTrue(TEXT("Cycle starts at ground"), NextMode(EMode::Off) == EMode::Ground);
+    TestTrue(TEXT("Walls follow ground"), NextMode(EMode::Ground) == EMode::Walls);
+    TestTrue(TEXT("Walls return to off"), NextMode(EMode::Walls) == EMode::Off);
+    TestTrue(TEXT("Ground launch option"), ParseMode(TEXT("ground")) == EMode::Ground);
+    TestTrue(TEXT("Walls launch option"), ParseMode(TEXT("WALLS")) == EMode::Walls);
+    TestTrue(TEXT("Unknown launch option leaves it off"), ParseMode(TEXT("other")) == EMode::Off);
+    TestEqual(TEXT("Largest distance bonus is hot"), Heat(EMode::Ground, 50.f, -10.f, 50.f), 1.f);
+    TestEqual(TEXT("Smallest distance bonus is cool"), Heat(EMode::Ground, -10.f, -10.f, 50.f), 0.f);
+    TestEqual(TEXT("Zero-only samples are cool"), Heat(EMode::Ground, 0.f, 0.f, 0.f), 0.f);
+    TestEqual(TEXT("First rank is hot"), Heat(EMode::Walls, 1.f, 0.f, 0.f), 1.f);
+    TestEqual(TEXT("Sixth rank is cool"), Heat(EMode::Walls, 6.f, 0.f, 0.f), 0.f);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeTowerRopeTest, "RegimentBattle.Eras.SiegeTowerRopes",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
