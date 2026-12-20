@@ -51,24 +51,31 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     constexpr double LegendTop = 16.0;
     constexpr double MarkerTop = 74.0;
     const bool bWalls = View.Mode == RegimentSiegePotential::EMode::Walls;
-    const FText Title = bWalls ? LOCTEXT("SiegeWallTitle", "ПОТЕНЦИАЛЫ ОСАДЫ · СТЕНЫ")
-        : LOCTEXT("SiegeGroundTitle", "ПОТЕНЦИАЛЫ ОСАДЫ · ЗЕМЛЯ");
+    const FText Title = bWalls ? LOCTEXT("SiegeWallTitle", "ОСАДА · СТЕНЫ")
+        : LOCTEXT("SiegeGroundTitle", "ОСАДА · ЗЕМЛЯ");
     const FText Shortcut = LOCTEXT("SiegePotentialShortcut", "Ctrl+F8");
     const FText ScaleText = bWalls ? LOCTEXT("SiegeWallScale", "Ранг 1 — высший   ·   6 — низший")
-        : LOCTEXT("SiegeGroundScale", "Приоритет в метрах · больше — лучше · двор 0 — цель");
+        : LOCTEXT("SiegeGroundScale", "Приоритет, м · больше — лучше · двор 0 — цель");
     const FVector2D TitleSize = Measure->Measure(Title, Bold);
     const FVector2D ScaleSize = Measure->Measure(ScaleText, Font);
     const FVector2D KeySize = Measure->Measure(Shortcut, Font);
     const FVector2D PanelSize(
-        FMath::Max(TitleSize.X + KeySize.X + 32.0, ScaleSize.X + 80.0), TitleSize.Y + ScaleSize.Y + 19.0);
-    const FVector2D PanelAt((Width - PanelSize.X) * .5, LegendTop);
+        FMath::Max(TitleSize.X + KeySize.X + 44.0, ScaleSize.X + 80.0), TitleSize.Y + ScaleSize.Y + 19.0);
+    const FVector2D PanelAt(FMath::Max(8.0, Width * .46 - PanelSize.X * .5), LegendTop);
     const FBox2D Legend(PanelAt, PanelAt + PanelSize);
     const bool bLegendFits = PanelSize.X + 16.0 <= Width && Legend.Max.Y <= Bottom;
     if (bLegendFits)
         Used.Add(Legend);
 
-    TArray<FVector2D, TInlineAllocator<64>> Anchors;
-    TArray<FVector2D, TInlineAllocator<24>> LabelAnchors;
+    constexpr double MarkerCellSize = 14.0;
+    TSet<FIntPoint> MarkerCells;
+    struct FPlacedLabel
+    {
+        FVector2D Anchor;
+        const FString* Text;
+    };
+    constexpr int32 MaxLabels = 18;
+    TArray<FPlacedLabel, TInlineAllocator<MaxLabels>> PlacedLabels;
     TArray<FSlateVertex> Vertices;
     TArray<SlateIndex> Indices;
     const auto Transform = Geometry.GetAccumulatedRenderTransform();
@@ -88,8 +95,12 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     {
         FVector2D At;
         if (!Project(Point.Location, At) || At.ContainsNaN() || At.X < 8.0 || At.X > Width - 8.0 ||
-            At.Y < MarkerTop || At.Y > Bottom || (bLegendFits && Legend.IsInside(At)) ||
-            Anchors.ContainsByPredicate([At](FVector2D Prior) { return FVector2D::DistSquared(Prior, At) < 81.0; }))
+            At.Y < MarkerTop || At.Y > Bottom || (bLegendFits && Legend.IsInside(At)))
+            continue;
+        bool bCellOccupied = false;
+        MarkerCells.Add(FIntPoint(FMath::FloorToInt(At.X / MarkerCellSize), FMath::FloorToInt(At.Y / MarkerCellSize)),
+            &bCellOccupied);
+        if (bCellOccupied)
             continue;
         // Slate indices can be 16-bit. Start a new batch before reaching that ceiling.
         if (int64(Vertices.Num()) + 3 * VerticesPerDiamond > int64(TNumericLimits<SlateIndex>::Max()))
@@ -99,15 +110,19 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
             Vertices.Reset();
             Indices.Reset();
         }
-        Anchors.Add(At);
         const FLinearColor Color = Point.bCourtyard ? FLinearColor(FColor(205, 178, 255)) : SiegeHeatColor(Point.Heat);
-        const double Radius = Point.bCourtyard ? 8.0 : 4.5 + 2.5 * Point.Heat;
-        Diamond(At, Radius + 4.0, Color.CopyWithNewOpacity(.24f).ToFColor(true));
+        const double Radius = Point.bCourtyard ? 4.0 : 4.5 + 2.5 * Point.Heat;
+        Diamond(At, Radius + (Point.bCourtyard ? 2.0 : 4.0), Color.CopyWithNewOpacity(.24f).ToFColor(true));
         Diamond(At, Radius + 1.0, FColor(14, 21, 31, 218));
         Diamond(At, Radius - .5, Color.CopyWithNewOpacity(.92f).ToFColor(true));
 
-        if (LabelAnchors.ContainsByPredicate([At](FVector2D Prior)
-            { return FMath::Abs(Prior.X - At.X) < 52.0 && FMath::Abs(Prior.Y - At.Y) < 25.0; }))
+        const double RepeatDistance = Point.bCourtyard ? 300.0 : 200.0;
+        if (PlacedLabels.Num() >= MaxLabels || PlacedLabels.ContainsByPredicate([&](const FPlacedLabel& Prior)
+        {
+            const FVector2D Delta = Prior.Anchor - At;
+            return (FMath::Abs(Delta.X) < 52.0 && FMath::Abs(Delta.Y) < 25.0) ||
+                (Delta.SizeSquared() < FMath::Square(RepeatDistance) && *Prior.Text == Point.Label);
+        }))
             continue;
         const FVector2D TextSize = Measure->Measure(Point.Label, Font);
         const FVector2D LabelSize = TextSize + FVector2D(14., 7.);
@@ -115,7 +130,7 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
         if (!RegimentSpellStatuses::PlaceLabel(At, LabelSize, Width, MarkerTop, Bottom, Used, Bounds) ||
             FMath::Abs(Bounds.GetCenter().Y - At.Y) > 48.0)
             continue;
-        LabelAnchors.Add(At);
+        PlacedLabels.Add({At, &Point.Label});
         Used.Add(Bounds);
         const FVector2D Tail(FMath::Clamp(At.X, Bounds.Min.X + 4.0, Bounds.Max.X - 4.0),
             At.Y > Bounds.Max.Y ? Bounds.Max.Y : Bounds.Min.Y);
