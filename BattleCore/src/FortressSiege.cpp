@@ -1766,6 +1766,74 @@ bool StageForSiegeEquipment(World &world, const NavigationService &nav, const Re
     return false;
 }
 
+bool StageRearDaykanCompany(World &world, const NavigationService &nav, const RegimentState &regiment,
+                            std::span<const AssaultEntrance> entrances, std::span<const EquipmentRelief> reliefs,
+                            const std::set<RegimentId> &players, unsigned &route_probes) {
+    const auto &fort = *world.scenario.fortress;
+    const auto start = regiment.pose.position;
+    if (!fort.castle_town || InDaykanOuterCurtain(fort, start) || regiment.melee_engaged ||
+        regiment.fortress_transit || !AssaultInfantry(world, regiment) || LiveOrder(regiment, SiegeAssaultPriority))
+        return false;
+    if (LiveOrder(regiment, SiegeStagePriority) && regiment.order->type == OrderType::MoveTo &&
+        regiment.order->pace == MovementPace::March)
+        return true;
+    if (world.tick > 1 && world.tick % 10 != regiment.id.value % 10)
+        return false;
+
+    std::optional<Pose> objective;
+    float best = std::numeric_limits<float>::max();
+    const auto look = [&](Pose peak, float credit) {
+        const auto offset = peak.position - start;
+        const auto distance = Length(offset);
+        const auto cost = distance - credit;
+        if (distance <= 120.f && Dot(offset, Forward(peak.yaw)) > 0.f && cost < best) {
+            objective = peak;
+            best = cost;
+        }
+    };
+    for (const auto &entrance : entrances)
+        if (entrance.outer)
+            look(entrance.approach, AssaultPotential(fort, entrance));
+    for (const auto &relief : reliefs)
+        if (CanFollowEquipment(world, regiment, relief, players, true))
+            look(relief.peak, AssaultDistanceCredit(fort, relief.strength));
+    if (!objective)
+        return false;
+
+    const auto axis = Forward(objective->yaw);
+    const auto lateral = Right(objective->yaw);
+    const auto size = Footprint(regiment);
+    const auto gap = Dot(objective->position - start, axis);
+    // Keep the feeder on its current lane and leave the last approach to
+    // the breach and equipment controllers.
+    const auto advance = std::min(24.f, gap - 26.f - .5f * size.depth_m);
+    if (advance < 4.f)
+        return false;
+    for (const auto shift : {0.f, -5.f, 5.f}) {
+        const Pose post{start + axis * advance + lateral * shift, objective->yaw};
+        if (InDaykanOuterCurtain(fort, post.position) || !SiegePostFree(world, regiment, post))
+            continue;
+        if (FindFormationRoute(FlatNavigationService{}, world, regiment, post).status != Status::Ok) {
+            if (!route_probes)
+                continue;
+            --route_probes;
+            if (FindFormationRoute(EquipmentApproachNavigation(nav), world, regiment, post).status != Status::Ok)
+                continue;
+        }
+        Order order;
+        order.recipient = regiment.id;
+        order.type = OrderType::MoveTo;
+        order.point = post.position;
+        order.facing = post.yaw;
+        order.priority = SiegeStagePriority;
+        order.pace = MovementPace::March;
+        order.created_tick = order.delivery_tick = world.tick;
+        if (SubmitOrder(world, order) == Status::Ok)
+            return true;
+    }
+    return false;
+}
+
 struct EquipmentApproachPost {
     size_t entrance;
     Pose post;
@@ -2706,6 +2774,10 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         if (!inside && !gate_company && bow_range == 0.f &&
             StageForSiegeEquipment(world, nav, regiment, entrances, reliefs, player_regiments,
                                    !court_gate || reserve_gate_company, equipment_route_probes))
+            continue;
+        if (!at_entrance && !inside && !gate_company && bow_range == 0.f &&
+            StageRearDaykanCompany(world, nav, regiment, entrances, reliefs, player_regiments,
+                                   equipment_route_probes))
             continue;
         if (!at_entrance && !inside && !gate_company &&
             AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches, equipment_queues, probes))
