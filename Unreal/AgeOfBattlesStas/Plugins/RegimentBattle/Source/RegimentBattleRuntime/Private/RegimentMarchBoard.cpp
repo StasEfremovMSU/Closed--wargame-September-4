@@ -2607,6 +2607,43 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     }
     else
         Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
+    if (bGaugamela && bFieldScenery)
+    {
+        // Put clustered crowns against the near skyline. The higher, outer bank
+        // leaves gaps in the view of the water from the ranks.
+        FRandomStream Grove(331);
+        const auto Plant = [&](FVector2D P)
+        {
+            if (IsWater(P) || ExteriorDistance(P) < 2100.)
+                return;
+            const double Height = Grove.FRandRange(680.f, 1320.f);
+            const double Width = Height * Grove.FRandRange(.65f, .98f);
+            AddShape(Result.Groves, EShape::HorizonBroadleaf,
+                Grove.FRand() < .30f ? EBoardColor::PineLight : EBoardColor::Pine,
+                FVector(P, RenderedHeight(P) - 16.), {Width, Width * .86, Height},
+                FRotator(0., Grove.FRandRange(-180.f, 180.f), 0.), false);
+        };
+        for (int32 Stand = -7; Stand <= 7; ++Stand)
+        {
+            const double X = Stand * 8050. + Grove.FRandRange(-2100.f, 2100.f);
+            const int32 Count = Grove.RandRange(13, 30);
+            for (int32 Tree = 0; Tree < Count; ++Tree)
+            {
+                const double Along = X + Grove.FRandRange(-3000.f, 3000.f);
+                const double Gap = Grove.FRandRange(650.f, 3600.f);
+                Plant({Along, -HalfExtent.Y - 8500. + BendAt(Along) - Gap});
+            }
+        }
+        for (double Side : {-1., 1.})
+            for (int32 Stand = -3; Stand <= 3; ++Stand)
+            {
+                const double Back = Grove.FRandRange(5200.f, 17500.f);
+                const double Y = Stand * HalfExtent.Y / 3. + Grove.FRandRange(-2400.f, 2400.f);
+                for (int32 Tree = 0; Tree < 19; ++Tree)
+                    Plant({Side * (HalfExtent.X + Back + Grove.FRandRange(-2100.f, 2100.f)),
+                        Y + Grove.FRandRange(-3500.f, 3500.f)});
+            }
+    }
     const bool bVillage = Terrain == T::Borodino || Terrain == T::Wachau;
     const FVector2D VillageCenter = ScenicVillageCenter(Terrain, HalfExtent);
     if (bVillage)
@@ -6184,15 +6221,18 @@ bool FRegimentGaugamelaSceneryTest::RunTest(const FString&)
     }
     const double Width = Surface / (2. * (Half.X + LandscapeReach));
     TestTrue(TEXT("Continuous 43 m wide water surface"), FMath::Abs(Width - 4300.) < .1);
-    int32 Trees = 0;
+    int32 Trees = 0, BankTrees = 0;
     for (const auto& Batch : Layout.Groves)
         for (const auto& Tree : Batch.Instances)
         {
             const FVector P = Tree.GetLocation();
+            if (P.Y < -Half.Y - 6800. && P.Y > -Half.Y - 14500. && FMath::Abs(P.X) < Half.X)
+                ++BankTrees;
             if (FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y) > 25000.)
                 ++Trees;
         }
     AddInfo(FString::Printf(TEXT("Gaugamela exterior: %d distant instances, %.1f m river"), Trees, Width / Cm));
+    TestTrue(TEXT("Visible groves line the opposite bank"), BankTrees >= 100);
     TestTrue(TEXT("Several layers of distant groves"), Trees >= 400 && Trees < 1100);
     return true;
 }
