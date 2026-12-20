@@ -3,6 +3,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Algo/AllOf.h"
 #include "Algo/Find.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PoseableMeshComponent.h"
@@ -2378,8 +2379,8 @@ struct FRegimentBattleSession
     bool bHintSeesEnemy = false;
 
     explicit FRegimentBattleSession(battle::World&& InWorld, bool bInCampaign, battle::MarchField Field,
-        battle::MarchTerrain Terrain)
-        : Simulation(std::move(InWorld)), bCampaign(bInCampaign)
+        battle::MarchTerrain Terrain, FGuid PresetId = {})
+        : Simulation(std::move(InWorld)), MergonFortress(RegimentMergon::FindFortress(PresetId)), bCampaign(bInCampaign)
     {
         if (Terrain == battle::MarchTerrain::River || Terrain == battle::MarchTerrain::StirlingBridge ||
             Terrain == battle::MarchTerrain::Bouvines)
@@ -2477,6 +2478,7 @@ struct FRegimentBattleSession
     }
 
     battle::World Simulation;
+    const FMergonFortress* MergonFortress = nullptr;
     TArray<battle::Obstacle, TInlineAllocator<2>> PalaepaphosEarthworks;
     TArray<FRegimentBridgeDeck, TInlineAllocator<2>> Bridges;
     const FRegimentEraFaction* Factions[2] = {};
@@ -3321,6 +3323,12 @@ struct FRegimentBattleSession
 
     FVector WorldLocation(const battle::Vec3& Position, const FVector& Origin) const
     {
+        if (MergonFortress)
+        {
+            FVector Point = RegimentTerrainLocation(Position, Origin, nullptr);
+            Point.Z += MergonFortress->WalkingHeightCm({100. * Position.x, 100. * Position.y});
+            return Point;
+        }
         for (const auto& Bridge : Bridges)
             if (const auto Surface = Bridge.Surface({100. * Position.x, 100. * Position.y}))
                 return Origin + FVector(100. * Position.x, 100. * Position.y, 100. * Position.z + *Surface);
@@ -3330,6 +3338,25 @@ struct FRegimentBattleSession
                 {PalaepaphosEarthworks.GetData(), size_t(PalaepaphosEarthworks.Num())},
                 {100.0 * Position.x, 100.0 * Position.y});
         return Location;
+    }
+
+    TOptional<FVector> PickGround(const FVector& RayOrigin, const FVector& Ray, const FVector& Origin) const
+    {
+        return RegimentGroundPoint(RayOrigin, Ray, Origin, Simulation.scenario.hill,
+            {PalaepaphosEarthworks.GetData(), size_t(PalaepaphosEarthworks.Num())}, MergonFortress);
+    }
+
+    void AddGroundLine(battle::Vec3 From, battle::Vec3 To, const FVector& Origin, ERegimentFieldLineKind Kind)
+    {
+        const int32 Count = MergonFortress ? FMath::Max(1, FMath::CeilToInt(battle::Length(To - From) / .55f)) : 1;
+        const FVector Lift(0, 0, 15);
+        FVector Previous = WorldLocation(From, Origin) + Lift;
+        for (int32 I = 1; I <= Count; ++I)
+        {
+            const FVector Next = WorldLocation(From + (To - From) * (float(I) / Count), Origin) + Lift;
+            FieldLines.Add({Previous, Next, Kind});
+            Previous = Next;
+        }
     }
 
     double AirClearanceCm(const battle::UnitState& Unit) const
@@ -4090,7 +4117,7 @@ struct FRegimentBattleSession
 
     FVector FallenGroundNormal(const FVector& Point, const FVector& Origin) const
     {
-        if (!GetHill() && PalaepaphosEarthworks.IsEmpty() && Bridges.IsEmpty())
+        if (!MergonFortress && !GetHill() && PalaepaphosEarthworks.IsEmpty() && Bridges.IsEmpty())
             return FVector::UpVector;
         constexpr double Reach = 55.;
         const auto Grade = [&](const FVector& Offset)
@@ -7459,6 +7486,76 @@ bool FRegimentDirectRosterPossessionTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentUmbrelstadtSurfaceTest, "RegimentBattle.Mergon.TacticalSurface",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentUmbrelstadtSurfaceTest::RunTest(const FString&)
+{
+    const FGuid GoldenLion(0x18627BCD, 0x68974E3C, 0xA25685F0, 0x263244F1);
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The fortress preset loads"), RegimentMissionPresets::LoadBuiltIn(GoldenLion, Preset)))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset),
+        EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The fortress battle starts"), bool(Created)))
+        return false;
+    FRegimentBattleSession Session(std::move(Created.value), true, Preset.Field, Preset.Terrain, Preset.Id);
+    const FVector Origin(40., 23000., 60.);
+    const FVector Incline = FVector(0., .4, -1.).GetSafeNormal();
+    const auto CheckSurface = [&](battle::Vec3 Position, double Height, const TCHAR* Label)
+    {
+        const FVector Expected = Origin + FVector(100. * Position.x, 100. * Position.y, Height);
+        const auto Feet = Session.WorldLocation(Position, Origin);
+        const auto Hit = Session.PickGround(Expected - 670. * Incline, Incline, Origin);
+        TestTrue(FString(Label) + TEXT(" figure feet"), Feet.Equals(Expected, 1.));
+        TestTrue(FString(Label) + TEXT(" oblique tactical pick"), Hit && Hit->Equals(Expected, 1.));
+    };
+    CheckSurface({6.f, 0.f, 0.f}, 0., TEXT("Unchanged field approach"));
+    CheckSurface({15.7f, 0.f, 0.f}, 8., TEXT("Western bridge deck"));
+    CheckSurface({28.f, 2.5f, 0.f}, 750., TEXT("Intermediate landing"));
+    CheckSurface({45.5f, 5.f, 0.f}, 1140., TEXT("Upper court"));
+    CheckSurface({45.5f, 22.f, 0.f}, 515., TEXT("Ascending bridge"));
+    const FVector UnderBridge(3850., 2200., 475.);
+    const FVector TowardBridge = FVector(1., 0., -.1).GetSafeNormal();
+    TestFalse(TEXT("A ray into the side of the ascending bridge cannot issue a ground order"),
+        Session.PickGround(Origin + UnderBridge, TowardBridge, Origin).IsSet());
+    TestFalse(TEXT("A ray starting beneath the upper court cannot select the inside of its masonry"),
+        Session.PickGround(Origin + FVector(4550., 500., 1040.), -FVector::UpVector, Origin).IsSet());
+    const auto CheckGrade = [&](FVector2D Start, FVector2D End, double StartCm, double EndCm, const TCHAR* Label)
+    {
+        const auto AtHeight = [&](FVector2D Point)
+        {
+            return Session.WorldLocation({float(Point.X), float(Point.Y), 0.f}, Origin).Z - Origin.Z;
+        };
+        double Previous = AtHeight(Start);
+        bool bContinuous = FMath::IsNearlyEqual(Previous, StartCm, 1.);
+        for (int32 Sample = 1; Sample <= 100; ++Sample)
+        {
+            const double Height = AtHeight(FMath::Lerp(Start, End, Sample / 100.));
+            bContinuous &= Height >= Previous - .01 && Height <= Previous + 18.;
+            Previous = Height;
+        }
+        TestTrue(Label, bContinuous && FMath::IsNearlyEqual(Previous, EndCm, 1.));
+    };
+    CheckGrade({29., 2.5}, {42., 2.5}, 750., 1140., TEXT("The western stairs climb continuously from the landing"));
+    CheckGrade({45.5, 30.}, {45.5, 14.35}, 8., 1140., TEXT("The southern stairs climb continuously from the lower gate"));
+    Session.AddGroundLine({45.5f, 14.35f, 0.f}, {45.5f, 29.4f, 0.f}, Origin, ERegimentFieldLineKind::Route);
+    TestTrue(TEXT("A route preview follows the incline and the successive landings"), Session.FieldLines.Num() > 5 &&
+        Algo::AllOf(Session.FieldLines, [&](const FRegimentFieldLine& Line)
+        {
+            const FVector Center = (Line.From + Line.To) * .5;
+            const FVector At = (Center - Origin) / 100.;
+            const FVector Ground = Session.WorldLocation({float(At.X), float(At.Y), 0.f}, Origin);
+            return FMath::Abs(Center.Z - Ground.Z - 15.) < 25.;
+        }));
+    FRegimentBattleSession Plain({}, false, {}, battle::MarchTerrain::OpenField);
+    const auto PlainHit = Plain.PickGround(Origin + FVector(4550., 500., 2500.), -FVector::UpVector, Origin);
+    TestTrue(TEXT("Switching to an ordinary field leaves an unelevated endpoint"), PlainHit &&
+        FMath::IsNearlyEqual(PlainHit->Z, Origin.Z) &&
+        FMath::IsNearlyEqual(Plain.WorldLocation({45.5f, 5.f, 0.f}, Origin).Z, Origin.Z));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcArrowFlightTest, "RegimentBattle.Presentation.OrcArrowFlight",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -8415,8 +8512,9 @@ bool ARegimentBattleField::StartBattle()
     ClearBattle();
     const auto Field = bCampaign ? Mission->GetPreset().Field : battle::MarchField{};
     const auto Terrain = bCampaign ? Mission->GetPreset().Terrain : battle::MarchTerrain::OpenField;
+    const FGuid PresetId = bCampaign ? Mission->GetPreset().Id : FGuid{};
     Created.value.paced_playback = true;
-    Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain));
+    Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain, PresetId));
     Session->Units.Reserve(int32(Session->Simulation.units.size()));
     const TCHAR* CommandLine = FCommandLine::Get();
 #if WITH_DEV_AUTOMATION_TESTS
@@ -10926,6 +11024,10 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     {
         return Session->WorldLocation(Point, BattleOrigin) + FVector(0, 0, 15);
     };
+    const auto GroundLine = [&](battle::Vec3 From, battle::Vec3 To, ERegimentFieldLineKind Kind)
+    {
+        Session->AddGroundLine(From, To, BattleOrigin, Kind);
+    };
     const auto MarkConflict = [&](const RegimentOfficerOrders::FManeuverRoute& Route)
     {
         if (Route.TrafficConflict)
@@ -11044,10 +11146,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             }
             return;
         }
-        const auto& Earthworks = Session->PalaepaphosEarthworks;
-        const auto Hit = bHasRay ? RegimentGroundPoint(RayOrigin, Ray, BattleOrigin, World.scenario.hill,
-            {Earthworks.GetData(), size_t(Earthworks.Num())})
-            : TOptional<FVector>();
+        const auto Hit = bHasRay ? Session->PickGround(RayOrigin, Ray, BattleOrigin) : TOptional<FVector>();
         const bool bEnemy = Target == ERegimentOrderTarget::Enemy;
         if (!bHasRay || (!Hit && !bEnemy))
         {
@@ -11084,7 +11183,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             const auto Excluded = bStaff
                 ? Session->ProtectedReserves() : std::vector<battle::RegimentId>{};
             const auto EnemyPick = bEnemy && !bMainAttack ? RegimentOfficerOrders::PointedEnemyRay(World,
-                (RayOrigin - BattleOrigin) / CentimetersPerMeter, Ray, Cursor, Mode == ERegimentPlayerOrder::Pursue, bScreen)
+                (RayOrigin - BattleOrigin) / CentimetersPerMeter, Ray, Cursor, Mode == ERegimentPlayerOrder::Pursue,
+                bScreen, Session->MergonFortress)
                 : std::nullopt;
             const auto MainAttackPick = bMainAttack && Cursor
                 ? RegimentStaffOrders::PointedMainAttack(World, StaffMember, Point, CursorMargin, Excluded)
@@ -11190,7 +11290,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                     Size.depth_m * .5f, Size.width_m * .5f) : std::nullopt;
                 if (!Position)
                 {
-                    Session->FieldLines.Add({GroundAt(Regiment->pose.position), GroundAt(Point), ERegimentFieldLineKind::Blocked});
+                    GroundLine(Regiment->pose.position, Point, ERegimentFieldLineKind::Blocked);
                     if (bRelease)
                     {
                         Session->DragAnchor.Reset();
@@ -11221,18 +11321,15 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                     if (Route.bReachable || Route.TrafficConflict)
                         for (const auto& Waypoint : Route.Path)
                         {
-                            Session->FieldLines.Add({GroundAt(Previous), GroundAt(Waypoint.position),
-                                RouteKind});
+                            GroundLine(Previous, Waypoint.position, RouteKind);
                             Previous = Waypoint.position;
                         }
-                    Session->FieldLines.Add({GroundAt(Previous), GroundAt(Point),
-                        RouteKind});
+                    GroundLine(Previous, Point, RouteKind);
                     const auto Side = Front * (Size.width_m * .5f);
-                    Session->FieldLines.Add({GroundAt(Point - Side), GroundAt(Point + Side),
-                        Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront});
-                    Session->FieldLines.Add({GroundAt(Point),
-                        GroundAt(Point + battle::Forward(Route.Goal.yaw) * 2.f),
-                        Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading});
+                    GroundLine(Point - Side, Point + Side,
+                        Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront);
+                    GroundLine(Point, Point + battle::Forward(Route.Goal.yaw) * 2.f,
+                        Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading);
                     if (bRelease)
                     {
                         const auto Before = Session->NextCommandSequence;
@@ -11283,12 +11380,10 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             if (Route.bReachable || Route.TrafficConflict)
                 for (const auto& Waypoint : Route.Path)
                 {
-                    Session->FieldLines.Add({GroundAt(Previous), GroundAt(Waypoint.position),
-                        RouteKind});
+                    GroundLine(Previous, Waypoint.position, RouteKind);
                     Previous = Waypoint.position;
                 }
-            Session->FieldLines.Add({GroundAt(Previous), GroundAt(Route.Goal.position),
-                RouteKind});
+            GroundLine(Previous, Route.Goal.position, RouteKind);
             const auto* Member = battle::FindRegiment(World, Route.Id);
             const auto Foot = RegimentOfficerOrders::ManeuverArrivalFootprint(*Member, Route);
             const auto Side = battle::Right(Route.Goal.yaw) * (.5f * Foot.width_m);
@@ -11301,17 +11396,15 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 const auto A = Route.Goal.position + Depth, B = Route.Goal.position - Depth;
                 for (float Sign : {-1.f, 1.f})
                 {
-                    Session->FieldLines.Add({GroundAt(A + Side * Sign), GroundAt(B + Side * Sign),
-                        Outline});
+                    GroundLine(A + Side * Sign, B + Side * Sign, Outline);
                     const auto Edge = Route.Goal.position + Depth * Sign;
-                    Session->FieldLines.Add({GroundAt(Edge - Side), GroundAt(Edge + Side), Outline});
+                    GroundLine(Edge - Side, Edge + Side, Outline);
                 }
             }
             else
-                Session->FieldLines.Add({GroundAt(Route.Goal.position - Side), GroundAt(Route.Goal.position + Side), Outline});
-            Session->FieldLines.Add({GroundAt(Route.Goal.position),
-                GroundAt(Route.Goal.position + battle::Forward(Route.Goal.yaw) * 2.f),
-                Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading});
+                GroundLine(Route.Goal.position - Side, Route.Goal.position + Side, Outline);
+            GroundLine(Route.Goal.position, Route.Goal.position + battle::Forward(Route.Goal.yaw) * 2.f,
+                Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading);
         }
         if (bRelease)
         {
@@ -11330,7 +11423,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     for (size_t Index = Regiment->waypoint; Index < Regiment->route.size(); ++Index)
     {
         const auto Point = Regiment->route[Index].position;
-        Session->FieldLines.Add({GroundAt(Previous), GroundAt(Point), ERegimentFieldLineKind::Route});
+        GroundLine(Previous, Point, ERegimentFieldLineKind::Route);
         Previous = Point;
     }
     const battle::Order* Pending = nullptr;
@@ -11343,7 +11436,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             Command.order.recipient == Regiment->id && Command.order.priority == battle::PlayerOrderPriority)
             Pending = &Command.order;
     if (Pending && (Pending->type == battle::OrderType::MoveTo || Pending->type == battle::OrderType::FallBack))
-        Session->FieldLines.Add({GroundAt(Regiment->pose.position), GroundAt(Pending->point), ERegimentFieldLineKind::Pending});
+        GroundLine(Regiment->pose.position, Pending->point, ERegimentFieldLineKind::Pending);
     if (Session->bFireSector)
     {
         if (Session->SectorTick != World.tick || Session->SectorRegiment != Regiment->id)
@@ -12241,9 +12334,7 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
         const auto Current = PlayerPresentationCamera(TacticalController, false);
         const FRegimentView View{Current.Location, Current.Rotation, Current.FieldOfView};
         const auto Origin = GetBattleOrigin();
-        const auto& Earthworks = Session->PalaepaphosEarthworks;
-        const auto Ground = RegimentGroundPoint(RayOrigin, Ray, Origin, World.scenario.hill,
-            {Earthworks.GetData(), size_t(Earthworks.Num())});
+        const auto Ground = Session->PickGround(RayOrigin, Ray, Origin);
         const bool bRequiresFigure = Spell == battle::SpellKind::BookThunderLightning;
         const bool bChoosingDestination = !bRequiresFigure && Session->SpellDestinationTarget.has_value();
         const auto* Figure = bChoosingDestination ? nullptr : RegimentSpellTargetFigureRay(

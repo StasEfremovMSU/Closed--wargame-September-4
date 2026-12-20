@@ -10,6 +10,7 @@
 #include "RegimentGrassPresentation.h"
 #include "RegimentHillPresentation.h"
 #include "RegimentLandscapePresentation.h"
+#include "RegimentMergon.h"
 #include "RegimentMissionPreset.h"
 #include "RegimentMissionRoster.h"
 #include "RegimentPalaepaphosEarthworks.h"
@@ -141,6 +142,84 @@ UTexture2D* MakeDressedFieldAtlas(battle::MarchField Field, std::span<const batt
         }
     });
     return MakeRegimentGroundAtlas(Size, Size, Colors);
+}
+
+UTexture2D* MakeUmbrelstadtAtlas(const FMergonFortress& Fort, FVector2D SurveySize,
+    std::span<const battle::Obstacle> Areas)
+{
+    constexpr int32 Width = 2048, Height = 1024;
+    TArray<FColor> Colors;
+    Colors.SetNumUninitialized(Width * Height);
+    TArray<FBox2D, TInlineAllocator<8>> Roads;
+    for (const auto& Area : Areas)
+        if (Area.feature == battle::TerrainFeature::Road)
+            Roads.Emplace(FVector2D(Cm * Area.min_x, Cm * Area.min_y), FVector2D(Cm * Area.max_x, Cm * Area.max_y));
+    const auto* Gate = Fort.Modules.FindByPredicate([](const FMergonFortModule& Module)
+    {
+        return Module.Kind == EMergonFortModule::GateTower;
+    });
+    check(Gate);
+    const FVector2D GateAt = Cm * FVector2D(Gate->Center);
+    const FBox2D Sill(GateAt + FVector2D(-194., -136.), GateAt + FVector2D(210., 136.));
+    const auto EdgeDistance = [](const FBox2D& Box, FVector2D P)
+    {
+        const auto Gap = FVector2D::Max(Box.Min - P, P - Box.Max);
+        return FMath::Max(Gap.X, Gap.Y);
+    };
+    const auto Byte = [](double Value) { return uint8(FMath::Clamp(FMath::RoundToInt(Value), 0, 255)); };
+    ParallelFor(Height, [&](int32 Row)
+    {
+        for (int32 Column = 0; Column < Width; ++Column)
+        {
+            const FVector2D At = FVector2D((Column + .5) / Width - .5, (Row + .5) / Height - .5) * SurveySize;
+            const double Broad = FMath::PerlinNoise2D(At / 2850. + FVector2D(5.1, 7.6));
+            const double Fold = FMath::PerlinNoise2D(At / 880. + FVector2D(12.1, -3.2));
+            const double Patch = FMath::PerlinNoise2D(At / 510. + FVector2D(7.7, 2.4) + FVector2D(Broad, Fold));
+            const double Grain = FMath::PerlinNoise2D(At / 47. + FVector2D(1.7, 5.2));
+            const double Grass = FMath::SmoothStep(-.56, .64, .70 * Broad + .78 * Patch + .28 * Fold);
+            FVector Color = FMath::Lerp(FVector(77., 97., 60.), FVector(138., 151., 93.), Grass);
+            Color *= 1. + .13 * Fold + .12 * Grain;
+
+            const double Depth = -Fort.GroundHeightCm(At);
+            if (Depth > 0.)
+            {
+                const double BrokenBed = FMath::PerlinNoise2D(At / FVector2D(90., 260.) + FVector2D(21., -6.));
+                const double Strata = FMath::Sin((Depth + .038 * At.X - .024 * At.Y + 47. * Fold) / 32.);
+                const double Crevice = FMath::SmoothStep(.38, .90, .77 * Strata + .35 * BrokenBed);
+                const double Talus = FMath::SmoothStep(270., 515., Depth + 35. * Patch);
+                const double StoneTone = FMath::Clamp(.66 - .46 * Crevice + .31 * BrokenBed + .16 * Grain, 0., 1.);
+                FVector Stone = FMath::Lerp(FVector(76., 83., 83.), FVector(153., 157., 152.), StoneTone);
+                Stone = FMath::Lerp(Stone, FVector(85., 85., 76.) * (1. + .22 * Grain + .35 * BrokenBed), .59 * Talus);
+                const double Moss = FMath::SmoothStep(.07, .53, .59 * Patch + .46 * Fold + .32 * Grain) *
+                    (1. - FMath::SmoothStep(90., 260., Depth));
+                Stone = FMath::Lerp(Stone, FVector(89., 108., 64.), .72 * Moss);
+                Color = FMath::Lerp(Color, Stone, FMath::SmoothStep(12., 121., Depth + 25. * BrokenBed));
+            }
+
+            if (Depth < 42.)
+            {
+                double Road = 0.;
+                for (const auto& Bounds : Roads)
+                    Road = FMath::Max(Road, 1. - FMath::SmoothStep(-29., 80., EdgeDistance(Bounds, At) + 32. * Patch));
+                const FVector Gravel = FVector(134., 124., 99.) * (1. + .17 * Patch + .17 * Grain);
+                Color = FMath::Lerp(Color, Gravel, Road * .92);
+                const double Paving = 1. - FMath::SmoothStep(-10., 4., EdgeDistance(Sill, At));
+                if (Paving > 0.)
+                {
+                    const double RowOfStone = (At.Y - Sill.Min.Y) / 55.;
+                    const double Stagger = FMath::FloorToInt(RowOfStone) % 2 == 0 ? 0. : .5;
+                    const double ColumnOfStone = (At.X - Sill.Min.X) / 73. + Stagger;
+                    const double Joint = FMath::Min(FMath::Abs(RowOfStone - FMath::RoundToDouble(RowOfStone)),
+                        FMath::Abs(ColumnOfStone - FMath::RoundToDouble(ColumnOfStone)));
+                    const FVector Pavers = FVector(140., 138., 127.) *
+                        (.78 + .22 * FMath::SmoothStep(.025, .09, Joint) + .12 * Grain);
+                    Color = FMath::Lerp(Color, Pavers, Paving);
+                }
+            }
+            Colors[Row * Width + Column] = FColor(Byte(Color.X), Byte(Color.Y), Byte(Color.Z));
+        }
+    });
+    return MakeRegimentGroundAtlas(Width, Height, Colors);
 }
 
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
@@ -367,6 +446,8 @@ struct FBoardVisual
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     FFortressGateVisual Gatehouse;
     FFortressGateVisual OuterGatehouse;
+    FFortressGateVisual OpenGatehouse;
+    FFortressGateVisual OpenLowerGatehouse;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> FortressWalls;
     TArray<int32> FortressWallInstances;
     TArray<FTransform> FortressIntactWalls;
@@ -393,7 +474,7 @@ struct FBoardVisual
             Tower->DestroyComponent();
         OpenFortressTower.Reset();
         HiddenCanopy.Reset();
-        for (auto* Visual : {&Gatehouse, &OuterGatehouse})
+        for (auto* Visual : {&Gatehouse, &OuterGatehouse, &OpenGatehouse, &OpenLowerGatehouse})
         {
             if (auto* Gate = Visual->Component.Get())
                 Gate->DestroyComponent();
@@ -2657,7 +2738,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
     bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false,
     ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None, bool bUnpaintedBattlefield = true,
-    bool bStockVistaMission = true, bool bPracticeField = false)
+    bool bStockVistaMission = true, bool bPracticeField = false, const FMergonFortress* Fort = nullptr)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -2795,6 +2876,17 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         Refine(InnerX, HalfExtent.X);
         Refine(InnerY, HalfExtent.Y);
     }
+    if (Fort)
+    {
+        // Sample the riverbanks beyond the battlefield while retaining the shared edge samples.
+        constexpr double Pitch = 110.;
+        for (double X = HalfExtent.X + Pitch; X < Fort->RiverBounds.Max.X + Pitch; X += Pitch)
+            InnerX.Add(X);
+        for (double Y = -HalfExtent.Y - Pitch; Y > Fort->RiverBounds.Min.Y - Pitch; Y -= Pitch)
+            InnerY.Add(Y);
+        for (double Y = HalfExtent.Y + Pitch; Y < Fort->RiverBounds.Max.Y + Pitch; Y += Pitch)
+            InnerY.Add(Y);
+    }
     const bool bGaugamela = Terrain == T::Gaugamela;
     if (bGaugamela)
     {
@@ -2887,7 +2979,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             return DaykanHighlandHeight(*TownHill, Point, Distance);
         const FVector2D PlayablePoint(FMath::Clamp(Point.X, -HalfExtent.X, HalfExtent.X),
             FMath::Clamp(Point.Y, -HalfExtent.Y, HalfExtent.Y));
-        const double EdgeHeight = Rim.FindRef(PlayablePoint);
+        const double EdgeHeight = Fort && Distance > 0. && Fort->RiverHeightCm(PlayablePoint) < 0. ?
+            0. : Rim.FindRef(PlayablePoint);
         if (bGaugamela && Point.Y < -HalfExtent.Y)
         {
             if (IsWater(Point))
@@ -2909,6 +3002,11 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Relief = Undulation * (bDry ? 5800.0 : 8400.0);
         const double OrdinaryHeight = EdgeHeight * (1.0 - FMath::SmoothStep(0., 4200., Distance)) +
             (Relief - 240.0) * FMath::SmoothStep(1200., 40000., Distance);
+        if (Fort)
+        {
+            const double Bed = Fort->RiverHeightCm(Point);
+            return Bed < 0. ? FMath::Min(OrdinaryHeight, Bed) : OrdinaryHeight;
+        }
         if (Terrain == T::Peipus && bSurveyLake)
         {
             // The mapped lake extends beyond +Y. Leave the first 480 m level,
@@ -3244,7 +3342,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     {
         const bool bSaltFlat = RingSite == ERegimentRingMapScenery::SaltPillars;
         if (!bSaltFlat && !bPracticeField)
-            Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
+            Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, [&](const FVector2D& Point)
+            {
+                return IsWater(Point) || (Fort && Fort->RiverHeightCm(Point) < -100.);
+            });
         AddRegimentRingExteriorScenery(Result.Scenery, RingSite, HalfExtent, RenderedHeight);
         if (RingSite == ERegimentRingMapScenery::None)
         {
@@ -4465,7 +4566,7 @@ struct FRegimentMarchBoard::FScene
         return Level && Level->IsLevelVisible();
     }
 
-    static bool PlayFortressGate(USkeletalMeshComponent& Gate, bool bOpen)
+    static bool PlayFortressGate(USkeletalMeshComponent& Gate, bool bOpen, bool bHoldOpen = false)
     {
         const TCHAR* Path = bOpen ? TEXT("/BattleScenery/Meshes/AntiqueFortress/GateOpen.GateOpen")
             : TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose");
@@ -4473,7 +4574,7 @@ struct FRegimentMarchBoard::FScene
         if (!Animation)
             return false;
         Gate.PlayAnimation(Animation, false);
-        if (!bOpen)
+        if (!bOpen || bHoldOpen)
         {
             Gate.SetPosition(Animation->GetPlayLength(), false);
             Gate.Stop();
@@ -4662,7 +4763,8 @@ struct FRegimentMarchBoard::FScene
                 Visual.OpenFortressTower = Tower;
             }
         }
-        const auto AddGate = [&](const TOptional<FTransform>& Pose, int32 Segment, FFortressGateVisual& GateVisual)
+        const auto AddGate = [&](const TOptional<FTransform>& Pose, int32 Segment, FFortressGateVisual& GateVisual,
+                                 bool bHeldOpen = false)
         {
             if (!Pose)
                 return;
@@ -4680,11 +4782,18 @@ struct FRegimentMarchBoard::FScene
             Gate->SetupAttachment(&Parent);
             Gate->SetRelativeTransform(Pose.GetValue());
             Gate->RegisterComponent();
-            ensureMsgf(PlayFortressGate(*Gate, false), TEXT("Missing closed fortress gatehouse animation"));
-            GateVisual = {Gate, Segment, false};
+            ensureMsgf(PlayFortressGate(*Gate, bHeldOpen, bHeldOpen), TEXT("Missing fortress gatehouse animation"));
+            if (bHeldOpen)
+            {
+                Gate->TickAnimation(0.f, false);
+                Gate->RefreshBoneTransforms();
+            }
+            GateVisual = {Gate, Segment, bHeldOpen};
         };
         AddGate(Layout.FortressGatehouse, Layout.FortressGateSegment, Visual.Gatehouse);
         AddGate(Layout.FortressOuterGatehouse, Layout.FortressOuterGateSegment, Visual.OuterGatehouse);
+        AddGate(Layout.OpenFortressGatehouse, INDEX_NONE, Visual.OpenGatehouse, true);
+        AddGate(Layout.OpenLowerGatehouse, INDEX_NONE, Visual.OpenLowerGatehouse, true);
     }
 
     void SetFortressTowerCanopy(const battle::World* World, battle::UnitId OverviewMage)
@@ -5218,6 +5327,7 @@ struct FRegimentMarchBoard::FScene
         AActor* Actor = Owner.Get();
         using S = ERegimentRingMapScenery;
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
+        const auto* MergonFortress = RegimentMergon::FindFortress(MissionId);
         FGuid VistaMissionId = MissionId;
         if (Draft)
             VistaMissionId = Draft->Id.IsValid() ? Draft->Id : Draft->HistoricalIdentity;
@@ -5226,7 +5336,8 @@ struct FRegimentMarchBoard::FScene
         const bool bStockVistas = !bPracticeField && bStockDraft && UsesStockVistas(Choice, bStockMap, RingSite, PaintedTerrain.IsEmpty()) &&
             IsStockVistaMission(VistaMissionId);
         if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite &&
-            bStockVistas == bActiveStockVistas && bPracticeField == bActivePracticeField && Terrain.Root.IsValid() &&
+            MergonFortress == ActiveMergonFortress && bStockVistas == bActiveStockVistas &&
+            bPracticeField == bActivePracticeField && Terrain.Root.IsValid() &&
             ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
             (PaintedTerrain.IsEmpty() || std::equal(ActivePaintedTerrain.GetData(),
                 ActivePaintedTerrain.GetData() + ActivePaintedTerrain.Num(), PaintedTerrain.GetData()))))
@@ -5242,6 +5353,7 @@ struct FRegimentMarchBoard::FScene
         ActiveTerrain = Choice;
         ActiveField = Field;
         ActiveRingSite = RingSite;
+        ActiveMergonFortress = MergonFortress;
         bActivePracticeField = bPracticeField;
         bActiveStockVistas = bStockVistas;
         ActivePaintedTerrain.Reset();
@@ -5264,13 +5376,21 @@ struct FRegimentMarchBoard::FScene
         }
         UpdateTerrainPalette(Choice, Field, RingSite);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
+        if (MergonFortress)
+        {
+            RegimentMergon::AppendTerrain(MissionId, Areas);
+            Scenery.Umbrelstadt(*MergonFortress, [&](const FVector2D& At)
+            {
+                return MergonFortress->GroundHeightCm(At);
+            });
+        }
         PalaepaphosEarthworks.Reset();
         if (Choice == battle::MarchTerrain::Palaepaphos)
             for (const auto& Area : Areas)
                 if (Area.feature == battle::TerrainFeature::RedoubtRamp || Area.feature == battle::TerrainFeature::RedoubtBank)
                     PalaepaphosEarthworks.Add(Area);
         FBoardSurfaceMaterials Survey;
-        if (bAuthoredDaykan)
+        if (bAuthoredDaykan || MergonFortress)
             Terrain = CreateVisual(Actor->GetRootComponent(), {});
         else
         {
@@ -5409,6 +5529,74 @@ struct FRegimentMarchBoard::FScene
                         MeadowAreas, Tracks, Surface), MeadowAreas);
                 }
             };
+            if (MergonFortress)
+            {
+                auto Ground = MergonFortress->BuildGround(HalfExtent);
+                auto River = MergonFortress->BuildRiver(Ground);
+                PlacePaintedTerrain(&Ground);
+                PlantMeadow(&Ground);
+                FBoardSurfaceMaterials Paint;
+                if (auto* Base = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/Game/Battle/Materials/Terrain/M_RegimentMappedGround.M_RegimentMappedGround")))
+                {
+                    // The atlas extends beyond the field so the playable ground and
+                    // exterior share the same continuous meadow and microtexture.
+                    const FVector2D SurveySize = 2.64 * HalfExtent;
+                    const TStrongObjectPtr<UTexture2D> Atlas(MakeUmbrelstadtAtlas(*MergonFortress, SurveySize, Areas));
+                    if (Atlas.IsValid())
+                    {
+                        auto* Material = UMaterialInstanceDynamic::Create(Base, Actor);
+                        Material->SetTextureParameterValue(TEXT("SurveyAtlas"), Atlas.Get());
+                        Material->SetVectorParameterValue(TEXT("BoardOrigin"),
+                            FLinearColor(BoardOrigin.X, BoardOrigin.Y, BoardOrigin.Z, 1.));
+                        Material->SetVectorParameterValue(TEXT("SurveySizeCm"),
+                            FLinearColor(SurveySize.X, SurveySize.Y, 0., 0.));
+                        Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 180.f);
+                        Material->SetScalarParameterValue(TEXT("DetailStrength"), .93f);
+                        Material->SetScalarParameterValue(TEXT("Roughness"), .95f);
+                        Paint.Ground = Material;
+                    }
+                }
+                const auto AddWater = [&](UE::Geometry::FDynamicMesh3 Mesh, bool bExterior)
+                {
+                    if (Mesh.TriangleCount() == 0)
+                        return;
+                    constexpr B WetMaterials[] = {B::DeepWater, B::DeepWater, B::DeepWater};
+                    AddSurface(*Root, Terrain, MoveTemp(Mesh), WetMaterials, bExterior);
+                    auto* Water = Colors[int32(B::DeepWater)].Get();
+                    auto* Surface = Terrain.Surfaces.Last().Get();
+                    if (!Water || !Surface)
+                        return;
+                    const FLinearColor Directions[] = {{.7071f, .7071f, 0.f}, {1.f, 0.f, 0.f}};
+                    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Directions); ++Index)
+                    {
+                        auto* Downstream = UMaterialInstanceDynamic::Create(Water->Parent, Actor);
+                        Downstream->CopyParameterOverrides(Water);
+                        Downstream->SetVectorParameterValue(TEXT("FlowDirection"), Directions[Index]);
+                        Surface->SetMaterial(Index + 1, Downstream);
+                    }
+                };
+                if (bStockMap)
+                {
+                    auto Surroundings = MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
+                        true, false, false, true, RingSite, PaintedTerrain.IsEmpty(), bStockVistas,
+                        bPracticeField, MergonFortress);
+                    AddWater(MergonFortress->BuildRiver(Surroundings.Ground), true);
+                    SetExterior(*Root, MoveTemp(Surroundings), Paint);
+                }
+                constexpr B GroundMaterials[] = {B::Meadow, B::BankTurf, B::Scree, B::Limestone, B::RockSeam};
+                static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(EMergonFortGround::Count));
+                AddSurface(*Root, Terrain, MoveTemp(Ground), GroundMaterials, false, {}, Paint.Ground);
+                AddWater(MoveTemp(River), false);
+                constexpr B StoneMaterials[] = {B::WallStone};
+                auto* Paving = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving.M_FortPaving"));
+                auto* Ashlar = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar.M_FortAshlar"));
+                AddSurface(*Root, Terrain, MergonFortress->BuildPaving(), StoneMaterials, false, {}, Paving);
+                AddSurface(*Root, Terrain, MergonFortress->BuildMasonry(), StoneMaterials, false, {}, Ashlar);
+                return;
+            }
             if (Choice == T::SinenaBridge)
             {
                 auto Banks = MakeSinenaBanks(HalfExtent);
@@ -5632,11 +5820,14 @@ struct FRegimentMarchBoard::FScene
         }
 
         const auto Hill = battle::MarchHill(ActiveTerrain, ActiveField);
+        const auto* Fortress = ActiveMergonFortress;
         const std::span<const battle::Obstacle> Earthworks(PalaepaphosEarthworks.GetData(),
             size_t(PalaepaphosEarthworks.Num()));
         const auto SurfacePoint = [&](const FVector& World)
         {
             const FVector Local = World - BoardOrigin;
+            if (Fortress)
+                return FVector(Local.X, Local.Y, 66. + Fortress->WalkingHeightCm({Local.X, Local.Y}));
             const auto Meters = battle::Vec3{float(Local.X / Cm), float(Local.Y / Cm), 0.f};
             const double Relief = Earthworks.empty() ? 0.0
                 : RegimentPalaepaphosReliefCm(Earthworks, FVector2D(Local.X, Local.Y));
@@ -5715,6 +5906,7 @@ struct FRegimentMarchBoard::FScene
     TArray<battle::Obstacle> ActivePaintedTerrain;
     ERegimentRingMapScenery ActiveRingSite = ERegimentRingMapScenery::None;
     bool bActiveStockVistas = false;
+    const FMergonFortress* ActiveMergonFortress = nullptr;
     TMap<uint64, FRegimentVisual> Regiments;
 };
 

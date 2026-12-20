@@ -7,6 +7,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
 THIRD_PARTY_INCLUDES_END
 
+struct FMergonFortress;
 struct FRegimentFieldScenery;
 
 // One profile for the board meshes, moving figures and the officer camera, in local centimetres.
@@ -45,12 +46,15 @@ struct FRegimentFieldScenery
     int32 FortressGateSegment = INDEX_NONE;
     TOptional<FTransform> FortressOuterGatehouse;
     int32 FortressOuterGateSegment = INDEX_NONE;
+    TOptional<FTransform> OpenFortressGatehouse;
+    TOptional<FTransform> OpenLowerGatehouse;
     std::vector<battle::SceneryCover> ScreenCover;
     void AddCover(const FVector& Position, double RadiusCm);
 
     void Place(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void PlaceDecoration(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void Fortress(const battle::MarchFortress& Fort);
+    void Umbrelstadt(const FMergonFortress& Fort, FHeight Height);
     void FortressSettlement(battle::MarchTerrain Map, battle::MarchField Field);
     void Crossing(const battle::MarchCrossing& Opening);
     bool TerrainArea(battle::MarchTerrain Map, const battle::Obstacle& Area, std::span<const battle::Obstacle> Areas,
