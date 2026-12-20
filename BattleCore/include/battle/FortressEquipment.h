@@ -15,6 +15,8 @@ inline constexpr Tick SiegeRamPeriodTicks = 40;
 inline constexpr Tick SiegeRamImpactTicks = 14;
 inline constexpr float PalaepaphosLightRamScale = .55f;
 inline constexpr uint32_t PalaepaphosCatapultAmmunition = 24;
+// A heavy engine can reach the keep over the outer town from behind the assault lines.
+inline constexpr float CastleTownCatapultRange = 85.f;
 bool IsPalaepaphosLightRam(const World &, const SiegeEquipmentState &);
 inline constexpr Tick SiegeTowerLowerTicks = 44;
 inline constexpr unsigned SiegeTowerMaxHits = 3;

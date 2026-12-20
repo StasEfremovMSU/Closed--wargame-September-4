@@ -49,10 +49,10 @@ TEST_CASE("fortress.Daykan high-arc batteries breach the citadel before the ram 
     auto &gun = scenario.units.back();
     gun.platform = BattlePlatform::Catapult;
     gun.archer = true;
-    gun.weapon = {.damage = 8.f, .range = 40.f, .cooldown_ticks = 90, .projectile_speed_mps = 17.f,
+    gun.weapon = {.damage = 8.f, .range = CastleTownCatapultRange, .cooldown_ticks = 90, .projectile_speed_mps = 17.f,
                   .base_accuracy = .5f};
     gun.ammunition = 12;
-    scenario.regiments.back().pose.position = gun.pose.position = {-61.f, -35.f, 0.f};
+    scenario.regiments.back().pose.position = gun.pose.position = {-123.f, -43.f, 0.f};
     auto created = CreateWorld(scenario, 42);
     REQUIRE(created);
     auto &world = created.value;

@@ -202,7 +202,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
             const uint32_t stock = field_gun ? 10u : catapult ? 12u : 14u;
             const uint32_t limit = catapult && palaepaphos_court ? PalaepaphosCatapultAmmunition : stock;
             u.ammunition = u.ammunition ? std::min(u.ammunition, limit) : stock;
-            const float catapult_limit = solitary_regiments.contains(u.regiment) ? 55.f : 40.f;
+            const float catapult_limit = solitary_regiments.contains(u.regiment) ? 55.f :
+                                         s.fortress && s.fortress->castle_town ? CastleTownCatapultRange : 40.f;
             u.weapon.range = std::min(u.weapon.range, field_gun ? 220.f : catapult ? catapult_limit : 30.f);
             u.weapon.cooldown_ticks = std::max(u.weapon.cooldown_ticks, field_gun ? Tick{160} : catapult ? Tick{80} : Tick{60});
             u.speed = std::min(u.speed, SiegeTravelLimit(u.platform, u.field_gun_class));
