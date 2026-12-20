@@ -577,6 +577,35 @@ TEST_CASE("fortress.Daykan posted infantry intercepts a same-deck attacker and r
     CHECK(defender.pose == scenario.units.front().pose);
 }
 
+TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an intact gatehouse") {
+    constexpr Vec3 tower{-51.56f, -45.f, 7.58f};
+    constexpr Vec3 roof{-50.f, -20.f, 7.75f};
+    auto scenario = DaykanWall(tower);
+    scenario.units.back().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = FortressOuterGateSegment(world);
+    const auto gatehouse = FortressGatehouseRoof(world, gate);
+    REQUIRE(gatehouse);
+    REQUIRE(gatehouse->center == roof);
+    REQUIRE(CanStandOnFortressDeck(world, tower));
+    REQUIRE(SiegeSegmentIntact(world, gate));
+
+    FlatNavigationService nav;
+    auto &defender = *FindUnit(world, {1});
+    bool crossed_curtain = false;
+    for (unsigned tick = 0; tick < 240 && !OnGatehouseRoof(*gatehouse, defender.pose.position, .02f); ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        const auto point = defender.pose.position;
+        crossed_curtain |= std::abs(point.z - 4.8f) < .02f && point.y > -42.f && point.y < -25.f;
+        REQUIRE(point.z > 0.f);
+    }
+    CHECK(crossed_curtain);
+    CHECK(OnGatehouseRoof(*gatehouse, defender.pose.position, .02f));
+    CHECK(SiegeSegmentIntact(world, gate));
+}
+
 TEST_CASE("fortress.Daykan posted archers aim along their own deck without abandoning the post") {
     auto scenario = DaykanWall({-50.f, -40.f, 4.8f});
     auto &bowman = scenario.units.front();
