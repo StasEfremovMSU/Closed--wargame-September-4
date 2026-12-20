@@ -134,3 +134,22 @@ TEST_CASE("replay.bansrot_combat_profiles_survive_a_snapshot") {
     CHECK(EffectiveMonsterKind(restored.value.state.units.back()) == MonsterKind::Troll);
     CHECK(StateHash(restored.value.state) == StateHash(created.value));
 }
+
+TEST_CASE("combat.bansrot_armour_blocks_high_damage_ordinary_physical_attacks") {
+    for (const bool projectile : {false, true}) {
+        CAPTURE(projectile);
+        auto scenario = BansrotDuel();
+        auto &attacker = scenario.units.front();
+        attacker.weapon.damage = 50.f;
+        if (projectile) {
+            attacker.archer = true;
+            attacker.ranged_weapon = RangedWeapon::Bow;
+        }
+        auto created = CreateWorld(scenario, 7);
+        REQUIRE(created);
+        auto &world = created.value;
+        const float initial_health = world.units[1].health;
+        ResolveStrike(world, projectile, false, 50.f);
+        CHECK(world.units[1].health == initial_health);
+    }
+}
