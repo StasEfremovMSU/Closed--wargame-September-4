@@ -352,6 +352,55 @@ std::vector<Pose> SmoothGridRoute(Pose start, std::span<const Pose> route, bool 
     return result;
 }
 
+void RelaxFixedFacingRoute(Pose start, std::vector<Pose> &route, const auto &traversable) {
+    // The local lookahead may leave two simplified runs where one straight
+    // segment fits. Check visibility again on the reduced route.
+    size_t kept = 0;
+    for (const auto point : route) {
+        while (kept > 0) {
+            const auto before = kept > 1 ? route[kept - 2] : start;
+            if (before.yaw != route[kept - 1].yaw || before.yaw != point.yaw || !traversable(before, point))
+                break;
+            --kept;
+        }
+        route[kept++] = point;
+    }
+    route.resize(kept);
+
+    // A bend can be visible from both neighbors and still sit far from the
+    // blocker. Move it inward while keeping both new segments passable.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i + 1 < route.size(); ++i) {
+            const auto before = i == 0 ? start : route[i - 1];
+            auto &bend = route[i];
+            const auto after = route[i + 1];
+            if (before.yaw != bend.yaw || after.yaw != bend.yaw ||
+                before.position.z != bend.position.z || after.position.z != bend.position.z)
+                continue;
+            const auto length = [&](Vec3 point) {
+                return Distance(before.position, point) + Distance(point, after.position);
+            };
+            const auto midpoint = before.position + (after.position - before.position) * .5f;
+            for (const auto target : {midpoint, before.position, after.position}) {
+                const auto initial = bend.position;
+                if (length(target) >= length(initial) - .01f)
+                    continue;
+                float clear = 0.f, blocked = 1.f;
+                for (int probe = 0; probe < 8; ++probe) {
+                    const float fraction = (clear + blocked) * .5f;
+                    const Pose candidate{initial + (target - initial) * fraction, bend.yaw};
+                    if (traversable(before, candidate) && traversable(candidate, after)) {
+                        clear = fraction;
+                        bend = candidate;
+                    } else {
+                        blocked = fraction;
+                    }
+                }
+            }
+        }
+    }
+}
+
 PathResult DirectPath(const PathRequest &request, const auto &traversable) {
     if (request.face_travel && !request.preserve_facing) {
         const auto leg = TravelLeg(request.start, request.goal, request.arrival_yaw);
@@ -1708,8 +1757,11 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     route.push_back({r.goal, route.back().yaw});
     if (r.arrival_yaw && std::abs(std::remainder(route.back().yaw - *r.arrival_yaw, 2 * Pi)) > .00001f)
         route.push_back({r.goal, *r.arrival_yaw});
-    if (r.smooth_fallback)
+    if (r.smooth_fallback) {
         route = SmoothGridRoute(r.start, route, false, r.preserve_facing, traversable);
+        if (r.preserve_facing)
+            RelaxFixedFacingRoute(r.start, route, traversable);
+    }
     return {Status::Ok, std::move(route)};
 }
 } // namespace battle
