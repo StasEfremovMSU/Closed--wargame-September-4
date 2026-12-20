@@ -3566,9 +3566,15 @@ const SiegeEquipmentState * AutonomousSiegeAssignment(const World &world, const 
     const auto equipment = std::ranges::find_if(world.siege_equipment, [&](const auto &device) {
         if (device.crew_regiment != regiment.id)
             return false;
-        if (device.outer_landing && (device.phase == SiegeEquipmentPhase::Approaching ||
-                                     (device.phase == SiegeEquipmentPhase::Emplaced && device.approach_order)))
-            return true;
+        if (device.outer_landing) {
+            if (device.phase == SiegeEquipmentPhase::Approaching)
+                return true;
+            if (device.phase == SiegeEquipmentPhase::Emplaced)
+                return bool(device.approach_order);
+            // Outer ladders have a fixed landing rather than a siege segment.
+            return (device.phase == SiegeEquipmentPhase::Carrying || device.phase == SiegeEquipmentPhase::Raising) &&
+                CrewIntact(world, device);
+        }
         if (!AutonomousRam(device) && !AutonomousLadder(device))
             return false;
         if (device.phase == SiegeEquipmentPhase::Approaching)
