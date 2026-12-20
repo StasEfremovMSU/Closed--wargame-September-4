@@ -160,7 +160,29 @@ uint32_t CohortPhase(uint64_t figure_key, RegimentId regiment, uint32_t cohorts)
     return uint32_t(x % cohorts);
 }
 
-bool RangedReadyThisTick(const World &world, const UnitState &unit, Tick ready) {
+// Palaepaphos originally assigned posts starting at 49. The editable roster now
+// extends past that ID. Keep the garrison's firing and reaction schedule tied to
+// post order, while its real IDs remain disjoint from all selectable companies.
+struct GarrisonPhases {
+    RegimentId first{};
+    explicit GarrisonPhases(const World &world) {
+        const auto &s = world.scenario;
+        if (!s.fortress || s.fortress->castle_town || !ActivePalaepaphosCourt(*s.fortress, s.obstacles))
+            return;
+        for (const auto &post : s.regiments)
+            if (post.wall_detachment) {
+                first = post.id;
+                break;
+            }
+    }
+    RegimentId key(const UnitState &unit, const RegimentState *regiment) const {
+        if (first && regiment && regiment->wall_detachment && unit.regiment.value >= first.value)
+            return RegimentId{49 + (unit.regiment.value - first.value)};
+        return unit.regiment;
+    }
+};
+
+bool RangedReadyThisTick(const World &world, const UnitState &unit, Tick ready, RegimentId phase) {
     if (unit.control == ControlMode::PlayerControlled)
         return true;
     if (unit.kneeling_fire_tick && unit.kneeling_fire_tick == world.tick)
@@ -182,7 +204,7 @@ bool RangedReadyThisTick(const World &world, const UnitState &unit, Tick ready) 
     const auto configured = world.scenario.rules.ranged_cohorts;
     const auto cohorts = world.scenario.rules.adaptive_battle && unit.platform == BattlePlatform::FieldGun
         ? std::max(configured, 12u) : configured;
-    return world.tick % cohorts == RangedPhase(unit.id, unit.regiment, cohorts);
+    return world.tick % cohorts == RangedPhase(unit.id, phase, cohorts);
 }
 
 bool CanFireFromRank(const World &world, const UnitState &unit, const RegimentState *regiment) {
@@ -2249,6 +2271,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     if (!enemies)
         return;
     const bool tactics = w.scenario.rules.regiment_tactics;
+    const GarrisonPhases phases(w);
     AttackAspects aspects(w);
     const auto *hill = w.scenario.hill ? &*w.scenario.hill : nullptr;
     struct Shooter {
@@ -2287,7 +2310,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             secondary_regiment->flight_capable && u.pose.position.z > FlightHeight(FlightAltitude::Low);
         const bool alternate_available = u.ranged_attack && u.ammunition_remaining &&
             !passing_overhead && !holding_volley &&
-            u.ranged_ready_tick <= w.tick && (releasing_volley || RangedReadyThisTick(w, u, u.ranged_ready_tick)) &&
+            u.ranged_ready_tick <= w.tick && (releasing_volley || RangedReadyThisTick(w, u, u.ranged_ready_tick, phases.key(u, secondary_regiment))) &&
             CanFireFromRank(w, u, secondary_regiment) &&
             (!contact || !u.regiment || contact->RangedTargetAllowed(u, false));
         if ((!alternate_available && u.ready_tick > w.tick && (!u.archer || u.dagger_ready_tick > w.tick)) ||
@@ -2333,7 +2356,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             if (!r->manual_fire_control && !r->staff_fire_target)
                 continue;
         }
-        if (projectile && !alternate_ready && !releasing_volley && !RangedReadyThisTick(w, u, ready))
+        if (projectile && !alternate_ready && !releasing_volley && !RangedReadyThisTick(w, u, ready, phases.key(u, r)))
             continue;
         shooters.push_back({i, r, r ? r->team : u.independent_team, projectile});
     }
@@ -2750,7 +2773,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             if (ready == 0 || ready != w.tick) {
                 // Vary the opening cohorts between seeds while keeping later retries stable.
                 const auto phase_key = ready == 0 ? u.id.value ^ (w.seed * PhaseKeyMultiplier) : u.id.value;
-                if (w.tick % InfantryReactionWindow != CohortPhase(phase_key, u.regiment, InfantryReactionWindow))
+                if (w.tick % InfantryReactionWindow != CohortPhase(phase_key, phases.key(u, regiment), InfantryReactionWindow))
                     continue;
             }
         }
