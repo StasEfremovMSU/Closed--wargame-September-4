@@ -1800,13 +1800,22 @@ bool StageDaykanApproach(World &world, const NavigationService &nav, const Regim
     const float scale = fort.wall_half_thickness / .8f;
     const float stand_off = std::max(7.5f * scale, .5f * size.depth_m + 4.f * scale);
     const float shoulder = size.width_m + .7f;
+    const float wing = shoulder + std::max(4.f * scale, .5f * size.width_m);
+    const auto retreat_step = std::max(4.f * scale, size.depth_m + 1.f);
+    const std::array retreats{0.f, retreat_step, 2.f * retreat_step, 3.f * retreat_step};
+    const std::array flanks{0.f, -shoulder, shoulder, -wing, wing};
     const bool waiting = regiment.order && regiment.order->priority == SiegeStagePriority;
     if (waiting && regiment.order->status <= OrderStatus::Completed && regiment.order->facing &&
         Dot(Forward(*regiment.order->facing), axis) > .99f) {
         const auto offset = regiment.order->point - entrance.approach.position;
         const float depth = -Dot(offset, axis);
-        if (depth >= stand_off - scale && depth <= stand_off + 17.f * scale + size.depth_m &&
-            std::abs(Dot(offset, lateral)) <= shoulder + scale &&
+        const float lane = Dot(offset, lateral);
+        const bool assigned_post = std::ranges::any_of(retreats, [&](float retreat) {
+            return std::abs(depth - stand_off - retreat) < .25f;
+        }) && std::ranges::any_of(flanks, [&](float flank) {
+            return std::abs(lane - flank) < .25f;
+        });
+        if (assigned_post &&
             (busy || (LiveOrder(regiment, SiegeStagePriority) && regiment.order->type == OrderType::MoveTo) ||
              (NearDaykanEntrance(fort, regiment, entrance) &&
               UnitTerrainLimit(world, regiment.order->point, entrance.approach.position,
@@ -1817,9 +1826,7 @@ bool StageDaykanApproach(World &world, const NavigationService &nav, const Regim
     const bool retry = waiting && regiment.order->status == OrderStatus::Failed;
     if (retry ? world.tick % 20 != regiment.id.value % 20 : world.tick % 10 != 0)
         return false;
-    const auto retreat_step = std::max(4.f * scale, size.depth_m + 1.f);
-    const std::array retreats{0.f, retreat_step, 2.f * retreat_step, 3.f * retreat_step};
-    const std::array flanks{0.f, -shoulder, shoulder};
+    const auto mouth = entrance.approach.position - axis * (fort.wall_half_thickness + scale);
     std::array<Pose, retreats.size() * flanks.size()> posts{};
     size_t count = 0;
     std::optional<Pose> previous;
@@ -1829,7 +1836,7 @@ bool StageDaykanApproach(World &world, const NavigationService &nav, const Regim
         if (InFortressCourtyard(fort, post.position) ||
             entrance.outer == InDaykanOuterCurtain(fort, post.position) ||
             !SiegePostFree(world, regiment, post) ||
-            UnitTerrainLimit(world, post.position, entrance.approach.position, regiment.formation.body_radius_m) < 1.f)
+            UnitTerrainLimit(world, post.position, mouth, regiment.formation.body_radius_m) < 1.f)
             continue;
         if (retry && post.position == regiment.order->point) {
             previous = post;
