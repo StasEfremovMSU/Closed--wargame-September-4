@@ -783,6 +783,45 @@ TEST_CASE("fortress.equipment_reinforcements Daykan reserves use another entranc
     CHECK(Distance(order->point, start) <= 24.01f);
 }
 
+TEST_CASE("fortress.equipment_reinforcements a full Daykan ladder queue leaves the reserve free to approach a breach") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    const Vec3 start{-77.f, 52.f, 0.f};
+    AddCompany(scenario, {13}, 1, start);
+    const Vec3 foot{-50.f - SiegeExteriorLadderRunM, 52.f, 0.f};
+    for (unsigned index = 0; index < 3; ++index)
+        AddCompany(scenario, {3 + index}, 1, foot + Vec3{-6.f, 5.f * (float(index) - 1.f), 0.f});
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {131}, SiegeGateHits));
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    ladder.pose.position = foot;
+    ladder.outer_landing = Vec3{-50.f, 52.f, SiegeTowerBridgeHeightM};
+    for (unsigned index = 0; index < 3; ++index) {
+        auto &queued = *FindRegiment(world, {3 + index});
+        queued.order = Order{.recipient = queued.id, .type = OrderType::MoveTo, .priority = SiegeAssaultPriority,
+                             .point = queued.pose.position, .status = OrderStatus::Active,
+                             .pace = MovementPace::Run, .facing = 0.f};
+    }
+    auto &company = *FindRegiment(world, {13});
+    company.siege_assault_release = 0;
+    world.tick = 23;
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(Distance(order->point, SiegeSegmentAimPoint(world, gate)) <
+          Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
+}
+
 TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a shorter leg around the files") {
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
     AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
