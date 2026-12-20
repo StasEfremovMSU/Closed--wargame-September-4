@@ -1869,7 +1869,8 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     constexpr float LegLength = 24.f;
     const auto direction = lead * (1.f / remaining);
     const auto leg = direction * std::min(remaining, LegLength);
-    const Vec3 clearance{-direction.y, direction.x, 0.f};
+    const Vec3 perpendicular{-direction.y, direction.x, 0.f};
+    const auto clearance = perpendicular * (Dot(perpendicular, offset) > 0.f ? 1.f : -1.f);
     const auto issue = [&](Pose post) {
         Order order;
         order.recipient = regiment.id;
@@ -1887,7 +1888,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     // Exhaust the direct options before spending any of the grid search budget.
     std::vector<Pose> blocked_routes;
     for (const auto fraction : {1.f, .67f, .33f, .17f}) {
-        for (const auto shift : {0.f, -shoulder, shoulder, -2.f * shoulder, 2.f * shoulder}) {
+        for (const auto shift : {0.f, shoulder, -shoulder, 2.f * shoulder, -2.f * shoulder}) {
             const auto travel = leg * fraction + clearance * shift;
             const auto length = Length(travel);
             if (length < 4.f)

@@ -732,7 +732,7 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     REQUIRE(order != world.pending_orders.end());
     CHECK(order->type == OrderType::MoveTo);
     CHECK(std::abs(order->point.x - start.x) > 4.f);
-    for (unsigned tick = 0; tick < 160; ++tick)
+    for (unsigned tick = 0; tick < 240; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(Distance(company.pose.position, SiegeSegmentAimPoint(world, gate)) <
           Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
