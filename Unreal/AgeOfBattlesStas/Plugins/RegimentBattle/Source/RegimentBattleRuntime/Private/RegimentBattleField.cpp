@@ -3434,10 +3434,63 @@ struct FRegimentBattleSession
             if (Regiment.waypoint >= Regiment.route.size() || !VisibleRegiments.Contains(Regiment.id.value))
                 continue;
             auto& Route = SiegePotential.Routes.AddDefaulted_GetRef();
-            Route.Add(WorldLocation(Regiment.pose.position, Origin) + RouteLift);
+            battle::Vec3 Previous = Regiment.pose.position;
+            Route.Add(WorldLocation(Previous, Origin) + RouteLift);
             --PointsLeft;
-            for (size_t I = Regiment.waypoint; I < Regiment.route.size() && PointsLeft > 0; ++I, --PointsLeft)
-                Route.Add(WorldLocation(Regiment.route[I].position, Origin) + RouteLift);
+            const auto AppendLeg = [&](battle::Vec3 Destination)
+            {
+                const auto Delta = Destination - Previous;
+                const float Length = battle::Length(Delta);
+                if (Length < .001f)
+                    return;
+                constexpr float SampleSpacingMeters = 4.f;
+                const int32 Segments = FMath::CeilToInt(Length / SampleSpacingMeters);
+                for (int32 I = 1; I <= Segments && PointsLeft > 0; ++I, --PointsLeft)
+                {
+                    const auto Point = I == Segments ? Destination : Previous + Delta * (float(I) / Segments);
+                    Route.Add(WorldLocation(Point, Origin) + RouteLift);
+                }
+                Previous = Destination;
+            };
+
+            size_t Waypoint = Regiment.waypoint;
+            if (const auto& Lane = Regiment.march_lane; Lane && Lane->next < Lane->detour.size())
+            {
+                for (size_t I = Lane->next; I < Lane->detour.size() && PointsLeft > 0; ++I)
+                    AppendLeg(Lane->detour[I]);
+
+                // Mirror FinishMarchDetour in BattleCore. Yielding regiments return to their original waypoint.
+                if (!Lane->yield_to && Lane->detour.size() >= 2)
+                {
+                    const auto Travel = Lane->detour[1] - Lane->detour[0];
+                    const battle::Vec3 Side{-Travel.y, Travel.x, 0.f};
+                    const float LateralLength = battle::Length(Side);
+                    if (LateralLength >= .01f)
+                    {
+                        const auto SideUnit = Side * (1.f / LateralLength);
+                        const auto End = Lane->detour.back();
+                        constexpr size_t MaxMarchLookahead = 32;
+                        const size_t Limit = Waypoint + FMath::Min(Regiment.route.size() - Waypoint, MaxMarchLookahead);
+                        for (; Waypoint < Limit; ++Waypoint)
+                        {
+                            const auto& Pose = Regiment.route[Waypoint];
+                            const auto Offset = Pose.position - End;
+                            const float YawDelta = std::remainder(Pose.yaw - Lane->waypoint.yaw, 2.f * battle::Pi);
+                            if (battle::Dot(Offset, Travel) > .001f || FMath::Abs(YawDelta) >= .0001f ||
+                                FMath::Abs(battle::Dot(Offset, SideUnit)) >= .002f)
+                                break;
+                        }
+                    }
+                }
+            }
+
+            for (; Waypoint < Regiment.route.size() && PointsLeft > 0; ++Waypoint)
+                AppendLeg(Regiment.route[Waypoint].position);
+            if (Route.Num() == 1)
+            {
+                SiegePotential.Routes.Pop();
+                ++PointsLeft;
+            }
         }
     }
 
