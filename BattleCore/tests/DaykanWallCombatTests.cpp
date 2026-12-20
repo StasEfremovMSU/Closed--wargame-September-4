@@ -584,6 +584,13 @@ TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an inta
     scenario.units.back().speed = 0.f;
     bool player_hold = false, full_gatehouse = false;
     SUBCASE("idle infantry") {}
+    SUBCASE("idle bowman with arrows") {
+        auto &bow = scenario.units.front();
+        bow.archer = true;
+        bow.ranged_weapon = RangedWeapon::Bow;
+        bow.ammunition = 5;
+        bow.weapon.range = 5.f;
+    }
     SUBCASE("infantry under a player hold order") { player_hold = true; }
     SUBCASE("gatehouse already garrisoned") {
         full_gatehouse = true;
@@ -610,6 +617,10 @@ TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an inta
     REQUIRE(gatehouse->center == roof);
     REQUIRE(CanStandOnFortressDeck(world, tower));
     REQUIRE(SiegeSegmentIntact(world, gate));
+    if (full_gatehouse)
+        REQUIRE(std::ranges::count_if(world.units, [&](const UnitState &unit) {
+            return OnGatehouseRoof(*gatehouse, unit.pose.position, .02f);
+        }) == FortressGateGuardCount);
     if (player_hold) {
         auto &post = *FindRegiment(world, {1});
         post.order = Order{.id = {world.next_order_id++}, .recipient = post.id,
@@ -619,19 +630,22 @@ TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an inta
 
     FlatNavigationService nav;
     bool crossed_curtain = false;
-    for (unsigned tick = 0; tick < 240 &&
-         !OnGatehouseRoof(*gatehouse, FindUnit(world, {1})->pose.position, .02f); ++tick) {
+    for (unsigned tick = 0; tick < 240 && (full_gatehouse ||
+         !OnGatehouseRoof(*gatehouse, FindUnit(world, {1})->pose.position, .02f)); ++tick) {
         REQUIRE(Step(world, {}, {}, nav));
         const auto point = FindUnit(world, {1})->pose.position;
         crossed_curtain |= std::abs(point.z - 4.8f) < .02f && point.y > -42.f && point.y < -25.f;
         REQUIRE(point.z > 0.f);
         if (tick == 30 && !player_hold && !full_gatehouse) {
             auto restored = Restore(Capture(world));
+            CAPTURE(point.x, point.y, point.z);
+            INFO(restored.diagnostics.empty() ? "" : restored.diagnostics.front().message);
             REQUIRE(restored);
             world = std::move(restored.value);
         }
     }
     const auto point = FindUnit(world, {1})->pose.position;
+    CAPTURE(point.x, point.y, point.z);
     if (player_hold)
         CHECK(point == tower);
     else if (full_gatehouse)
