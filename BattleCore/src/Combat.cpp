@@ -2218,7 +2218,7 @@ void AppendPersonalStrike(const World &w, const LocalMelee *contact, std::vector
     const auto *target = PersonalStrikeTarget(w, *officer, strike, *contact);
     BattleEvent event{{w.next_event_id + out.size()}, w.tick, EventKind::AttackLaunched,
                       officer->id, target ? target->id : UnitId{}, officer->regiment, 0.f, "personal melee"};
-    event.due_tick = w.tick + PersonalStrikeWindup(strike.result);
+    event.due_tick = w.tick + w.MeleeTicks(PersonalStrikeWindup(strike.result));
     event.personal_result = strike.result;
     event.personal_side = strike.side;
     if (target) {
@@ -2556,7 +2556,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 stone.source = u.id;
                 stone.regiment = u.regiment;
                 stone.due_tick = w.tick + ProjectileFlightTicks(Distance(u.pose.position, point),
-                                                               u.weapon.projectile_speed_mps, false);
+                                                               w.ShotSpeed(u, u.weapon.projectile_speed_mps), false);
                 stone.reason = "catapult stone at fortress";
                 stone.projectile = stone.high_arc = true;
                 // Fixed masonry is easier to range than a moving target, while
@@ -2850,8 +2850,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             target->control == ControlMode::PlayerControlled && !charge
             ? std::max(weapon.windup_ticks, OfficerStrikeWindup) : weapon.windup_ticks;
         // Canister resolves on the same simulation step, with the firing geometry from launch.
-        const Tick duration = e.projectile ? ProjectileFlightTicks(distance, weapon.projectile_speed_mps, canister)
-                                           : melee_windup;
+        const Tick duration = e.projectile ? ProjectileFlightTicks(distance, w.ShotSpeed(u, weapon.projectile_speed_mps), canister)
+                                           : w.MeleeTicks(melee_windup);
         e.due_tick = w.tick + duration;
         const std::string_view ranged_reason = canister ? FieldGunCanisterReason :
             field_gun ? FieldGunRoundShotReason : aim.contested ? "risky volley" :
@@ -3201,7 +3201,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             auto &state = u->personal_combat;
             const auto intent = state.queued_strike;
             state.queued_strike = {};
-            state.strike_ready_tick = std::max(state.heavy_recovery_until, w.tick + PersonalStrikeRecovery(intent.result));
+            state.strike_ready_tick = std::max(state.heavy_recovery_until, w.tick + w.MeleeTicks(PersonalStrikeRecovery(intent.result)));
             u->ready_tick = std::max(u->ready_tick, state.strike_ready_tick);
             if (intent.result == PersonalCombatResult::HeavyStrike)
                 state.heavy_recovery_until = state.strike_ready_tick;
@@ -3263,7 +3263,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         const bool player_dragon_melee = !e.projectile && u->dragon_body_wound_limit &&
             u->control == ControlMode::PlayerControlled;
         const Tick recovery = player_dragon_melee ? std::min<Tick>(weapon.cooldown_ticks, 26) : weapon.cooldown_ticks;
-        cooldown = w.tick + (scythe ? 3 : recovery);
+        cooldown = w.tick + (e.projectile ? recovery : w.MeleeTicks(scythe ? 3 : recovery));
         if (e.reason.starts_with(ControlledOffHandStrikeReason) ||
             e.reason.starts_with(ControlledDragonSweepReason))
             cooldown = std::max(cooldown, e.due_tick + 1);

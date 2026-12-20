@@ -321,6 +321,15 @@ struct World {
     std::vector<MagicEffectState> magic_effects;
     std::vector<RegimentStandardState> regiment_standards;
     std::vector<Vec3> claimed_wall_bays; // Stable centres, including auxiliary Daykan decks.
+    // Interactive playback runs at 13 instead of 20 ticks per real second.
+    // Keep the command clock and marching pace separate from close combat.
+    bool paced_playback{};
+    Tick MeleeTicks(Tick ticks) const {
+        return !paced_playback || !ticks ? ticks : (ticks * 13 + 10) / 20;
+    }
+    float ShotSpeed(const UnitState &unit, float speed) const {
+        return paced_playback && unit.platform == BattlePlatform::Catapult ? speed * 2.4f : speed;
+    }
 };
 struct WorldStats {
     uint64_t living_units{}, dead_units{}, regiment_count{}, rank_and_file_count{},

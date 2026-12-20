@@ -120,7 +120,7 @@ PersonalCombatStatus InspectPersonalCombat(const World &w, UnitId id) {
         return status;
     status.charging = s.charge_start != 0;
     status.charge_started_tick = status.charging ? s.charge_start - 1 : 0;
-    status.heavy_ready = status.charging && w.tick - status.charge_started_tick >= PersonalChargeThresholdTicks;
+    status.heavy_ready = status.charging && w.tick - status.charge_started_tick >= w.MeleeTicks(PersonalChargeThresholdTicks);
     status.strike_ready_tick = std::max(s.strike_ready_tick, unit->ready_tick);
     status.heavy_recovery_until = s.heavy_recovery_until;
     status.parry_until = unit->parry_until;
