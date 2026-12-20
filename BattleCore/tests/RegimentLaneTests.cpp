@@ -126,16 +126,19 @@ TEST_CASE("navigation.a_wide_marching_line_rejoins_after_passing_deep_allied_ran
     const GridNavigationService nav(scenario.obstacles, 1.f, 281, 181, {-140.f, -90.f, 0.f});
     REQUIRE(Step(world, {}, {}, nav));
     bool diagonal = false;
+    float route_length = 0.f;
     auto from = scenario.regiments[0].pose;
     const std::array occupied{FormationBlock{holder.pose, Footprint(holder)}};
     for (const auto point : mover.route) {
         const auto step = point.position - from.position;
         diagonal |= std::abs(step.x) > .01f && std::abs(step.y) > .01f;
+        route_length += Length(step);
         CHECK(point.yaw == 0.f);
         CHECK(nav.CanTraverse(from, point, Footprint(mover), occupied));
         from = point;
     }
     CHECK(diagonal);
+    CHECK(route_length < 150.f);
     for (int tick = 1; tick < 1600; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
     REQUIRE(mover.order);
