@@ -1867,7 +1867,9 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     if (remaining < 4.f)
         return staged || marching;
     constexpr float LegLength = 24.f;
-    const auto leg = lead * std::min(1.f, LegLength / remaining);
+    const auto direction = lead * (1.f / remaining);
+    const auto leg = direction * std::min(remaining, LegLength);
+    const Vec3 clearance{-direction.y, direction.x, 0.f};
     const auto issue = [&](Pose post) {
         Order order;
         order.recipient = regiment.id;
@@ -1880,12 +1882,13 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
         return SubmitOrder(world, order) == Status::Ok;
     };
 
-    // Try shorter or offset legs when the echelons screen the direct route.
+    // Try shorter legs and clearance perpendicular to the actual heading so
+    // a company marching along the curtain can go around the ranks ahead.
     // Exhaust the direct options before spending any of the grid search budget.
     std::vector<Pose> blocked_routes;
-    for (const auto fraction : {1.f, .67f, .33f}) {
+    for (const auto fraction : {1.f, .67f, .33f, .17f}) {
         for (const auto shift : {0.f, -shoulder, shoulder, -2.f * shoulder, 2.f * shoulder}) {
-            const auto travel = leg * fraction + lateral * shift;
+            const auto travel = leg * fraction + clearance * shift;
             const auto length = Length(travel);
             if (length < 4.f)
                 continue;
