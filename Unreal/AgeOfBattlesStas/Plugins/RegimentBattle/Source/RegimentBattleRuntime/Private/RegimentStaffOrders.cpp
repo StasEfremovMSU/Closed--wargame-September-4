@@ -5,6 +5,8 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/command/Services.h"
+#include "battle/command/Runtime.h"
+#include "battle/Control.h"
 #include "battle/Combat.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -288,6 +290,57 @@ bool IsStaffOrder(O Order)
     return Directive(Order) != D::None;
 }
 
+FOrderLink DescribeLink(const battle::World& World, uint64 Group)
+{
+    if (!World.command_state || !World.controlled || !Group)
+        return {};
+    const auto& Hierarchy = World.command_state->hierarchy;
+    const auto* Target = cmd::FindNode(Hierarchy, {Group});
+    if (!Target || (Target->level != cmd::Level::Group && Target->level != cmd::Level::Part))
+        return {};
+    const auto* Army = PlayerArmy(World);
+    if (Army && cmd::UsesStaffCourier(World, Army->id, Target->id))
+        return {LOCTEXT("CourierRoute", "Приказ везёт адъютант. Командир группы подаёт сигнал полкам."),
+            LOCTEXT("CourierHelp", "Выберите группу и приказ. Если все адъютанты заняты, приказ ждёт отправки в штабе."), false};
+    if (!World.scenario.rules.local_player_signals)
+        return {Army ? LOCTEXT("ArmySignal", "Штаб передаёт сигнал группам, группы — полкам.")
+            : LOCTEXT("GroupSignal", "Полки группы получают приказ по сигналу без ограничения дальности."), {}, false};
+
+    // StaffSignalReady checks one reachable regiment for the army-to-group leg,
+    // then checks each recipient independently for a group officer.
+    TArray<FText> Rows;
+    int32 Ready = 0;
+    float Radius = 0.f;
+    FNumberFormattingOptions Metres;
+    Metres.SetMaximumFractionalDigits(1);
+    for (const auto Id : cmd::OwnedRegiments(Hierarchy, Target->id))
+    {
+        const auto* Regiment = battle::FindRegiment(World, Id);
+        if (!Regiment || Regiment->units.empty())
+            continue;
+        const auto Signal = battle::AssessLocalSignal(World, World.controlled, Id);
+        if (!Signal.receiver)
+        {
+            Rows.Add(FText::Format(LOCTEXT("NoSignalReceiver", "{0} · нет связи"), RegimentName(*Regiment)));
+            continue;
+        }
+        const bool bInRange = Signal.status == battle::LocalSignalStatus::Ready;
+        Ready += bInRange ? 1 : 0;
+        Radius = Signal.range_m;
+        Rows.Add(FText::Format(bInRange ? LOCTEXT("InSignalRange", "{0} · {1} м · в радиусе")
+            : LOCTEXT("OutOfSignalRange", "{0} · {1} м · вне радиуса"),
+            RegimentName(*Regiment), FText::AsNumber(Signal.distance_m, &Metres)));
+    }
+    if (Rows.IsEmpty() || Radius <= 0.f)
+        return {LOCTEXT("NoSignalUnits", "Нет связи с полками группы. Подойдите к строю."), FText::Join(FText::FromString(TEXT("\n")), Rows), true};
+    const auto Caption = Army
+        ? FText::Format(Ready ? LOCTEXT("ArmyHasSignal", "Группа в радиусе сигнала · {0} м")
+            : LOCTEXT("ArmyNeedsSignal", "Приблизьтесь к любому полку группы на {0} м"), FText::AsNumber(Radius, &Metres))
+        : FText::Format(LOCTEXT("GroupHasSignal", "Сигнал · {0} м   |   В радиусе {1} из {2}"),
+            FText::AsNumber(Radius, &Metres), Ready, Rows.Num());
+    return {Caption, FText::Join(FText::FromString(TEXT("\n")), Rows), Army ? !Ready : Ready < Rows.Num()};
+}
+
 FText Action(D Directive)
 {
     switch (Directive)
@@ -522,6 +575,8 @@ FText Latest(const battle::World& World, battle::RegimentId Selected,
         {
             if (Command.command_task.staff_directive == D::GeneralMainAttack)
                 return MainAttackPrepared(World, Command.command_task);
+            if (Command.command_task.staff_directive != D::None)
+                return FText::Format(LOCTEXT("StaffPending", "{0} · ожидает отправки"), Action(Command.command_task.staff_directive));
             break;
         }
     }
@@ -561,11 +616,14 @@ FText Latest(const battle::World& World, battle::RegimentId Selected,
                 Receipts.Add(Task->recipient == SelectedGroup ? DescribeDispatch(World, *Task, Message, Selected) :
                     FText::Format(LOCTEXT("GroupAdvanceReceipt", "{0} · {1}"), NodeName(World, Task->recipient),
                         DeliveryText(Message.status)));
-        return FText::Join(FText::FromString(TEXT("\n")), Receipts);
+        return FText::Format(LOCTEXT("ScopeReceipt", "{0}\n{1}"), Action(MostRecent.staff_directive),
+            FText::Join(FText::FromString(TEXT("\n")), Receipts));
     }
     if (LastSelected && MostRecent.staff_directive != D::GeneralReinforce)
         Last = LastSelected;
-    return DescribeDispatch(World, std::get<cmd::CommandTask>(Last->payload), *Last, Selected);
+    const auto& Dispatch = std::get<cmd::CommandTask>(Last->payload);
+    return FText::Format(LOCTEXT("ScopeReceipt", "{0}\n{1}"), Action(Dispatch.staff_directive),
+        DescribeDispatch(World, Dispatch, *Last, Selected));
 }
 
 FText Queue(const battle::World& World, const battle::NavigationService&, O Order, battle::RegimentId Selected,
@@ -597,7 +655,10 @@ FText Queue(const battle::World& World, const battle::NavigationService&, O Orde
     }
     if (Order == O::GeneralMainAttack)
         return MainAttackPrepared(World, Packets.front().command_task);
-    return FText::Format(LOCTEXT("OrderQueued", "Приказ подготовлен · групп {0}"), int32(Packets.size()));
+    const auto& Task = Packets.front().command_task;
+    return Packets.size() == 1
+        ? FText::Format(LOCTEXT("DispatchPrepared", "{0} · {1}\nПриказ подготовлен"), NodeName(World, Task.recipient), Action(Task.staff_directive))
+        : FText::Format(LOCTEXT("ScopePrepared", "{0} · групп {1}\nПриказ подготовлен"), Action(Task.staff_directive), int32(Packets.size()));
 }
 }
 

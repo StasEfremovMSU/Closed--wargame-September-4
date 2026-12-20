@@ -2,6 +2,7 @@
 
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "RegimentBattleField.h"
+#include "RegimentBattleNotices.h"
 #include "RegimentCommandStyle.h"
 #include "SRegimentOfficerDisplay.h"
 #include "Styling/CoreStyle.h"
@@ -62,7 +63,7 @@ TSharedRef<SWidget> SRegimentCommandPanel::MakeBranch(const FRegimentDecisionHud
     if (Entry.Team == 0)
         Content->AddSlot().AutoHeight().Padding(6, 3, 6, 8)
         [
-            SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).ButtonColorAndOpacity(RegimentCommandStyle::Highlight)
+            SNew(SButton).ButtonStyle(&RegimentCommandStyle::Button()).ButtonColorAndOpacity(RegimentCommandStyle::OfficerSelect)
             .IsFocusable(false)
             .ContentPadding(FMargin(6, 4))
             .ToolTipText(LOCTEXT("PossessHelp", "Взять под управление этого офицера"))
@@ -81,6 +82,7 @@ TSharedRef<SWidget> SRegimentCommandPanel::MakeBranch(const FRegimentDecisionHud
             [
                 SNew(STextBlock)
                 .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                .ColorAndOpacity(CommandInk)
                 .Text(LOCTEXT("Possess", "Выбрать офицера"))
             ]
         ];
@@ -267,6 +269,8 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
             if (!Entry.Parent)
                 Branches->AddSlot().AutoHeight().Padding(0, 0, 5, 6)[MakeBranch(Entry, 0)];
 
+            if (Entry.bIndividualMage)
+                continue;
             Markers->AddSlot()
                 .AutoSize(true)
                 .Alignment(FVector2D(.5, 1))
@@ -286,7 +290,8 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
                     .ToolTipText_Lambda([this, Node]
                     {
                         const auto* Current = Decision(Node);
-                        return Current ? (Current->Contact.IsEmpty() ? Current->Intel : Current->Contact) : FText::GetEmpty();
+                        return Current ? FText::Format(LOCTEXT("WorldDecisionDetails", "{0} · {1}\n{2}"), Current->Name,
+                            Current->State, Current->Contact.IsEmpty() ? Current->Intel : Current->Contact) : FText::GetEmpty();
                     })
                     [
                         SNew(STextBlock)
@@ -295,9 +300,7 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
                         .Text_Lambda([this, Node]
                         {
                             if (const auto* Current = Decision(Node))
-                                return FText::Format(LOCTEXT("WorldDecision", "{0} · {1}"), Current->Name,
-                                    Current->MeleeRegiments && Current->Regiment
-                                        ? Current->Contact : Current->State);
+                                return Current->bGeneral ? LOCTEXT("MapGeneral", "Главком") : CompactFieldName(Current->Name);
                             return FText::GetEmpty();
                         })
                     ]
@@ -361,7 +364,7 @@ void SRegimentCommandPanel::Tick(const FGeometry& Geometry, const double Current
     const FVector2D Size = Geometry.GetLocalSize();
     for (const auto& Entry : Battle->GetDecisionEntries())
     {
-        if (FocusedNode != 0 ? Entry.Node != FocusedNode : Entry.Parent != 0)
+        if (Entry.bIndividualMage || (FocusedNode != 0 ? Entry.Node != FocusedNode : Entry.Parent != 0))
             continue;
         FVector2D Normalized;
         if (!Battle->ProjectCommander(Entry.Commander, Normalized))

@@ -9,6 +9,57 @@
 #include "battle/command/Runtime.h"
 #include "battle/command/Services.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrderLinkTest, "RegimentBattle.OfficerOrders.OrderLink",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOrderLinkTest::RunTest(const FString&)
+{
+    using namespace battle::command;
+    FMissionPreset Preset;
+    Preset.Roster = MakeDefaultMissionRoster();
+    const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!Created || !Created.value.command_state)
+        return false;
+    auto& World = Created.value;
+    World.scenario.rules.local_player_signals = true;
+    const auto& Hierarchy = World.command_state->hierarchy;
+    const auto Leaf = std::ranges::find(Hierarchy.nodes, battle::RegimentId{1}, &CommandNode::regiment);
+    if (Leaf == Hierarchy.nodes.end())
+        return false;
+    const auto Group = Leaf->parent;
+    const auto Officer = RegimentOfficerOrders::FindOfficer(World, Group.value);
+    const auto* Sender = battle::FindUnit(World, Officer);
+    if (!Sender || battle::AcquireControl(World, Officer) != battle::Status::Ok)
+        return false;
+    const auto Members = OwnedRegiments(Hierarchy, Group);
+    if (!TestTrue(TEXT("Group has two or more regiments"), Members.size() >= 2))
+        return false;
+    for (const auto Id : Members)
+        for (const auto Unit : battle::FindRegiment(World, Id)->units)
+            if (Unit != Officer)
+                battle::FindUnit(World, Unit)->pose.position = Sender->pose.position +
+                    battle::Vec3{Id == Members.front() ? 2.f : 1000.f, 0.f, 0.f};
+    const auto Link = RegimentStaffOrders::DescribeLink(World, Group.value);
+    TestTrue(TEXT("Group range counts the reachable regiment and names all recipients"),
+        Link.bLimited && Link.Summary.ToString().Contains(TEXT("1 из")) &&
+        Link.Details.ToString().Contains(TEXT("вне радиуса")) && Link.Details.ToString().Contains(TEXT("2 м")));
+    World.scenario.rules.local_player_signals = false;
+    const auto Unrestricted = RegimentStaffOrders::DescribeLink(World, Group.value);
+    TestTrue(TEXT("Scenarios without local signals do not show a false distance warning"),
+        !Unrestricted.bLimited && !Unrestricted.Summary.IsEmpty() && Unrestricted.Details.IsEmpty());
+    const auto Army = std::ranges::find_if(Hierarchy.nodes, [](const auto& Node)
+        { return !Node.team && Node.level == Level::Army; });
+    if (Army == Hierarchy.nodes.end() ||
+        battle::AcquireControl(World, RegimentOfficerOrders::FindOfficer(World, Army->id.value)) != battle::Status::Ok)
+        return false;
+    const auto Dispatch = RegimentStaffOrders::DescribeLink(World, Group.value);
+    TestEqual(TEXT("Only actual courier routes describe an adjutant"),
+        Dispatch.Summary.ToString().Contains(TEXT("адъютант")), UsesStaffCourier(World, Army->id, Group));
+    TestTrue(TEXT("No destination cannot claim a delivery route"), RegimentStaffOrders::DescribeLink(World, 0).Summary.IsEmpty());
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMainAttackOrderTest, "RegimentBattle.OfficerOrders.MainAttack",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

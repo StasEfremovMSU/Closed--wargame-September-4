@@ -10,6 +10,7 @@ inline const FLinearColor Subdued(FColor(211, 204, 187));
 inline const FLinearColor Gold(FColor(230, 191, 129));
 inline const FLinearColor Rule(FColor(129, 109, 76));
 inline const FLinearColor Slate(FColor(42, 48, 53));
+inline const FLinearColor OfficerSelect(FColor(21, 100, 91));
 inline const FLinearColor Highlight(FColor(90, 71, 44));
 inline const FSlateRoundedBoxBrush Panel(FLinearColor(FColor(22, 25, 29, 249)), 2.f, Rule, 1.f);
 inline const FSlateRoundedBoxBrush Section(FLinearColor(FColor(33, 37, 41)), 1.f);

@@ -10,6 +10,13 @@ bool ArmyOwnsGroup(const battle::command::CommandHierarchy&, const battle::comma
 battle::RegimentId ArmyMember(const battle::World&, uint64 group, std::span<const battle::RegimentId> excluded);
 bool IsStaffOrder(ERegimentPlayerOrder);
 FText NoReserveAvailable();
+struct FOrderLink
+{
+    FText Summary;
+    FText Details;
+    bool bLimited = false;
+};
+FOrderLink DescribeLink(const battle::World&, uint64 group);
 FText Action(battle::command::StaffDirective);
 FBox2D OccupiedOrderTarget(const battle::World&, const battle::RegimentState&);
 struct FMainAttackTarget

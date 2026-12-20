@@ -387,11 +387,10 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
         else
         {
             const auto Heading = Battle->IsOfficerOrderVisible(ERegimentPlayerOrder::NextArmyGroup)
-                ? LOCTEXT("ArmyGroupCycle", "R · Следующая группа") : LOCTEXT("Army", "Состояние армии");
-            P.Text(X, HeadingY, Width, Heading.ToString(), Title, Gold);
-            P.Text(X, 49, Width, State.CommandScope.ToString(), Small, Ivory);
-            P.Text(X, 76, Width, LOCTEXT("ArmyShortcuts", "H · На рубеж     K · Держать фланг     J · Удерживать всем").ToString(),
-                Small, Quiet);
+                ? LOCTEXT("ArmyGroupCycle", "R · Сменить группу     H · На рубеж") : LOCTEXT("ArmyGroupAdvance", "H · Группе на рубеж");
+            P.Text(X, HeadingY, Width, Heading.ToString(), Key, Gold);
+            P.Text(X, 42, Width, LOCTEXT("ArmyShortcuts", "K · Держать фланг     J · Всем стоять").ToString(), Key, Ivory);
+            P.Text(X, 71, Width, State.CommandScope.ToString(), Small, Quiet);
         }
         return Layer + 1;
     }
@@ -473,6 +472,16 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
     else
     {
         const double X = B + 14., Width = W - X - 12.;
+        if (State.CommandTier == 2 && !State.StaffLink.IsEmpty() && !State.bPlanning)
+        {
+            P.Text(X, HeadingY, Width, LOCTEXT("GroupHoldShortcut", "J · Всей группе стоять").ToString(), Key, Gold);
+            if (Battle->IsOfficerOrderVisible(ERegimentPlayerOrder::GroupManeuver))
+                P.Text(X, 42, Width, LOCTEXT("GroupMoveShortcut", "H · Вести группу    M · Вести полк").ToString(), Key, Ivory);
+            else if (State.bCanCommand)
+                P.Text(X, 42, Width, LOCTEXT("RegimentMoveShortcut", "M · Переместить полк").ToString(), Key, Ivory);
+            P.Text(X, 71, Width, State.StaffLink.ToString(), Small, State.bStaffLinkLimited ? Amber : Quiet);
+            return Layer + 1;
+        }
         const bool ShowVoice = !Battle->IsBattlePaused() && State.SignalWarning.IsEmpty() &&
                                !RegimentOfficerSettings().HasBinding(EKeys::LeftAlt) && Unit && Unit->Id == Selected &&
                                !State.bPlanning;
@@ -480,14 +489,23 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
         if (ShowVoice)
             for (const auto Action : battle::FieldOfficerActions)
             {
+                if (Row == 2)
+                    break;
                 if (!Battle->GetVoiceOrderRow(Action).bReady)
                     continue;
-                const double Y = HeadingY + 30. * Row++;
+                const double Y = 40. + 28. * Row++;
                 P.Box(X, Y, 54, 23, FLinearColor(FColor(83, 73, 55)));
                 P.Text(X + 4, Y, 50, FString::Printf(TEXT("Alt+%d"), int32(Action)), Key, Ivory);
                 P.Text(X + 62, Y, Width - 62., RegimentVoiceOrders::Phrase(Action).ToString(), Small, Ivory);
             }
-        if (!Row && !State.SignalWarning.IsEmpty())
+        if (Row || (!ShowVoice && State.SignalWarning.IsEmpty() && State.bCanCommand && !State.bPlanning))
+        {
+            const auto Caption = State.bWallPost ? LOCTEXT("WallShortcuts", "Tab · Удержание и огонь")
+                : State.bAdditionalRegiments ? LOCTEXT("RegimentSwitch", "M · Переместить    R · Сменить полк")
+                : LOCTEXT("RegimentFollow", "M · Переместить    F · За мной");
+            P.Text(X, HeadingY, Width, Caption.ToString(), Key, Gold);
+        }
+        else if (!State.SignalWarning.IsEmpty())
         {
             const bool OutOfRange = !State.SignalStatus.EqualTo(State.SignalWarning);
             const auto Heading = OutOfRange ? LOCTEXT("SignalBeyondRange", "Полк вне слышимости") : State.SignalWarning;
