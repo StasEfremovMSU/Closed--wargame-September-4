@@ -11,12 +11,12 @@
 using namespace battle;
 
 namespace {
-void AddCompany(Scenario &scenario, RegimentId id, int team, Vec3 start, uint32_t count = 8) {
+void AddCompany(Scenario &scenario, RegimentId id, int team, Vec3 start, uint32_t count = 8, uint32_t columns = 4) {
     RegimentSpec company;
     company.id = id;
     company.team = team;
     company.pose = {start, team ? 0.f : Pi};
-    company.formation = {std::min(count, 4u), 1.f, .23f};
+    company.formation = {std::min(count, columns), 1.f, .23f};
     company.rally_point = start;
     scenario.regiments.push_back(company);
     auto unit_id = 10 * id.value;
@@ -701,13 +701,49 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies close latera
           Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
 }
 
+TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a screened curtain lane") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    float flank = -123.f;
+    SUBCASE("south flank") {}
+    SUBCASE("north flank") { flank = 91.f; }
+    const Vec3 start{-76.f, flank, 0.f};
+    AddCompany(scenario, {3}, 1, start, 32, 8);
+    AddCompany(scenario, {4}, 1, start + Vec3{0.f, flank < 0.f ? 9.5f : -9.5f, 0.f}, 32, 8);
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {31}, SiegeGateHits));
+    auto &blocker = *FindRegiment(world, {4});
+    blocker.order = Order{.recipient = blocker.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
+                          .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
+    auto &company = *FindRegiment(world, {3});
+    company.order = Order{.recipient = company.id, .type = OrderType::HoldLine, .priority = SiegeAssaultPriority - 1,
+                          .point = start, .status = OrderStatus::Active, .facing = 0.f};
+    company.siege_assault_release = 0;
+    world.tick = 13;
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(std::abs(order->point.x - start.x) > 4.f);
+    for (unsigned tick = 0; tick < 160; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(Distance(company.pose.position, SiegeSegmentAimPoint(world, gate)) <
+          Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
+}
+
 TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a shorter leg around the files") {
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
     AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
     const Vec3 start{-157.f, 2.f, 0.f};
     AddCompany(scenario, {3}, 1, start);
-    AddCompany(scenario, {4}, 1, {-146.f, 2.f, 0.f}, 24);
-    scenario.regiments.back().formation.columns = 24;
+    AddCompany(scenario, {4}, 1, {-146.f, 2.f, 0.f}, 24, 24);
     auto created = CreateWorld(scenario, 23);
     REQUIRE(created);
     auto &world = created.value;
