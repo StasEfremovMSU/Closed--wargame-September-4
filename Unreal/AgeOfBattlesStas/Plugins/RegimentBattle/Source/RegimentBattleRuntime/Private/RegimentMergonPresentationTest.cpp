@@ -14,7 +14,7 @@
 #include "Engine/Texture.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "Materials/MaterialInstance.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "RegimentCommanderProfiles.h"
 #include "RegimentGameModules.h"
@@ -55,16 +55,10 @@ TArray<FBox> MeshFootprints(AActor& Owner, FName MeshName)
     return Boxes;
 }
 
-bool UsesStone(const UMaterialInterface* Material, FName Base)
+bool UsesStone(const UMaterialInterface* Material, FName Replacement)
 {
-    while (Material)
-    {
-        if (Material->GetFName() == Base)
-            return true;
-        const auto* Instance = Cast<UMaterialInstance>(Material);
-        Material = Instance ? Instance->Parent.Get() : nullptr;
-    }
-    return false;
+    const auto* Override = Cast<UMaterialInstanceDynamic>(Material);
+    return Override && Override->Parent && Override->Parent->GetFName() == Replacement;
 }
 
 bool Covers(TConstArrayView<FBox> Footprints, double X, double Y)

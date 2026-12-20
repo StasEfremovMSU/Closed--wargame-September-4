@@ -50,7 +50,8 @@ bool FRegimentGoldenLionMireTest::RunTest(const FString&)
             {
                 const auto* Material = Surface->GetMaterial(0);
                 FLinearColor Color;
-                return Material && Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("FlowDirection")), Color) &&
+                return !Surface->ComponentHasTag(TEXT("MirePools")) && Material &&
+                    Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("FlowDirection")), Color) &&
                     Material->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Color")), Color) &&
                     Color.R > 2.f * Color.G && Color.G > Color.B;
             });
