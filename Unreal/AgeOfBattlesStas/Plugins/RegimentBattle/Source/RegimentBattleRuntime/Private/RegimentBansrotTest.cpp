@@ -28,6 +28,8 @@ bool FBansrotEncounterTest::RunTest(const FString&)
     }
     const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
     auto Created = CreateWorld(Scenario, 42);
+    for (const auto& Problem : Created.diagnostics)
+        AddError(UTF8_TO_TCHAR(Problem.message.c_str()));
     if (!TestTrue(TEXT("Battle can start"), bool(Created)))
         return false;
     auto& World = Created.value;

@@ -155,7 +155,9 @@ Result<Scenario> ValidateScenario(Scenario s) {
               (u.monster_kind == MonsterKind::Dragon ? !u.dragon_body_wound_limit : u.dragon_body_wound_limit != 0))))
             return bad("invalid monster profile");
         if (u.bansrot > BansrotProfile::Marshal || (u.bansrot != BansrotProfile::None &&
-            (!u.regiment || u.troop != UnitTroop::Infantry || u.platform != BattlePlatform::None ||
+            ((!u.regiment && (u.bansrot != BansrotProfile::Sword ||
+                std::ranges::none_of(s.officers, [&](const auto &officer) { return officer.unit == u.id; }))) ||
+             u.troop != UnitTroop::Infantry || u.platform != BattlePlatform::None ||
              u.archer || u.ranged_attack || u.raiseable_skeleton ||
              u.monster_kind != (u.bansrot == BansrotProfile::Marshal ? MonsterKind::Troll : MonsterKind::None))))
             return bad("invalid Bansrot profile");
