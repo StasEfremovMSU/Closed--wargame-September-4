@@ -11,12 +11,13 @@
 using namespace battle;
 
 namespace {
-void AddCompany(Scenario &scenario, RegimentId id, int team, Vec3 start, uint32_t count = 8, uint32_t columns = 4) {
+void AddCompany(Scenario &scenario, RegimentId id, int team, Vec3 start, uint32_t count = 8, uint32_t columns = 4,
+                float spacing = 1.f) {
     RegimentSpec company;
     company.id = id;
     company.team = team;
     company.pose = {start, team ? 0.f : Pi};
-    company.formation = {std::min(count, columns), 1.f, .23f};
+    company.formation = {std::min(count, columns), spacing, .23f};
     company.rally_point = start;
     scenario.regiments.push_back(company);
     auto unit_id = 10 * id.value;
@@ -716,18 +717,37 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
     AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
     float flank = -123.f;
+    bool ladder_only = false;
     SUBCASE("south flank") {}
     SUBCASE("north flank") { flank = 91.f; }
-    const Vec3 start{-76.f, flank, 0.f};
-    AddCompany(scenario, {3}, 1, start, 146, 10);
-    AddCompany(scenario, {20}, 1, start + Vec3{0.f, flank < 0.f ? 11.5f : -11.5f, 0.f}, 146, 10);
+    SUBCASE("north flank between the house and a raised ladder") {
+        flank = 91.1f;
+        ladder_only = true;
+    }
+    const Vec3 start{ladder_only ? -72.f : -76.f, flank, 0.f};
+    const float spacing = ladder_only ? 1.1f : 1.f;
+    AddCompany(scenario, {3}, 1, start, 142, 10, spacing);
+    const float separation = ladder_only ? -12.1f : (flank < 0.f ? 11.5f : -11.5f);
+    AddCompany(scenario, {20}, 1, start + Vec3{0.f, separation, 0.f}, 146, 10, spacing);
     auto created = CreateWorld(scenario, 23);
     REQUIRE(created);
     auto &world = created.value;
     world.siege_equipment.clear();
     world.siege_towers.clear();
-    const auto gate = FortressOuterGateSegment(world);
-    REQUIRE(DamageSiegeSegment(world, gate, {31}, SiegeGateHits));
+    Vec3 objective;
+    if (ladder_only) {
+        auto &ladder = world.siege_equipment.emplace_back();
+        ladder.kind = SiegeEquipmentKind::Ladder;
+        ladder.phase = SiegeEquipmentPhase::Emplaced;
+        ladder.pose.position = {-50.f - SiegeExteriorLadderRunM, 52.f, 0.f};
+        ladder.outer_landing = Vec3{-50.f, 52.f, SiegeTowerBridgeHeightM};
+        ladder.crew_regiment = {20};
+        objective = ladder.pose.position;
+    } else {
+        const auto gate = FortressOuterGateSegment(world);
+        REQUIRE(DamageSiegeSegment(world, gate, {31}, SiegeGateHits));
+        objective = SiegeSegmentAimPoint(world, gate);
+    }
     auto &blocker = *FindRegiment(world, {20});
     blocker.order = Order{.recipient = blocker.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
                           .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
@@ -745,8 +765,7 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     CHECK(std::abs(order->point.x - start.x) > 4.f);
     for (unsigned tick = 0; tick < 500; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
-    CHECK(Distance(company.pose.position, SiegeSegmentAimPoint(world, gate)) <
-          Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
+    CHECK(Distance(company.pose.position, objective) < Distance(start, objective) - 12.f);
 }
 
 TEST_CASE("fortress.equipment_reinforcements Daykan reserves use another entrance when all near lanes are screened") {
