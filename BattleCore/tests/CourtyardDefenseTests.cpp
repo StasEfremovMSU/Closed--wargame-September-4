@@ -150,6 +150,10 @@ TEST_CASE("fortress.potential an open gate draws an idle reserve even before con
     REQUIRE(post != points.end());
     CHECK(post->position.x > fort.center.x - fort.half_width);
     CHECK(post->value == 100.f);
+    CHECK(std::ranges::none_of(points, [&](const auto &p) {
+        return p.kind == SiegePotentialKind::Terrain && p.position.x < fort.center.x - fort.half_width &&
+            p.value > 0.f;
+    }));
     FlatNavigationService nav;
     PlanFortressAssault(world, nav);
     REQUIRE(ReserveOrder(world));

@@ -62,7 +62,7 @@ unsigned ReinforceWall(World &, RegimentId reserve, unsigned limit = std::numeri
 void ReplenishFortressDefenders(World &, const std::set<RegimentId> &player_regiments);
 bool InFortressCourtyard(const MarchFortress &, Vec3);
 std::vector<SiegePotentialPoint> AssaultCourts(const MarchFortress &);
-float SiegeGroundScore(std::span<const SiegePotentialPoint>, Vec3);
+float SiegeGroundScore(const MarchFortress &, std::span<const SiegePotentialPoint>, Vec3);
 bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
 bool CanStageForSiegeEquipment(const World &, const RegimentState &, const SiegeEquipmentState &,
                               const std::set<RegimentId> &players);

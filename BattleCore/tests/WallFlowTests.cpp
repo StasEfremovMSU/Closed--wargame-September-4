@@ -366,6 +366,7 @@ TEST_CASE("fortress.potential an empty Daykan citadel outranks the lower town an
     REQUIRE(keep != points.end());
     const auto inner = std::ranges::find(points, SiegePotentialKind::InnerCourt, &SiegePotentialPoint::kind);
     REQUIRE(inner != points.end());
+    CHECK(keep->value == 100.f);
     CHECK(keep->value > inner->value);
     CHECK(inner->value > outer->value);
     CHECK(std::ranges::all_of(points, [](const auto &p) { return p.value >= 0.f && p.value <= 100.f; }));
@@ -373,6 +374,19 @@ TEST_CASE("fortress.potential an empty Daykan citadel outranks the lower town an
         return p.kind == SiegePotentialKind::Terrain && p.spacing >= 3.f && p.spacing <= 5.f;
     }));
     auto &company = *FindRegiment(world, {2});
+    SUBCASE("a free company advances to occupy the empty parade ground") {
+        company.speed = 3.f;
+        world.siege_equipment.clear();
+        world.siege_towers.clear();
+        FlatNavigationService nav;
+        PlanFortressAssault(world, nav);
+        const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
+        REQUIRE(order != world.pending_orders.end());
+        CHECK(order->type == OrderType::MoveTo);
+        CHECK(order->point == keep->position);
+        return;
+    }
+    SUBCASE("a file advances autonomously") {}
     company.order = Order{.recipient = {2}, .type = OrderType::HoldLine, .priority = SiegeAssaultPriority,
                           .point = start, .status = OrderStatus::Active};
     auto &file = *FindUnit(world, {2});

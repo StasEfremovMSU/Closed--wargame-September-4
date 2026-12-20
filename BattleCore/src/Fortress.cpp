@@ -878,7 +878,7 @@ public:
         for (const auto *enemy : courtyard_) {
             const auto point = YardPoint(*enemy);
             // Prefer a deeper objective when the available routes have similar lengths.
-            const float penalty = .12f * (72.f - SiegeGroundScore(courts_, point));
+            const float penalty = .12f * (100.f - SiegeGroundScore(fort_, courts_, point));
             goals.emplace_back(point, DeckDestination{point, penalty, false});
         }
         if (prefer_deck) {
@@ -889,8 +889,6 @@ public:
         }
         // When the courtyard offers no fight, any reachable deck route is worth taking.
         append_ladders(false);
-        if (goals.empty() && InFortressCourtyard(fort_, from))
-            return OccupyCourt(from, radius, false, excluded);
         return GroundRoute(from, radius, goals, excluded);
     }
 
@@ -900,9 +898,10 @@ public:
         for (auto it = courts_.rbegin(); it != courts_.rend(); ++it) {
             if ((it->kind == SiegePotentialKind::OuterCourt) != outer ||
                 std::ranges::find(excluded, it->position) != excluded.end() ||
-                SiegeGroundScore(courts_, from) >= it->value - .5f ||
                 UnitTerrainLimit(world_, it->position, it->position, radius) < 1.f)
                 continue;
+            if (Distance(from, it->position) <= .5f)
+                return {from, 0.f, false};
             const auto route = GroundPost(from, radius, it->position);
             if (route.distance != NoRoute)
                 return route;
@@ -920,7 +919,7 @@ public:
         for (const auto *enemy : outer ? outer_yard_ : courtyard_) {
             const auto point = YardPoint(*enemy);
             // Prefer a deeper objective when the available routes have similar lengths.
-            const float penalty = .12f * (72.f - SiegeGroundScore(courts_, point));
+            const float penalty = .12f * (100.f - SiegeGroundScore(fort_, courts_, point));
             goals.emplace_back(point, DeckDestination{point, penalty, false});
         }
         if (goals.empty())
@@ -2145,6 +2144,9 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                     unit.pose.yaw = std::atan2(aim.y, aim.x);
                 }
             }
+            // Incoming transit files must first assemble in their reserved slots.
+            if (autonomous && !unit.archer && on_ground && goal.distance == NoRoute)
+                goal = routes->OccupyCourt(from, radius, false, {});
             if (!overridden && !targeted)
                 goal = routes->ReserveClimb(bodies(), unit, radius, goal);
             MoveCourtyardFile(world, bodies(), unit, goal, radius, dt, contact);

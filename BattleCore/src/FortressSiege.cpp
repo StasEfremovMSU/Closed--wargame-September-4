@@ -815,7 +815,40 @@ bool InBatteryRange(const World &world, const UnitState &gun) {
 }
 
 void EngageCourtyard(World &world, const RegimentState &regiment) {
-    if (LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::HoldLine)
+    const auto holding = LiveOrder(regiment, SiegeAssaultPriority);
+    if (holding && (regiment.order->type != OrderType::HoldLine || world.tick % 20 != regiment.id.value % 20))
+        return;
+    const auto &fort = *world.scenario.fortress;
+    const auto courts = AssaultCourts(fort);
+    const auto start = regiment.pose.position;
+    // A company in a cleared enclosure can march as a formation. Contested
+    // yards and routes too narrow for the frontage stay with individual files.
+    if (regiment.speed > 0.f && !regiment.melee_engaged && !regiment.fortress_transit &&
+        std::ranges::none_of(world.units, [&](const UnitState &unit) {
+            return unit.alive && UnitTeam(world, unit) == fort.defending_team &&
+                (InFortressCourtyard(fort, unit.pose.position) ||
+                 (unit.pose.position.z > fort.center.z + .2f && Distance(unit.pose.position, start) < 15.f));
+        })) {
+        const auto current = SiegeGroundScore(fort, courts, start);
+        for (auto it = courts.rbegin(); it != courts.rend(); ++it) {
+            const auto delta = it->position - start;
+            const auto yaw = std::atan2(delta.y, delta.x);
+            if (it->kind == SiegePotentialKind::OuterCourt || it->value <= current + 1.f ||
+                !FormationTerrainFits(world, {it->position, yaw}, Footprint(regiment)) ||
+                UnitTerrainLimit(world, start, it->position, regiment.formation.body_radius_m) < 1.f)
+                continue;
+            Order advance;
+            advance.recipient = regiment.id;
+            advance.type = OrderType::MoveTo;
+            advance.point = it->position;
+            advance.priority = SiegeAssaultPriority;
+            advance.facing = yaw;
+            advance.created_tick = advance.delivery_tick = world.tick;
+            SubmitOrder(world, advance);
+            return;
+        }
+    }
+    if (holding)
         return;
     Order order;
     order.recipient = regiment.id;
@@ -1188,7 +1221,10 @@ std::vector<SiegePotentialPoint> DefensePosts(const World &world) {
     for (const auto &company : world.regiments) {
         if (IsSiegeAttacker(world, company.team) && !company.panic &&
             company.flight_altitude == FlightAltitude::Ground &&
-            std::ranges::any_of(company.units, [&](UnitId id) { return FindUnit(world, id)->alive; }))
+            std::ranges::any_of(company.units, [&](UnitId id) {
+                const auto &unit = *FindUnit(world, id);
+                return unit.alive && Distance(unit.pose.position, company.pose.position) < 10.f;
+            }))
             enemies.push_back(company.pose.position);
     }
     const auto sector = [&](Vec3 wall, Vec3 inward, bool outer, bool gate, bool broken) {
@@ -1223,20 +1259,29 @@ std::vector<SiegePotentialPoint> DefensePosts(const World &world) {
     return posts;
 }
 
-constexpr int SectorDefensePriority = SiegeStagePriority - 1;
+bool SectorOrder(const RegimentState &company) {
+    return company.order && company.order->priority == SiegeAssaultPriority &&
+        company.order->type == OrderType::MoveTo && !company.order->target_unit &&
+        !company.order->player_direct && company.order->status <= OrderStatus::Completed;
+}
 
 void ReinforceSector(World &world, const NavigationService &nav, std::set<RegimentId> &protected_regiments) {
     const auto &fort = *world.scenario.fortress;
     const auto posts = DefensePosts(world);
-    // One free company per review. Keep quiet posts manned if no substantial
-    // gain is available, and never recall a gate guard or an interceptor.
+    struct Candidate {
+        const RegimentState *company;
+        Pose destination;
+        float gain;
+    };
+    std::vector<Candidate> candidates;
+    unsigned probes = 3;
+    // One free company per review. Prefer a quiet source sector, without
+    // recalling gate guards, active interceptors or a higher-priority relief.
     for (const auto &post : posts) {
         if (post.value < 40.f)
             break;
         const auto court = GroundDefenseCourt(fort, post.position);
-        const RegimentState *reserve = nullptr;
-        float best = 0.f;
-        Pose destination;
+        candidates.clear();
         bool covered = false;
         for (const auto &company : world.regiments) {
             const auto start = company.pose.position;
@@ -1245,41 +1290,47 @@ void ReinforceSector(World &world, const NavigationService &nav, std::set<Regime
                 !std::ranges::any_of(company.units, [&](UnitId id) { return CanGuardFortressGate(*FindUnit(world, id)); }))
                 continue;
             const auto distance = Distance(start, post.position);
-            if (distance < 7.f || (LiveOrder(company, SectorDefensePriority) &&
-                Distance(company.order->point, post.position) < 8.f)) {
+            const bool relief = SectorOrder(company);
+            if (distance < 7.f || (relief && Distance(company.order->point, post.position) < 8.f)) {
                 covered = true;
                 break;
             }
             if (protected_regiments.contains(company.id) || ImmuneToSiegeAI(world, company) ||
-                FortressAssaultOrdersOverride(world, company) || LiveOrder(company, SiegeAssaultPriority) ||
-                company.fortress_transit || company.melee_engaged || company.speed <= 0.f ||
+                FortressAssaultOrdersOverride(world, company) || UsesFortressGateDefense(world, company) ||
+                (!relief && LiveOrder(company, SiegeAssaultPriority)) || company.fortress_transit ||
+                company.melee_engaged || company.speed <= 0.f ||
                 company.flight_altitude != FlightAltitude::Ground || SiegeBowRange(world, company) > 0.f)
                 continue;
-            const float gain = post.value - SiegeGroundScore(posts, start) - .55f * distance;
+            float prior = SiegeGroundScore(fort, posts, start);
+            if (relief)
+                prior = std::max(prior, SiegeGroundScore(fort, posts, company.order->point));
+            const float gain = post.value - prior - .55f * distance;
             const auto delta = post.position - start;
             const Pose goal{post.position, std::atan2(delta.y, delta.x)};
-            if (gain <= best || !FormationTerrainFits(world, goal, Footprint(company)) ||
-                UnitTerrainLimit(world, start, post.position, company.formation.body_radius_m) < 1.f)
-                continue;
-            reserve = &company;
-            best = gain;
-            destination = goal;
+            if (gain > 0.f && FormationTerrainFits(world, goal, Footprint(company)))
+                candidates.push_back({&company, goal, gain});
         }
-        if (covered || !reserve)
+        if (covered)
             continue;
-        if (FindFormationRoute(nav, world, *reserve, destination).status != Status::Ok)
+        std::ranges::stable_sort(candidates, std::greater{}, &Candidate::gain);
+        for (const auto &[reserve, destination, gain] : candidates) {
+            if (!probes)
+                return;
+            --probes;
+            if (FindFormationRoute(nav, world, *reserve, destination).status != Status::Ok)
+                continue;
+            Order order;
+            order.recipient = reserve->id;
+            order.type = OrderType::MoveTo;
+            order.priority = SiegeAssaultPriority;
+            order.point = destination.position;
+            order.facing = destination.yaw;
+            order.pace = MovementPace::Run;
+            order.created_tick = order.delivery_tick = world.tick;
+            if (SubmitOrder(world, order) == Status::Ok)
+                protected_regiments.insert(reserve->id);
             return;
-        Order order;
-        order.recipient = reserve->id;
-        order.type = OrderType::MoveTo;
-        order.priority = SectorDefensePriority;
-        order.point = destination.position;
-        order.facing = destination.yaw;
-        order.pace = MovementPace::Run;
-        order.created_tick = order.delivery_tick = world.tick;
-        if (SubmitOrder(world, order) == Status::Ok)
-            protected_regiments.insert(reserve->id);
-        return;
+        }
     }
 }
 
@@ -2079,24 +2130,31 @@ std::vector<SiegePotentialPoint> AssaultCourts(const MarchFortress &fort) {
     if (fort.castle_town) {
         const auto inner = fort.center + Vec3{-fort.half_width + 7.f * scale, fort.gate_y_offset};
         return {{flags.back(), SiegePotentialKind::OuterCourt, 35.f},
-                {inner, SiegePotentialKind::InnerCourt, 54.f},
-                {flags.front(), SiegePotentialKind::CitadelCourt, 72.f}};
+                {inner, SiegePotentialKind::InnerCourt, 68.f},
+                {flags.front(), SiegePotentialKind::CitadelCourt, 100.f}};
     }
     std::vector<SiegePotentialPoint> courts;
     if (const auto court = MarchPalaepaphosCourt(fort))
         courts.push_back({court->center, SiegePotentialKind::OuterCourt, 35.f});
-    courts.push_back({flags.front(), SiegePotentialKind::InnerCourt, 58.f});
+    courts.push_back({flags.front(), SiegePotentialKind::InnerCourt, 68.f});
     return courts;
 }
 
 // Max rather than sum keeps the saddle between two lanes in a broad breach.
 // A slow decay across open yards gives direction even in an empty fortress.
-float SiegeGroundScore(std::span<const SiegePotentialPoint> sources, Vec3 point) {
+float SiegeGroundScore(const MarchFortress &fort, std::span<const SiegePotentialPoint> sources, Vec3 point) {
     float score = 0.f;
     for (const auto &source : sources) {
         const bool court = source.kind == SiegePotentialKind::OuterCourt ||
             source.kind == SiegePotentialKind::InnerCourt || source.kind == SiegePotentialKind::CitadelCourt;
-        const float decay = court ? 1.15f : 4.f;
+        if (source.kind == SiegePotentialKind::Courtyard)
+            continue; // Enemy labels carry the underlying field value.
+        if (source.kind != SiegePotentialKind::Equipment &&
+            (source.kind != SiegePotentialKind::Breach || source.value == 100.f) &&
+            source.kind != SiegePotentialKind::Entrance &&
+            GroundDefenseCourt(fort, source.position) != GroundDefenseCourt(fort, point))
+            continue;
+        const float decay = court ? (source.kind == SiegePotentialKind::CitadelCourt ? 1.7f : .65f) : 4.f;
         score = std::max(score, source.value - decay * Distance(point, source.position));
     }
     return score;
@@ -2115,9 +2173,27 @@ std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &world, SiegePo
         points = SiegePotentialDebug(world, false);
         const auto courts = AssaultCourts(fort);
         for (auto &point : points)
-            point.value = point.kind == SiegePotentialKind::Courtyard ? SiegeGroundScore(courts, point.position) :
+            point.value = point.kind == SiegePotentialKind::Courtyard ? SiegeGroundScore(fort, courts, point.position) :
                 AssaultStrength(fort, point.value);
         points.insert(points.end(), courts.begin(), courts.end());
+        // Occupied engines remain moving objectives for their assigned crews.
+        // Leave the stronger recruitment peak to free, usable devices.
+        const auto committed = [&](Pose pose, bool tower) {
+            if (std::ranges::any_of(points, [&](const SiegePotentialPoint &p) {
+                return p.kind == SiegePotentialKind::Equipment && p.position == pose.position;
+            }))
+                return;
+            const bool outer = fort.castle_town && !InDaykanOuterCurtain(fort, pose.position);
+            const float strength = AssaultStrength(fort, -EquipmentApproachCost(fort, pose, outer, tower, 0.f));
+            points.push_back({pose.position, SiegePotentialKind::Equipment, strength * .85f});
+        };
+        for (const auto &device : world.siege_equipment)
+            if (device.crew_regiment && device.phase != SiegeEquipmentPhase::Withdrawing &&
+                device.phase != SiegeEquipmentPhase::Emplaced)
+                committed(device.pose, false);
+        for (const auto &tower : world.siege_towers)
+            if (tower.regiment && tower.phase != SiegeTowerPhase::Destroyed)
+                committed(tower.pose, true);
     }
 
     // Bound the overlay independently of scenario size and army headcount.
@@ -2132,7 +2208,7 @@ std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &world, SiegePo
             const Vec3 point{float(x) * pitch, float(y) * pitch, fort.center.z};
             if (UnitTerrainLimit(world, point, point, .2f) < 1.f)
                 continue;
-            const auto value = SiegeGroundScore(std::span(points).first(count), point);
+            const auto value = SiegeGroundScore(fort, std::span(points).first(count), point);
             points.push_back({point, SiegePotentialKind::Terrain, value, pitch});
         }
     }
@@ -2310,11 +2386,11 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
     for (const auto &regiment : world.regiments)
         if (regiment.team == fort.defending_team && InterceptingCourtyard(regiment))
             protected_regiments.insert(regiment.id);
-    for (const auto &regiment : world.regiments)
-        if (regiment.team == fort.defending_team && LiveOrder(regiment, SectorDefensePriority))
-            protected_regiments.insert(regiment.id);
     if (world.tick % 20 == 0)
         ReinforceSector(world, nav, protected_regiments);
+    for (const auto &regiment : world.regiments)
+        if (regiment.team == fort.defending_team && SectorOrder(regiment))
+            protected_regiments.insert(regiment.id);
     ReplenishFortressDefenders(world, protected_regiments);
     const auto breaches = std::ranges::count_if(world.siege_segments, [](const auto &part) {
         return part.remaining_hits == 0;
