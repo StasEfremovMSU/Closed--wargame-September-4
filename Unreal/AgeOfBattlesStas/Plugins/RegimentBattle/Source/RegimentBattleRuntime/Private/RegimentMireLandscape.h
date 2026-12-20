@@ -11,12 +11,13 @@ namespace battle { struct Obstacle; }
 
 namespace RegimentMireLandscape
 {
-inline const FLinearColor IronWater(.245f, .059f, .022f);
-inline const FLinearColor CopperGlint(.58f, .224f, .088f);
+inline const FLinearColor IronWater(.094f, .017f, .0055f);
+inline const FLinearColor CopperGlint(.355f, .105f, .028f);
 inline constexpr uint32 BareSoil = 0x705039;
 
 UTexture2D* BuildSoilAtlas(const FMergonFortress& Fort, FVector2D SurveySize,
     std::span<const battle::Obstacle> Areas);
+UTexture2D* BuildMudDetail();
 double ExteriorHeight(FVector2D Point, double Distance, double RimHeight);
 
 struct FDetails

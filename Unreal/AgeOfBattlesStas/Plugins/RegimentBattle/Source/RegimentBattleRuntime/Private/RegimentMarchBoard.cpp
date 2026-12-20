@@ -3811,6 +3811,8 @@ struct FRegimentDaylight
     TWeakObjectPtr<AActor> BoardOwner;
     TWeakObjectPtr<ALocalFogVolume> ValleyMist[3];
     TWeakObjectPtr<UStaticMeshComponent> SkyDome;
+    TStrongObjectPtr<UMaterialInstanceDynamic> StockDomeMaterial;
+    TStrongObjectPtr<UMaterialInstanceDynamic> MireDomeMaterial;
     TStrongObjectPtr<UMaterialInterface> OriginalLightFunction;
     TStrongObjectPtr<UMaterialInstanceDynamic> CloudProjection;
     const FRegimentSkyProfile* ActiveSkyProfile = nullptr;
@@ -3914,7 +3916,8 @@ struct FRegimentDaylight
         Dome->SetStaticMesh(Sphere);
         Dome->SetAbsolute(true, true, true);
         Dome->SetWorldTransform(FTransform(FQuat::Identity, Origin, FVector(20000.0)));
-        Dome->SetMaterial(0, UMaterialInstanceDynamic::Create(Material, &Owner));
+        StockDomeMaterial.Reset(UMaterialInstanceDynamic::Create(Material, &Owner));
+        Dome->SetMaterial(0, StockDomeMaterial.Get());
         Dome->RegisterComponentWithWorld(&World);
         SkyDome = Dome;
     }
@@ -3987,8 +3990,8 @@ struct FRegimentDaylight
         bool bMire = false)
     {
         static constexpr FRegimentSkyProfile StormSunset{
-            {.105f, .073f, .084f}, {.77f, .38f, .205f}, {.057f, .038f, .041f}, {.58f, .29f, .17f},
-            {1.38f, .59f, .22f}, {.235f, .99f, .30f, .59f}, -14.f, 4450.f, 0.f, 7.3f, 1.47f, 2.2f, .21f};
+            {.076f, .035f, .038f}, {.34f, .145f, .069f}, {.027f, .016f, .018f}, {.31f, .133f, .067f},
+            {.80f, .34f, .085f}, {.235f, .99f, .30f, .59f}, -14.f, 4800.f, 0.f, 4.2f, .96f, 3.2f, .14f};
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
         const bool bValleyMist = Terrain == battle::MarchTerrain::Hydaspes ||
@@ -4003,7 +4006,7 @@ struct FRegimentDaylight
         const bool bVistaCold = bCold || Terrain == battle::MarchTerrain::Austerlitz;
         if (bPalaepaphos || bMire)
         {
-            const FRotator FillAngle(-50., LightingAngle.Yaw + 141., 0.);
+            const FRotator FillAngle(bMire ? -36. : -50., bMire ? -35. : LightingAngle.Yaw + 141., 0.);
             if (!ProfileFill.IsValid())
                 if (AActor* Owner = BoardOwner.Get())
                 {
@@ -4023,8 +4026,8 @@ struct FRegimentDaylight
             {
                 auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
                 Light->SetWorldRotation(FillAngle);
-                Light->SetLightColor(bMire ? FLinearColor(.88f, .86f, .83f) : FLinearColor(.74f, .84f, 1.f));
-                Light->SetIntensity(bMire ? 2.25f : 1.75f);
+                Light->SetLightColor(bMire ? FLinearColor(.82f, .87f, .96f) : FLinearColor(.74f, .84f, 1.f));
+                Light->SetIntensity(bMire ? 2.75f : 1.75f);
             }
         }
         else
@@ -4058,7 +4061,13 @@ struct FRegimentDaylight
         {
             if (auto* Dome = SkyDome.Get())
             {
-                auto* Material = CastChecked<UMaterialInstanceDynamic>(Dome->GetMaterial(0));
+                if (bMire && !MireDomeMaterial.IsValid())
+                    if (auto* MireSky = LoadObject<UMaterialInterface>(nullptr,
+                        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireSky.M_RegimentMireSky"), nullptr,
+                        LOAD_NoWarn | LOAD_Quiet))
+                        MireDomeMaterial.Reset(UMaterialInstanceDynamic::Create(MireSky, Dome));
+                auto* Material = bMire && MireDomeMaterial.IsValid() ? MireDomeMaterial.Get() : StockDomeMaterial.Get();
+                Dome->SetMaterial(0, Material);
                 const FVector Sun = -LightingAngle.Vector();
                 Material->SetVectorParameterValue(TEXT("SunDirection"), {float(Sun.X), float(Sun.Y), float(Sun.Z), 1.f});
                 Material->SetVectorParameterValue(TEXT("Zenith"), SkyProfile.Zenith);
@@ -4080,11 +4089,11 @@ struct FRegimentDaylight
             const double HalfSize = Cm * FMath::Max(Field.HalfWidth(), Field.HalfHeight());
             if (bMire)
             {
-                Component->SetFogHeightFalloff(.19f);
-                Component->SetFogInscatteringColor(FLinearColor(.48f, .265f, .17f));
-                Component->SetStartDistance(8100.f);
-                Component->SetFogMaxOpacity(.67f);
-                Component->SetFogDensity(.041f);
+                Component->SetFogHeightFalloff(.24f);
+                Component->SetFogInscatteringColor(FLinearColor(.22f, .093f, .052f));
+                Component->SetStartDistance(9900.f);
+                Component->SetFogMaxOpacity(.39f);
+                Component->SetFogDensity(.022f);
             }
             else if (bStockVistas)
             {
@@ -5127,7 +5136,8 @@ struct FRegimentMarchBoard::FScene
         };
         constexpr uint32 ReedColors[] = {0x855228, 0xBF893E, 0x9B5B28, 0xDFA258, 0x60351F, 0xB3703B, 0x603019, 0x9E5128};
         constexpr uint32 BarkColors[] = {0x3D2D24, 0x584337, 0x776151};
-        DryLayer(MoveTemp(Details.Sedge), TEXT("MireSedge"), ReedColors);
+        // The narrow blades shade each other poorly in the tactical shadow map and flood its VSM page queue.
+        DryLayer(MoveTemp(Details.Sedge), TEXT("MireSedge"), ReedColors, true);
         DryLayer(MoveTemp(Details.DistantSedge), TEXT("MireSedge"), ReedColors, true);
         DryLayer(MoveTemp(Details.Deadwood), TEXT("MireDeadwood"), BarkColors);
         constexpr EBoardColor PoolSlots[] = {EBoardColor::DeepWater, EBoardColor::DeepWater};
@@ -5139,12 +5149,12 @@ struct FRegimentMarchBoard::FScene
                 auto* Pool = UMaterialInstanceDynamic::Create(Water->Parent, Component);
                 Pool->CopyParameterOverrides(Water);
                 Pool->SetScalarParameterValue(TEXT("Speed"), 4.f);
-                Pool->SetVectorParameterValue(TEXT("Sheen"), FLinearColor(.67f, .29f, .121f));
+                Pool->SetVectorParameterValue(TEXT("Sheen"), FLinearColor(.42f, .135f, .039f));
                 Component->SetMaterial(0, Pool);
                 auto* Margin = UMaterialInstanceDynamic::Create(Water->Parent, Component);
                 Margin->CopyParameterOverrides(Pool);
-                Margin->SetVectorParameterValue(TEXT("Color"), FLinearColor(.074f, .036f, .023f));
-                Margin->SetVectorParameterValue(TEXT("Sheen"), FLinearColor(.24f, .101f, .045f));
+                Margin->SetVectorParameterValue(TEXT("Color"), FLinearColor(.027f, .010f, .005f));
+                Margin->SetVectorParameterValue(TEXT("Sheen"), FLinearColor(.106f, .030f, .009f));
                 Component->SetMaterial(1, Margin);
             }
         }
@@ -5641,8 +5651,9 @@ struct FRegimentMarchBoard::FScene
                             FLinearColor(BoardOrigin.X, BoardOrigin.Y, BoardOrigin.Z, 1.));
                         Material->SetVectorParameterValue(TEXT("SurveySizeCm"),
                             FLinearColor(SurveySize.X, SurveySize.Y, 0., 0.));
-                        Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 124.f);
-                        Material->SetScalarParameterValue(TEXT("DetailStrength"), 1.f);
+                        Material->SetTextureParameterValue(TEXT("DetailTile"), RegimentMireLandscape::BuildMudDetail());
+                        Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 232.f);
+                        Material->SetScalarParameterValue(TEXT("DetailStrength"), 1.18f);
                         Material->SetScalarParameterValue(TEXT("Roughness"), .76f);
                         Material->SetScalarParameterValue(TEXT("Specular"), .29f);
                         Paint.Ground = Material;

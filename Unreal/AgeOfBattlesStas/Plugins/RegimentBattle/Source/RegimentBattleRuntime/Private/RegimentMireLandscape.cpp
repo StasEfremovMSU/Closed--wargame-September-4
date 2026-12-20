@@ -99,21 +99,21 @@ private:
 void GrowSedge(FMireMesh& Mesh, FRandomStream& Random, FVector Root, double Scale, bool bCattail)
 {
     const int32 Tone = 2 * Random.RandRange(0, 2);
-    const int32 LeafCount = Random.RandRange(4, 7);
+    const int32 LeafCount = Random.RandRange(4, 6);
     for (int32 I = 0; I < LeafCount; ++I)
     {
         const double Angle = Random.FRandRange(-UE_PI, UE_PI);
         const FVector2D Direction(FMath::Cos(Angle), FMath::Sin(Angle));
-        const double Length = Random.FRandRange(21.f, 54.f) * Scale;
+        const double Length = Random.FRandRange(34.f, 77.f) * Scale;
         Mesh.Leaf(Root + FVector(Direction * 4. * Scale, 0.),
             Length * Direction + FVector2D(4., -12.) * Scale,
-            Random.FRandRange(26.f, 67.f) * Scale, Random.FRandRange(1.05f, 2.55f) * Scale, Tone);
+            Random.FRandRange(43.f, 101.f) * Scale, Random.FRandRange(2.2f, 5.3f) * Scale, Tone);
     }
     if (!bCattail)
         return;
 
-    const FVector Neck = Root + FVector(5., -9., Random.FRandRange(62.f, 130.f)) * Scale;
-    const FVector Crown = Neck + FVector(6., -8., Random.FRandRange(20.f, 37.f)) * Scale;
+    const FVector Neck = Root + FVector(5., -9., Random.FRandRange(85.f, 162.f)) * Scale;
+    const FVector Crown = Neck + FVector(6., -8., Random.FRandRange(24.f, 44.f)) * Scale;
     const FVector Axis = (Crown - Neck).GetSafeNormal();
     Mesh.Taper(Root, Crown + 4. * Scale * Axis, 1.65 * Scale, .6 * Scale, 2, 4);
     Mesh.Taper(Neck, Neck + 5. * Scale * Axis, 2. * Scale, 4.4 * Scale, 6, 6);
@@ -182,11 +182,14 @@ UTexture2D* BuildSoilAtlas(const FMergonFortress& Fort, FVector2D SurveySize, st
             const double Clods = Noise(At, 97., {28.9, 3.4}) + .4 * Grain;
             const double Rut = Noise(At * FVector2D(.43, 1.85), 245., {4.7, 8.5});
             const double Saturation = FMath::SmoothStep(-.56, .38, .53 * Broad + .61 * Wet + .28 * Fold);
-            FVector Color = FMath::Lerp(FVector(68., 46., 34.), FVector(127., 83., 54.), Saturation);
+            FVector Color = FMath::Lerp(FVector(37., 24., 20.), FVector(92., 59., 37.), Saturation);
             const double Peat = FMath::SmoothStep(.04, .50, .72 * Fold + .48 * Clods);
-            Color = FMath::Lerp(Color, FVector(75., 52., 43.), .46 * Peat);
+            Color = FMath::Lerp(Color, FVector(43., 27., 21.), .48 * Peat);
             const double Cracks = 1. - FMath::SmoothStep(.015, .068, FMath::Abs(FMath::Abs(Clods) - .11 + .2 * Rut));
-            Color *= 1. + .17 * Fold + .15 * Grain + .23 * Clods - .06 * Cracks;
+            // The dead thatch remains legible beyond the range of individual stems.
+            const double Thatch = FMath::SmoothStep(.04, .50, Wet + .27 * Fold);
+            Color = FMath::Lerp(Color, FVector(123., 63., 29.), .63 * Thatch);
+            Color *= 1. + .22 * Fold + .24 * Grain + .43 * Clods - .12 * Cracks;
 
             const double Depth = -Fort.GroundHeightCm(At);
             if (Depth > 0.)
@@ -196,8 +199,8 @@ UTexture2D* BuildSoilAtlas(const FMergonFortress& Fort, FVector2D SurveySize, st
                 const double Crevice = FMath::SmoothStep(.38, .90, .77 * Strata + .35 * BrokenBed);
                 const double Talus = FMath::SmoothStep(270., 515., Depth + 35. * Wet);
                 const double StoneTone = FMath::Clamp(.66 - .46 * Crevice + .31 * BrokenBed + .16 * Grain, 0., 1.);
-                FVector Stone = FMath::Lerp(FVector(54., 39., 34.), FVector(123., 89., 65.), StoneTone);
-                Stone = FMath::Lerp(Stone, FVector(83., 50., 34.) * (1. + .22 * Grain + .35 * BrokenBed), .59 * Talus);
+                FVector Stone = FMath::Lerp(FVector(38., 25., 19.), FVector(99., 67., 47.), StoneTone);
+                Stone = FMath::Lerp(Stone, FVector(69., 40., 25.) * (1. + .22 * Grain + .35 * BrokenBed), .59 * Talus);
                 Color = FMath::Lerp(Color, Stone, FMath::SmoothStep(12., 121., Depth + 25. * BrokenBed));
             }
 
@@ -206,7 +209,7 @@ UTexture2D* BuildSoilAtlas(const FMergonFortress& Fort, FVector2D SurveySize, st
                 double Road = 0.;
                 for (const auto& Bounds : Roads)
                     Road = FMath::Max(Road, 1. - FMath::SmoothStep(-29., 80., EdgeDistance(Bounds, At) + 32. * Fold));
-                const FVector Gravel = FVector(130., 99., 75.) * (1. + .11 * Rut + .15 * Clods + .15 * Grain);
+                const FVector Gravel = FVector(103., 72., 51.) * (1. + .18 * Rut + .26 * Clods + .19 * Grain);
                 Color = FMath::Lerp(Color, Gravel, Road * .92);
                 const double Paving = 1. - FMath::SmoothStep(-10., 4., EdgeDistance(Sill, At));
                 if (Paving > 0.)
@@ -225,6 +228,39 @@ UTexture2D* BuildSoilAtlas(const FMergonFortress& Fort, FVector2D SurveySize, st
         }
     });
     return MakeRegimentGroundAtlas(Width, Height, Colors);
+}
+
+UTexture2D* BuildMudDetail()
+{
+    constexpr int32 Size = 256;
+    const auto TileNoise = [](FVector2D UV, double Frequency)
+    {
+        const auto Sample = [&](double X, double Y)
+        {
+            return FMath::PerlinNoise2D(Frequency * (UV - FVector2D(X, Y)) + FVector2D(19.2, 5.7));
+        };
+        const double X = FMath::SmoothStep(0., 1., UV.X);
+        const double Y = FMath::SmoothStep(0., 1., UV.Y);
+        return FMath::Lerp(FMath::Lerp(Sample(0., 0.), Sample(1., 0.), X),
+            FMath::Lerp(Sample(0., 1.), Sample(1., 1.), X), Y);
+    };
+    TArray<FColor> Colors;
+    Colors.SetNumUninitialized(Size * Size);
+    ParallelFor(Size, [&](int32 Row)
+    {
+        for (int32 Column = 0; Column < Size; ++Column)
+        {
+            const FVector2D UV((Column + .5) / Size, (Row + .5) / Size);
+            const double Lumps = TileNoise(UV, 11.) + .42 * TileNoise(UV, 24.);
+            const double Sand = TileNoise(UV, 71.);
+            const double Cracks = 1. - FMath::SmoothStep(.026, .094, FMath::Abs(Lumps + .12 * Sand));
+            const double LitRidges = FMath::SmoothStep(.07, .39, Lumps);
+            const uint8 Gray = uint8(FMath::Clamp(FMath::RoundToInt(137. + 59. * Lumps + 33. * LitRidges
+                - 23. * Cracks + 18. * Sand), 0, 255));
+            Colors[Row * Size + Column] = FColor(Gray, Gray, Gray);
+        }
+    });
+    return MakeRegimentGroundAtlas(Size, Size, Colors);
 }
 
 double ExteriorHeight(FVector2D P, double Distance, double RimHeight)
@@ -337,7 +373,7 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
         for (const double Side : {-1., 1.})
         {
             const double Width = Side > 0. ? Reach.RightBank : Reach.LeftBank;
-            Patch(Cm * (Reach.Center + Side * (Width + .55) * Normal), {137., 98.}, 17, 1.06, true);
+            Patch(Cm * (Reach.Center + Side * (Width + .55) * Normal), {222., 126.}, 27, 1.12, true);
         }
     }
 
@@ -346,20 +382,20 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
         FVector2D(7000., -1080.), FVector2D(5730., -1950.), FVector2D(2420., -2200.), FVector2D(-1250., -1610.)})
     {
         Pool(Site, {290., 167.}, Random.FRandRange(-35.f, 35.f));
-        Patch(Site + FVector2D(-140., 235.), {178., 96.}, 32, 1.32, true);
-        Patch(Site + FVector2D(260., -115.), {130., 86.}, 17, 1.14, true);
+        Patch(Site + FVector2D(-140., 235.), {235., 127.}, 47, 1.38, true);
+        Patch(Site + FVector2D(260., -115.), {161., 108.}, 24, 1.19, true);
     }
 
-    for (double Y = -HalfExtent.Y + 390.; Y < HalfExtent.Y; Y += 560.)
-        for (double X = -HalfExtent.X + 215.; X < HalfExtent.X; X += 565.)
+    for (double Y = -HalfExtent.Y + 390.; Y < HalfExtent.Y; Y += 485.)
+        for (double X = -HalfExtent.X + 215.; X < HalfExtent.X; X += 505.)
         {
             const FVector2D P(X + Random.FRandRange(-188.f, 188.f), Y + Random.FRandRange(-215.f, 215.f));
             const double Wet = WetPattern(P);
             const bool bPool = (Wet > .20 && Random.FRand() < .28f) &&
                 Pool(P, {Random.FRandRange(155.f, 380.f), Random.FRandRange(73.f, 151.f)},
                     Random.FRandRange(-53.f, 55.f));
-            if (Wet > -.29 && Random.FRand() < .56f)
-                Patch(P + FVector2D(bPool ? 210. : 0., 125.), {167., 113.}, Random.RandRange(7, 18), 1., bPool);
+            if (Wet > -.29 && Random.FRand() < .66f)
+                Patch(P + FVector2D(bPool ? 210. : 0., 125.), {227., 146.}, Random.RandRange(13, 30), 1.13, bPool);
         }
 
     for (const FVector2D P : {FVector2D(550., -1900.), FVector2D(2690., -2230.), FVector2D(-2900., -3710.),
@@ -409,14 +445,14 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
             {
                 const FVector2D P(X + Random.FRandRange(-352.f, 352.f), Y + Random.FRandRange(-352.f, 352.f));
                 const double Distance = Beyond(P);
-                if (Distance <= 0. || WetPattern(P) < -.27 || Random.FRand() < .24)
+                if (Distance <= 0. || WetPattern(P) < -.24 || Random.FRand() < .21)
                     continue;
                 const double Scale = FMath::Lerp(1.25, 2.5, FMath::SmoothStep(1900., 20000., Distance));
                 if (Random.FRand() < .25)
                     Pool(P, {Random.FRandRange(220.f, 580.f) * Scale, Random.FRandRange(82.f, 185.f) * Scale},
                         Random.FRandRange(-65.f, 58.f));
                 else
-                    Patch(P, {175. * Scale, 125. * Scale}, Distance < 8100. ? 10 : 4, Scale, false);
+                    Patch(P, {232. * Scale, 145. * Scale}, Distance < 7100. ? 14 : 5, Scale, false);
             }
         for (int32 I = 0; I < 41; ++I)
         {

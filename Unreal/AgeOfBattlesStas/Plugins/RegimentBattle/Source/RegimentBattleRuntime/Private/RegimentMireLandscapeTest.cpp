@@ -4,11 +4,13 @@
 
 #include "Components/DynamicMeshComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "RegimentMarchBoard.h"
 #include "RegimentMissionPreset.h"
@@ -57,6 +59,15 @@ bool FRegimentGoldenLionMireTest::RunTest(const FString&)
             });
         };
 
+        const auto HasSky = [&](FName Sky)
+        {
+            return TInlineComponentArray<UStaticMeshComponent*>(Owner).ContainsByPredicate([&](const auto* Component)
+            {
+                const auto* Material = Cast<UMaterialInstanceDynamic>(Component->GetMaterial(0));
+                return Material && Material->Parent && Material->Parent->GetFName() == Sky;
+            });
+        };
+
         Board.SetTerrain(Preset.Terrain, Preset.Field);
         const auto* Baseline = Fog();
         const FLinearColor BaselineHaze = Baseline ? Baseline->FogInscatteringLuminance : FLinearColor::Black;
@@ -76,6 +87,7 @@ bool FRegimentGoldenLionMireTest::RunTest(const FString&)
                 }));
         }
         TestTrue(TEXT("The river has an iron-oxide color"), HasIronWater());
+        TestTrue(TEXT("Golden Lion uses the storm sky"), HasSky(TEXT("M_RegimentMireSky")));
         if (const auto* Haze = Fog())
             TestTrue(TEXT("Warm haze frames the golden-hour marsh"),
                 Haze->FogInscatteringLuminance.R > Haze->FogInscatteringLuminance.B && Haze->StartDistance < 16000.f);
@@ -85,6 +97,8 @@ bool FRegimentGoldenLionMireTest::RunTest(const FString&)
         Board.SetTerrain(Preset.Terrain, Preset.Field);
         TestTrue(TEXT("Same-sized ordinary fields do not keep the mire geometry"), MireMeshes().IsEmpty());
         TestFalse(TEXT("Same-sized ordinary fields do not keep the iron water"), HasIronWater());
+        TestTrue(TEXT("The normal field restores the stock sky"), HasSky(TEXT("M_RegimentSkyDome")) &&
+            !HasSky(TEXT("M_RegimentMireSky")));
         if (const auto* Restored = Fog())
             TestEqual(TEXT("The normal field restores its own fog color"), Restored->FogInscatteringLuminance, BaselineHaze);
     }
