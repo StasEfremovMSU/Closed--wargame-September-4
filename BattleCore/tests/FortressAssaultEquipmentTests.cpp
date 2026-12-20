@@ -632,6 +632,17 @@ TEST_CASE("fortress.equipment_reinforcements a distant company advances when bot
     });
     world.tick = 14;
     PlanFortressAssault(world, nav);
+    const auto waiting = std::ranges::find(world.pending_orders, rear_company.id, &Order::recipient);
+    REQUIRE(waiting != world.pending_orders.end());
+    CHECK(waiting->type == OrderType::HoldLine);
+    CHECK(waiting->point == rear_company.pose.position);
+    rear_company.order = *waiting;
+    rear_company.order->status = OrderStatus::Active;
+    std::erase_if(world.pending_orders, [&](const Order &pending) {
+        return pending.recipient == rear_company.id;
+    });
+    ++world.tick;
+    PlanFortressAssault(world, nav);
     CHECK(std::ranges::none_of(world.pending_orders, [&](const Order &pending) {
         return pending.recipient == rear_company.id;
     }));
@@ -736,6 +747,40 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(Distance(company.pose.position, SiegeSegmentAimPoint(world, gate)) <
           Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
+}
+
+TEST_CASE("fortress.equipment_reinforcements Daykan reserves use another entrance when all near lanes are screened") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    const Vec3 start{-76.f, 5.f, 0.f};
+    AddCompany(scenario, {13}, 1, start);
+    AddCompany(scenario, {20}, 1, {-76.f, 2.f, 0.f}, 60, 2);
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {131}, SiegeGateHits));
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    ladder.pose.position = {-50.f - SiegeExteriorLadderRunM, 52.f, 0.f};
+    ladder.outer_landing = Vec3{-50.f, 52.f, SiegeTowerBridgeHeightM};
+    auto &blocker = *FindRegiment(world, {20});
+    blocker.order = Order{.recipient = blocker.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
+                          .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
+    auto &company = *FindRegiment(world, {13});
+    company.siege_assault_release = 0;
+    world.tick = 23;
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->point.y > start.y + 12.f);
+    CHECK(Distance(order->point, start) <= 24.01f);
 }
 
 TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a shorter leg around the files") {
