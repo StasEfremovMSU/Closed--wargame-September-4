@@ -296,7 +296,8 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
     };
     const auto Pool = [&](FVector2D P, FVector2D Radii, double Rotation)
     {
-        if (!Clear(P, Radii.GetMax() + 55.))
+        constexpr double OuterReach = 1. + .16 + .10 + .065;
+        if (!Clear(P, OuterReach * Radii.GetMax() + 55.))
             return false;
         const auto Center = GroundAt(P);
         if (!Center || *Center < -82.)

@@ -280,7 +280,6 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
                 Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.65f, 1.08f)));
         }
     }
-
 }
 
 void Farm(FRegimentFieldScenery& Layout, FVector2D P, FVector2D Size, FRegimentFieldScenery::FHeight Height, bool Barn,
