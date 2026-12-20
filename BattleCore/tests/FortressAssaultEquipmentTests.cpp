@@ -496,3 +496,42 @@ TEST_CASE("fortress.equipment_reinforcements Daykan infantry approach their rais
     CHECK(Distance(company.pose.position, ladder.pose.position) < 14.f);
     CHECK(landed.size() >= 3);
 }
+
+TEST_CASE("fortress.equipment_reinforcements a rear company stages behind a crewed ram") {
+    constexpr MarchField field{360, 260};
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-69.f, -10.f, 0.f});
+    AddCompany(scenario, {3}, 1, {-101.f, -8.f, 0.f});
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_towers.clear();
+    world.siege_equipment.clear();
+    SiegeEquipmentState ram;
+    ram.kind = SiegeEquipmentKind::Ram;
+    ram.phase = SiegeEquipmentPhase::Approaching;
+    ram.pose.position = {-69.f, -10.f, 0.f};
+    ram.crew_regiment = {2};
+    ram.crew = {{{21}, {22}, {23}, {24}}};
+    ram.siege_segment = FortressOuterGateSegment(world);
+    REQUIRE(ram.siege_segment != 0);
+    world.siege_equipment.push_back(ram);
+
+    const auto points = SiegePotentialDebug(world, SiegePotentialLayer::Attack);
+    const auto peak = std::ranges::find(points, SiegePotentialKind::Equipment, &SiegePotentialPoint::kind);
+    REQUIRE(peak != points.end());
+    CHECK(peak->value >= 90.f);
+    CHECK(std::ranges::any_of(points, [&](const auto &point) {
+        return point.kind == SiegePotentialKind::Terrain && point.enclosure == 0 && point.value >= 25.f &&
+            Distance(point.position, ram.pose.position) >= 30.f;
+    }));
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto staging = std::ranges::find(world.pending_orders, RegimentId{3}, &Order::recipient);
+    REQUIRE(staging != world.pending_orders.end());
+    CHECK(staging->type == OrderType::MoveTo);
+    CHECK(staging->point.x < ram.pose.position.x);
+    CHECK(Distance(staging->point, ram.pose.position) <= 14.f);
+}

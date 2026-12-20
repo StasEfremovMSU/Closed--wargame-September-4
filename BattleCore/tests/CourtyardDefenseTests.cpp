@@ -206,3 +206,30 @@ TEST_CASE("fortress.potential bounded probes eventually reach a fourth free rese
     CHECK(nav.calls == 3);
     CHECK(std::ranges::find(world.pending_orders, RegimentId{5}, &Order::recipient) != world.pending_orders.end());
 }
+
+TEST_CASE("fortress.potential an emplaced ladder draws an idle reserve to its landing sector") {
+    const Vec3 landing{-50.f, -35.f, SiegeTowerBridgeHeightM};
+    auto built = CreateWorld(CourtPenetration(MarchTerrain::EasternDaykan, {-34.f, -35.f, 0.f},
+                                             {-95.f, -20.f, 0.f}), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    SiegeEquipmentState ladder;
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    ladder.pose.position = landing - Vec3{SiegeExteriorLadderRunM, 0.f, landing.z};
+    ladder.outer_landing = landing;
+    world.siege_equipment.push_back(ladder);
+
+    const auto points = SiegePotentialDebug(world, SiegePotentialLayer::Defense);
+    const auto post = std::ranges::find_if(points, [&](const auto &point) {
+        return point.kind == SiegePotentialKind::Threat && point.value >= 90.f &&
+            point.position.x > landing.x && std::abs(point.position.y - landing.y) < 1.f;
+    });
+    REQUIRE(post != points.end());
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    REQUIRE(ReserveOrder(world));
+    CHECK(ReserveOrder(world)->point == post->position);
+}

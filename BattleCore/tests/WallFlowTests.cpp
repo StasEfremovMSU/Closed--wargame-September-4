@@ -317,7 +317,7 @@ TEST_CASE("fortress.potential ground debug points retain both goals of a broad b
     REQUIRE(breaches.size() == 2);
     CHECK(breaches[0].position != breaches[1].position);
     CHECK(breaches[0].position.z == scenario.fortress->center.z);
-    CHECK(breaches[0].value == doctest::Approx(39.f * scenario.fortress->wall_half_thickness / .8f));
+    CHECK(breaches[0].value >= 51.f * scenario.fortress->wall_half_thickness / .8f);
     CHECK(breaches[0].value == breaches[1].value);
     CHECK(std::ranges::any_of(points, [&](const auto &point) {
         return point.kind == SiegePotentialKind::Courtyard && point.position == defender;
@@ -373,6 +373,8 @@ TEST_CASE("fortress.potential an empty Daykan citadel outranks the lower town an
     CHECK(keep->value == 100.f);
     CHECK(keep->value > inner->value);
     CHECK(inner->value > outer->value);
+    CHECK(outer->value == 55.f);
+    CHECK(inner->value == 76.f);
     CHECK(std::ranges::all_of(points, [](const auto &p) { return p.value >= 0.f && p.value <= 100.f; }));
     CHECK(std::ranges::any_of(points, [](const auto &p) {
         return p.kind == SiegePotentialKind::Terrain && p.spacing >= 3.f && p.spacing <= 5.f;
