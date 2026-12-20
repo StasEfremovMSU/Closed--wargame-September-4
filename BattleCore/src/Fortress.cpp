@@ -650,11 +650,27 @@ struct DeckDescents {
     std::vector<DeckDestination> clear, available;
 };
 
+struct RampartDefensePost {
+    Vec3 center;
+    std::vector<Vec3> seats;
+    std::optional<GatehouseRoof> roof;
+    float priority;
+    bool threatened;
+    size_t occupants{}, incoming{};
+    std::optional<DeckAdvance> approach;
+
+    bool Contains(Vec3 point) const {
+        return roof ? OnGatehouseRoof(*roof, point, .12f) :
+            std::abs(center.z - point.z) <= .12f && Distance(center, point) <= 3.f;
+    }
+};
+
 struct DeckTopology {
     std::vector<DeckLink> links;
     std::vector<Vec3> ends;
     std::vector<std::pair<uint32_t, GatehouseRoof>> gates;
     std::vector<std::vector<float>> edges;
+    std::vector<size_t> rampart_components;
     std::vector<FortressWallBay> bays;
     std::vector<std::vector<size_t>> adjacent_bays;
     float longest_climb{};
@@ -704,6 +720,24 @@ struct DeckTopology {
                 if ((ladder && b == (a ^ 1)) || !ShareFortressDeck(world, ends[a], ends[b]))
                     continue;
                 edges[a][b] = edges[b][a] = Distance(ends[a], ends[b]);
+            }
+        }
+        rampart_components.resize(count, count);
+        std::vector<size_t> connected;
+        for (size_t i = 0; i < count; ++i) {
+            if (ends[i].z <= fort.center.z || rampart_components[i] != count)
+                continue;
+            rampart_components[i] = i;
+            connected.push_back(i);
+            while (!connected.empty()) {
+                const auto current = connected.back();
+                connected.pop_back();
+                for (size_t j = 0; j < count; ++j) {
+                    if (ends[j].z > fort.center.z && rampart_components[j] == count && edges[current][j] < NoRoute) {
+                        rampart_components[j] = i;
+                        connected.push_back(j);
+                    }
+                }
             }
         }
         adjacent_bays.resize(bays.size());
@@ -790,8 +824,11 @@ public:
             if (!unit.alive)
                 continue;
             if (UnitTeam(world, unit) != fort_.defending_team) {
-                if (!ordered && fort_.castle_town && unit.slot.position.z > fort_.center.z)
-                    roof_attackers.push_back(&unit);
+                if (!ordered && fort_.castle_town && IsSiegeAttacker(world, UnitTeam(world, unit))) {
+                    attackers_.push_back(&unit);
+                    if (unit.slot.position.z > fort_.center.z)
+                        roof_attackers.push_back(&unit);
+                }
                 continue;
             }
             const auto position = unit.pose.position;
@@ -1138,6 +1175,71 @@ public:
     }
 
 public:
+    DeckDestination ChooseRampartPost(Vec3 from, float radius, Vec3 point) const {
+        if (OnGround(from) || OnGround(point))
+            return {};
+        if (SameDeck(from, point))
+            return {point, Distance(from, point), false};
+        const auto advance = DeckAdvance{{}, RouteToDeck({}, nullptr, std::span(&point, 1)), {point}};
+        auto goal = ChooseRoute(from, radius, nullptr, &advance);
+        return OnGround(goal.point) ? DeckDestination{} : goal;
+    }
+
+    DeckDestination ChooseRelief(const UnitState &unit, float radius, const FortressBodies &bodies,
+                                 std::vector<LandingClaim> &claims) {
+        if (!defense_posts_)
+            BuildDefensePosts(bodies);
+        const auto from = unit.pose.position;
+        const auto home = unit.slot.position;
+        // A locally assigned gatehouse sentry is already covering its objective.
+        if (std::ranges::any_of(*defense_posts_, [&](const RampartDefensePost &post) {
+                return post.roof && post.Contains(home);
+            }))
+            return {};
+        const bool reserve = OnTowerRoof(home);
+        std::vector<std::pair<float, RampartDefensePost *>> choices;
+        for (auto &post : *defense_posts_) {
+            const bool arrived = post.Contains(from);
+            if ((!reserve && !post.threatened) ||
+                (!arrived && post.occupants + post.incoming >= FortressGateGuardCount))
+                continue;
+            choices.emplace_back(Distance(from, post.center) - post.priority, &post);
+        }
+        std::ranges::stable_sort(choices, {}, [](const auto &choice) { return choice.first; });
+        for (const auto &choice : choices) {
+            auto *post = choice.second;
+            const Vec3 *seat = nullptr;
+            auto gap = NoRoute;
+            for (const auto &point : post->seats) {
+                const auto distance = Distance(from, point);
+                if (distance < gap && OpenRampartSeat(unit, radius, point, bodies, claims)) {
+                    seat = &point;
+                    gap = distance;
+                }
+            }
+            if (!seat)
+                continue;
+            // All seats have a deck path to the center. Share the route to that
+            // approach until the figure can walk directly to its reserved seat.
+            DeckDestination goal;
+            if (SameDeck(from, *seat)) {
+                goal = { *seat, gap, false };
+            } else {
+                const auto point = post->center;
+                if (!post->approach)
+                    post->approach = DeckAdvance{{}, RouteToDeck({}, nullptr, std::span(&point, 1)), {point}};
+                goal = ChooseRoute(from, radius, nullptr, &*post->approach);
+            }
+            if (goal.distance == NoRoute || OnGround(goal.point))
+                continue;
+            claims.push_back({*seat, radius});
+            if (!post->Contains(from))
+                ++post->incoming;
+            return goal;
+        }
+        return {};
+    }
+
     void AppendPotentialDebug(bool ramparts, std::vector<SiegePotentialPoint> &points) const {
         if (!ramparts) {
             for (const auto *yard : {&courtyard_, &outer_yard_})
@@ -1404,6 +1506,65 @@ public:
     }
 
 private:
+    void BuildDefensePosts(const FortressBodies &bodies) {
+        auto &posts = defense_posts_.emplace();
+        if (attackers_.empty())
+            return;
+        const float scale = fort_.wall_half_thickness / .8f;
+        const auto ground = SiegeDefenseObjectives(world_);
+        const auto append = [&](RampartDefensePost post) {
+            if (post.seats.empty())
+                return;
+            const float reach = post.roof ? Distance(post.seats.front(), post.center) * 2.f : 3.f;
+            for (const auto *unit : bodies.Nearby(post.center, reach))
+                if (UnitTeam(world_, *unit) == fort_.defending_team && post.Contains(unit->pose.position))
+                    ++post.occupants;
+            posts.push_back(std::move(post));
+        };
+        for (const auto &[id, roof] : topology_->gates) {
+            if (!SiegeSegmentIntact(world_, id))
+                continue;
+            const auto threshold = Vec3{roof.center.x, roof.center.y, fort_.center.z};
+            float priority = 0.f;
+            for (const auto &goal : ground)
+                if (goal.kind == SiegePotentialKind::Gatehouse && Distance(goal.position, threshold) <= 6.f * scale)
+                    priority = std::max(priority, goal.value);
+            const auto full_hits = world_.scenario.siege_segments[id - 1].kind == SiegeSegmentKind::Gate ?
+                SiegeGateHits : SiegeWallHits;
+            const bool threatened = world_.siege_segments[id - 1].remaining_hits < full_hits ||
+                std::ranges::any_of(attackers_, [&](const UnitState *enemy) {
+                    const auto point = enemy->pose.position;
+                    return OnGatehouseRoof(roof, point, .12f) || Distance(point, threshold) <= 13.f * scale;
+                });
+            auto post = RampartDefensePost{roof.center, {}, roof, priority + (threatened ? 24.f : 0.f), threatened};
+            for (const auto point : GatehouseGuardPosts(world_, id, roof))
+                if (SameDeck(roof.center, point))
+                    post.seats.push_back(point);
+            append(std::move(post));
+        }
+        const auto crossing = [&](Vec3 landing, float yaw, float priority) {
+            if (!SameDeck(landing, landing))
+                return;
+            auto post = RampartDefensePost{landing, {}, {}, priority, true};
+            for (float lateral : {-2.15f, -1.15f, 1.15f, 2.15f}) {
+                const auto point = landing + Right(yaw) * (lateral * scale);
+                if (SameDeck(landing, point))
+                    post.seats.push_back(point);
+            }
+            append(std::move(post));
+        };
+        for (const auto &ladder : world_.siege_equipment) {
+            if (ladder.kind != SiegeEquipmentKind::Ladder || ladder.phase != SiegeEquipmentPhase::Emplaced)
+                continue;
+            auto landing = ladder.pose.position + Forward(ladder.pose.yaw) * SiegeExteriorLadderRunM;
+            landing.z = fort_.center.z + fort_.walk_height;
+            crossing(ladder.outer_landing.value_or(landing), ladder.pose.yaw, 96.f);
+        }
+        for (const auto &tower : world_.siege_towers)
+            if (tower.phase == SiegeTowerPhase::Deployed && tower.remaining_hits)
+                crossing(tower.landing, tower.pose.yaw, 98.f);
+    }
+
     bool OpenRampartSeat(const UnitState &unit, float radius, Vec3 point, const FortressBodies &bodies,
                          std::span<const LandingClaim> claims) const {
         return !bodies.Occupied(unit, point, .02f) &&
@@ -1704,11 +1865,12 @@ private:
     const std::vector<DeckLink> &links_;
     const std::vector<Vec3> &ends_;
     std::vector<GateGuard> guards_;
-    std::vector<const UnitState *> courtyard_, garrison_, outer_yard_;
+    std::vector<const UnitState *> courtyard_, garrison_, outer_yard_, attackers_;
     const std::vector<SiegePotentialPoint> courts_;
     mutable std::optional<std::vector<DeckDestination>> advance_;
     mutable std::optional<DeckDescents> descents_;
     mutable std::optional<std::array<DeckAdvance, 5>> rampart_;
+    std::optional<std::vector<RampartDefensePost>> defense_posts_;
     const std::vector<FortressWallBay> &bays_;
     mutable std::vector<unsigned> rampart_approach_;
 };
@@ -1936,40 +2098,89 @@ void MoveCourtyardFile(World &world, FortressBodies &bodies, UnitState &unit, De
 }
 
 void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBodies &bodies,
+                            DeckRoutes &routes, std::vector<LandingClaim> &claims,
                             float dt, const LocalMelee *contact) {
+    if (post.flight_altitude != FlightAltitude::Ground || FortressAssaultOrdersOverride(world, post))
+        return;
     for (const auto id : post.units) {
         auto &unit = *FindUnit(world, id);
         if (!IsDaykanWallPost(world, unit, &post) || !unit.alive || unit.speed <= 0.f ||
-            unit.control != ControlMode::FormationControlled || (unit.archer && HasProjectileAmmunition(world, unit)))
+            unit.control != ControlMode::FormationControlled || world.controlled == id || unit.time_skiff ||
+            unit.troop == UnitTroop::Mounted || IsSiegeEquipmentCrew(world, id) ||
+            ((unit.archer || unit.ranged_attack) && HasProjectileAmmunition(world, unit)))
             continue;
         const auto from = unit.pose.position;
         const auto station = unit.slot.position;
-        DeckDestination goal{station, Distance(from, station), false};
+        if (routes.OnGround(from))
+            continue;
+        const auto radius = CourtyardBodyRadius(post, unit, contact);
+        const bool at_home = WithinDaykanWallPost(world, station, from);
         const UnitState *threat = nullptr;
         float nearest = NoRoute;
-        for (const auto *enemy : bodies.Nearby(station, DaykanWallGuardRadiusM)) {
+        for (const auto *enemy : bodies.Nearby(at_home ? station : from, DaykanWallGuardRadiusM)) {
             const auto point = enemy->pose.position;
             const auto distance = Distance(from, point);
             if ((distance < nearest || (distance == nearest && threat && enemy->id < threat->id)) &&
                 point.z > world.scenario.fortress->center.z && IsSiegeAttacker(world, UnitTeam(world, *enemy)) &&
-                WithinDaykanWallPost(world, station, point) &&
+                (!at_home || WithinDaykanWallPost(world, station, point)) &&
                 ShareFortressDeck(world, from, point)) {
                 threat = enemy;
                 nearest = distance;
             }
         }
+        DeckDestination goal;
         if (threat) {
             goal = {threat->pose.position, nearest, false};
             goal.enemy = threat;
+        } else {
+            goal = routes.ChooseRelief(unit, radius, bodies, claims);
+            if (goal.distance == NoRoute)
+                goal = routes.ChooseRampartPost(from, radius, station);
+            goal = routes.ReserveClimb(bodies, unit, radius, goal);
         }
-        MoveCourtyardFile(world, bodies, unit, goal, CourtyardBodyRadius(post, unit, contact), dt, contact);
-        if (unit.pose.position != from && !WithinDaykanWallPost(world, station, unit.pose.position))
+        MoveCourtyardFile(world, bodies, unit, goal, radius, dt, contact);
+        if (threat && at_home && unit.pose.position != from &&
+            !WithinDaykanWallPost(world, station, unit.pose.position))
             bodies.Move(unit, from);
         if (!threat && unit.pose.position == station)
             unit.pose.yaw = unit.slot.yaw;
     }
 }
 } // namespace
+
+bool CanReachDaykanReliefPost(const World &world, Vec3 home, Vec3 point) {
+    const auto &fort = world.scenario.fortress;
+    if (!fort || !fort->castle_town || home.z <= fort->center.z || point.z <= fort->center.z)
+        return false;
+    if (ShareFortressDeck(world, home, point))
+        return true;
+    const auto topology = GetDeckTopology(world);
+    const auto count = topology->ends.size();
+    std::vector<bool> home_components(count);
+    for (size_t i = 0; i < count; ++i)
+        if (topology->rampart_components[i] != count && ShareFortressDeck(world, home, topology->ends[i]))
+            home_components[topology->rampart_components[i]] = true;
+    for (size_t i = 0; i < count; ++i)
+        if (topology->rampart_components[i] != count && home_components[topology->rampart_components[i]] &&
+            ShareFortressDeck(world, point, topology->ends[i]))
+            return true;
+    for (size_t i = 0; i < topology->links.size(); ++i) {
+        const auto &link = topology->links[i];
+        const auto component = topology->rampart_components[2 * i];
+        if (link.connected && component != count && home_components[component] && OnClimb(link, point))
+            return true;
+    }
+    return false;
+}
+
+bool IsDaykanRampartPosition(const World &world, Vec3 point) {
+    const auto &fort = world.scenario.fortress;
+    return fort && fort->castle_town && point.z > fort->center.z &&
+        (ShareFortressDeck(world, point, point) ||
+            std::ranges::any_of(GetDeckTopology(world)->links, [&](const DeckLink &link) {
+                return link.connected && link.lower.z > fort->center.z && OnClimb(link, point);
+            }));
+}
 
 void AppendDeckPotentialDebug(const World &world, bool ramparts, std::vector<SiegePotentialPoint> &points) {
     DeckRoutes(world).AppendPotentialDebug(ramparts, points);
@@ -2009,7 +2220,7 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
     };
     const float ground = world.scenario.fortress->center.z;
     const bool daykan = world.scenario.fortress->castle_town;
-    std::vector<LandingClaim> courtyard_claims, rampart_claims;
+    std::vector<LandingClaim> courtyard_claims, rampart_claims, relief_claims;
     for (auto &regiment : world.regiments) {
         if (regiment.id == controlled_circle)
             continue;
@@ -2051,8 +2262,11 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
             continue;
         }
         if (regiment.wall_detachment) {
-            if (daykan)
-                AdvanceDaykanWallGuards(world, regiment, bodies(), dt, contact);
+            if (daykan && regiment.team == world.scenario.fortress->defending_team) {
+                if (!routes)
+                    routes.emplace(world);
+                AdvanceDaykanWallGuards(world, regiment, bodies(), *routes, relief_claims, dt, contact);
+            }
             continue;
         }
         if (!IsSiegeAttacker(world, regiment.team))

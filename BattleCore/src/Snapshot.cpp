@@ -193,6 +193,20 @@ Result<World> Restore(const Snapshot &s) {
     if (!recruited.empty())
         runtime.command_setup->hierarchy.support = w.command_state->hierarchy.support;
     const Tick magic_cycle = w.tick / MagicCycleTicks(w) + 1;
+    std::optional<World> unbroken_fortress;
+    const auto reachable_before_collapse = [&](Vec3 home, Vec3 point) {
+        if (!unbroken_fortress) {
+            auto &original = unbroken_fortress.emplace();
+            original.scenario.fortress = w.scenario.fortress;
+            original.scenario.obstacles = w.scenario.obstacles;
+            original.scenario.siege_segments = w.scenario.siege_segments;
+            original.siege_segments = w.siege_segments;
+            for (size_t i = 0; i < original.siege_segments.size(); ++i)
+                if (SiegeWallSectionCollapsed(w, uint32_t(i + 1)))
+                    original.siege_segments[i].remaining_hits = 1;
+        }
+        return CanReachDaykanReliefPost(*unbroken_fortress, home, point);
+    };
     for (auto &u : w.units) {
         auto initial = std::lower_bound(w.scenario.units.begin(), w.scenario.units.end(), u.id,
                                         [](auto &v, UnitId id) { return v.id < id; });
@@ -312,11 +326,28 @@ Result<World> Restore(const Snapshot &s) {
             }
             const bool at_post = occupied == u.slot || (daykan_post &&
                 WithinDaykanWallPost(w, u.slot.position, occupied.position));
+            bool on_relief_route = false;
+            if (!at_post && !grounded_wall_corpse && daykan_post && u.speed > 0.f && !u.time_skiff) {
+                const auto home = u.slot.position;
+                const auto point = occupied.position;
+                const auto &fort = *w.scenario.fortress;
+                // A section can collapse after the guard has left its post.
+                // Check the route on the original walls and the position on the live deck.
+                if (!u.alive && point.z == fort.center.z &&
+                    SiegeWallSectionCollapsed(w, SiegeSegmentAt(w, point))) {
+                    auto from_deck = point;
+                    from_deck.z = fort.center.z + fort.walk_height;
+                    grounded_wall_corpse = reachable_before_collapse(home, from_deck);
+                } else {
+                    on_relief_route = CanReachDaykanReliefPost(w, home, point) ||
+                        (IsDaykanRampartPosition(w, point) && reachable_before_collapse(home, point));
+                }
+            }
             if (!origin || origin->team != wall->team || (origin->wall_detachment && origin != wall) ||
                 u.slot_index >= posts.size() || u.slot != posts[u.slot_index]->pose ||
-                (!at_post && !grounded_wall_corpse) ||
+                (!at_post && !on_relief_route && !grounded_wall_corpse) ||
                 (u.alive && (u.control != ControlMode::FormationControlled ||
-                             SiegeWallSectionCollapsed(w, segment))) ||
+                             (!on_relief_route && SiegeWallSectionCollapsed(w, segment)))) ||
                 !WallPostProfileMatches(u, *posts[u.slot_index]) ||
                 (origin == wall && initial->id != posts[u.slot_index]->id))
                 return bad("invalid wall post assignment");

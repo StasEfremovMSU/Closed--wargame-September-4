@@ -50,6 +50,8 @@ inline bool IsDaykanWallPost(const World &world, const UnitSpec &unit, const Reg
 }
 
 bool WithinDaykanWallPost(const World &, Vec3 post, Vec3 point);
+bool IsDaykanRampartPosition(const World &, Vec3 point);
+bool CanReachDaykanReliefPost(const World &, Vec3 home, Vec3 point);
 
 inline bool IsFortressBallista(const World &world, const UnitSpec &unit, const RegimentState *post) {
     return unit.platform == BattlePlatform::Ballista && post && post->wall_detachment &&
@@ -62,6 +64,7 @@ unsigned ReinforceWall(World &, RegimentId reserve, unsigned limit = std::numeri
 void ReplenishFortressDefenders(World &, const std::set<RegimentId> &player_regiments);
 bool InFortressCourtyard(const MarchFortress &, Vec3);
 std::vector<SiegePotentialPoint> AssaultCourts(const MarchFortress &);
+std::vector<SiegePotentialPoint> SiegeDefenseObjectives(const World &);
 float SiegeGroundScore(const MarchFortress &, std::span<const SiegePotentialPoint>, Vec3,
                        SiegePotentialLayer = SiegePotentialLayer::Attack);
 bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
