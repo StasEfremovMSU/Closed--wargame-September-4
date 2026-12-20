@@ -1,6 +1,7 @@
 #pragma once
 #include "Navigation.h"
 #include "World.h"
+#include <vector>
 
 namespace battle {
 inline constexpr unsigned SiegeWallHits = 5;
@@ -25,6 +26,16 @@ struct FortressRoofLadder {
 std::vector<FortressRoofLadder> FortressRoofLadderPaths(const MarchFortress &);
 std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &);
 std::vector<std::pair<Vec3, Vec3>> FortressGroundStairs(const MarchFortress &);
+enum class SiegePotentialKind {
+    Equipment, Breach, Entrance, Courtyard, Gatehouse, BallistaTower, ArcherTower, WallArchers, DefendedWall, EmptyWall
+};
+struct SiegePotentialPoint {
+    Vec3 position;
+    SiegePotentialKind kind;
+    float value;
+};
+// Ground values are distance credits in meters. Rampart values are ranks, with 1 the highest priority.
+std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &, bool ramparts);
 void PlanFortressAssault(World &, const NavigationService &);
 PathResult FindFortressTransitRoute(const World &, const RegimentState &, Pose goal);
 bool UpdateFortressTransit(World &, RegimentState &, const NavigationService *new_order_navigation = nullptr);

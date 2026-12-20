@@ -90,6 +90,7 @@ struct FortressWallBay {
 std::vector<FortressWallBay> FortressWallBays(const World &);
 std::optional<size_t> FortressWallBayAt(std::span<const FortressWallBay>, Vec3);
 bool UsesCourtyardAssault(const World &, const RegimentState &);
+void AppendDeckPotentialDebug(const World &, bool ramparts, std::vector<SiegePotentialPoint> &);
 bool IsInwardAssaultTransit(const World &, const RegimentState &);
 const UnitState *CourtyardAttackTarget(const World &, const RegimentState &);
 void AdvanceIncomingCourtyardFiles(World &, const RegimentState &, std::span<const UnitId>,

@@ -292,3 +292,64 @@ TEST_CASE("fortress.wall_flow a reachable ballista tower outranks a nearer arche
     AdvanceCourtyardAssault(world, .05f, nullptr);
     CHECK(attacker.pose.position.y > start.y);
 }
+
+TEST_CASE("fortress.potential ground debug points retain both goals of a broad breach") {
+    const Vec3 defender{12.5f, -22.5f, 0.f};
+    auto scenario = WallFlow(MarchTerrain::EasternDaykan, {-75.f, -26.f, 0.f}, defender);
+    auto segment = std::ranges::find_if(scenario.siege_segments, [](const auto &part) {
+        return part.kind == SiegeSegmentKind::Wall && part.bounds.max_y - part.bounds.min_y >= 4.5f;
+    });
+    REQUIRE(segment != scenario.siege_segments.end());
+    const auto index = static_cast<size_t>(segment - scenario.siege_segments.begin());
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    world.siege_segments[index].remaining_hits = 0;
+    FindUnit(world, {1})->pose.position = defender;
+
+    const auto points = SiegePotentialDebug(world, false);
+    std::vector<SiegePotentialPoint> breaches;
+    std::ranges::copy_if(points, std::back_inserter(breaches), [](const auto &point) {
+        return point.kind == SiegePotentialKind::Breach;
+    });
+    REQUIRE(breaches.size() == 2);
+    CHECK(breaches[0].position != breaches[1].position);
+    CHECK(breaches[0].position.z == scenario.fortress->center.z);
+    CHECK(breaches[0].value == doctest::Approx(39.f * scenario.fortress->wall_half_thickness / .8f));
+    CHECK(breaches[0].value == breaches[1].value);
+    CHECK(std::ranges::any_of(points, [&](const auto &point) {
+        return point.kind == SiegePotentialKind::Courtyard && point.position == defender;
+    }));
+}
+
+TEST_CASE("fortress.potential rampart debug exposes target position and its priority") {
+    const Vec3 bow_post{-49.4f, 5.f, 7.58f};
+    const Vec3 battery_post{-49.4f, 40.f, 7.58f};
+    auto scenario = WallFlow(MarchTerrain::EasternDaykan, {-50.f, 20.f, 4.8f}, bow_post);
+    auto &bow = scenario.units.front();
+    bow.archer = true;
+    bow.ranged_weapon = RangedWeapon::Bow;
+    bow.ammunition = 10;
+    auto battery = bow;
+    battery.id = {3};
+    battery.pose.position = battery_post;
+    battery.platform = BattlePlatform::Ballista;
+    battery.ranged_weapon = RangedWeapon::None;
+    scenario.units.push_back(battery);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    FindUnit(world, {1})->pose.position = bow_post;
+    FindUnit(world, {3})->pose.position = battery_post;
+
+    const auto points = SiegePotentialDebug(world, true);
+    const auto ballista = std::ranges::find(points, SiegePotentialKind::BallistaTower, &SiegePotentialPoint::kind);
+    const auto archer = std::ranges::find(points, SiegePotentialKind::ArcherTower, &SiegePotentialPoint::kind);
+    REQUIRE(ballista != points.end());
+    REQUIRE(archer != points.end());
+    CHECK(ballista->position == battery_post);
+    CHECK(archer->position == bow_post);
+    CHECK(ballista->value < archer->value);
+}

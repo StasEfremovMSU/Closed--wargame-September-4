@@ -1437,6 +1437,13 @@ bool AttractedToEquipment(const RegimentState &regiment, const Order &order, Pos
     });
 }
 
+float EquipmentApproachCost(const MarchFortress &fort, Pose pose, bool outer, bool tower, float distance) {
+    const float strength = tower ? (outer ? 39.f : 52.f) : (outer ? 36.f : 49.f);
+    const auto side = ForSide(fort, pose.position);
+    const auto wall_gap = std::abs(Dot(pose.position - fort.center, side.inward) + side.half_depth);
+    return distance - strength * (fort.wall_half_thickness / .8f) + .2f * wall_gap;
+}
+
 bool StageForUncrewedEquipment(World &world, const NavigationService &nav, const RegimentState &regiment,
                               std::span<const AssaultEntrance> entrances, const std::set<RegimentId> &players) {
     if (regiment.melee_engaged || regiment.fortress_transit || !AssaultInfantry(world, regiment) ||
@@ -1457,15 +1464,13 @@ bool StageForUncrewedEquipment(World &world, const NavigationService &nav, const
 
     const float scale = fort.wall_half_thickness / .8f;
     std::vector<std::pair<float, Pose>> peaks;
-    const auto add = [&](Pose pose, float strength) {
+    const auto add = [&](Pose pose, bool tower) {
         if (std::abs(pose.position.z - position.z) > .25f ||
             (fort.castle_town && InDaykanOuterCurtain(fort, pose.position) == outer) ||
             InFortressCourtyard(fort, pose.position))
             return;
-        const auto side = ForSide(fort, pose.position);
-        const auto wall_gap = std::abs(Dot(pose.position - fort.center, side.inward) + side.half_depth);
         const float distance = Distance(position, pose.position);
-        const float cost = distance - strength * scale + .2f * wall_gap;
+        const float cost = EquipmentApproachCost(fort, pose, outer, tower, distance);
         if (distance <= 70.f * scale && cost < best_entrance)
             peaks.emplace_back(cost, pose);
     };
@@ -1473,11 +1478,11 @@ bool StageForUncrewedEquipment(World &world, const NavigationService &nav, const
         if (device.phase == SiegeEquipmentPhase::Parked && !device.crew_regiment &&
             (plan_tick || AttractedToEquipment(regiment, *regiment.order, device.pose)) &&
             CanStageForSiegeEquipment(world, regiment, device, players))
-            add(device.pose, outer ? 36.f : 49.f);
+            add(device.pose, false);
     for (const auto &tower : world.siege_towers)
         if ((plan_tick || AttractedToEquipment(regiment, *regiment.order, tower.pose)) &&
             CanStageForSiegeTower(world, regiment, tower, players))
-            add(tower.pose, outer ? 39.f : 52.f);
+            add(tower.pose, true);
     std::ranges::stable_sort(peaks, {}, &std::pair<float, Pose>::first);
 
     const auto taken = [&](Pose peak) {
@@ -1920,6 +1925,44 @@ void ReplaceSpentBows(World &world, const NavigationService &nav, std::span<Regi
     }
 }
 } // namespace
+
+std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &world, bool ramparts) {
+    std::vector<SiegePotentialPoint> points;
+    if (!world.scenario.fortress || world.siege_segments.empty())
+        return points;
+    const auto &fort = *world.scenario.fortress;
+    if (!ramparts) {
+        for (const auto &entrance : AssaultEntrances(world)) {
+            points.push_back({entrance.approach.position, entrance.segment ? SiegePotentialKind::Breach :
+                SiegePotentialKind::Entrance, AssaultPotential(fort, entrance)});
+        }
+        const auto players = PlayerSiegeRegiments(world);
+        const auto add = [&](Pose pose, bool tower, const auto &available) {
+            if (InFortressCourtyard(fort, pose.position))
+                return;
+            const bool outer = fort.castle_town && !InDaykanOuterCurtain(fort, pose.position);
+            if (std::ranges::any_of(world.regiments, [&](const RegimentState &regiment) {
+                    const auto position = regiment.pose.position;
+                    return IsSiegeAttacker(world, regiment.team) && AssaultInfantry(world, regiment) &&
+                        std::abs(pose.position.z - position.z) <= .25f &&
+                        outer == (fort.castle_town && !InDaykanOuterCurtain(fort, position)) &&
+                        available(regiment);
+                }))
+                points.push_back({pose.position, SiegePotentialKind::Equipment,
+                    -EquipmentApproachCost(fort, pose, outer, tower, 0.f)});
+        };
+        for (const auto &device : world.siege_equipment)
+            add(device.pose, false, [&](const RegimentState &regiment) {
+                return CanStageForSiegeEquipment(world, regiment, device, players);
+            });
+        for (const auto &tower : world.siege_towers)
+            add(tower.pose, true, [&](const RegimentState &regiment) {
+                return CanStageForSiegeTower(world, regiment, tower, players);
+            });
+    }
+    AppendDeckPotentialDebug(world, ramparts, points);
+    return points;
+}
 
 std::optional<Pose> FortressGateDefensePost(const World &world) {
     const auto gate = FortressGateSegment(world);

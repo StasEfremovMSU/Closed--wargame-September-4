@@ -769,6 +769,17 @@ class DeckRoutes {
         bool holding;
     };
 
+    static Vec3 BayCenter(const FortressWallBay &bay) {
+        const auto &bounds = bay.bounds;
+        return {.5f * (bounds.min_x + bounds.max_x), .5f * (bounds.min_y + bounds.max_y), bay.height};
+    }
+
+    Vec3 YardPoint(const UnitState &unit) const {
+        auto point = unit.pose.position;
+        point.z = fort_.center.z;
+        return point;
+    }
+
 public:
     explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
         : world_(world), fort_(*world.scenario.fortress), topology_(GetDeckTopology(world)),
@@ -865,8 +876,7 @@ public:
             goals.clear();
         }
         for (const auto *enemy : courtyard_) {
-            auto point = enemy->pose.position;
-            point.z = fort_.center.z;
+            const auto point = YardPoint(*enemy);
             goals.emplace_back(point, DeckDestination{point, 0.f, false});
         }
         if (prefer_deck) {
@@ -888,8 +898,7 @@ public:
     DeckDestination YardTarget(Vec3 from, float radius, bool outer, std::span<const Vec3> excluded = {}) const {
         std::vector<std::pair<Vec3, DeckDestination>> goals;
         for (const auto *enemy : outer ? outer_yard_ : courtyard_) {
-            auto point = enemy->pose.position;
-            point.z = fort_.center.z;
+            const auto point = YardPoint(*enemy);
             goals.emplace_back(point, DeckDestination{point, 0.f, false});
         }
         return GroundRoute(from, radius, goals, excluded);
@@ -1106,6 +1115,32 @@ public:
     }
 
 public:
+    void AppendPotentialDebug(bool ramparts, std::vector<SiegePotentialPoint> &points) const {
+        if (!ramparts) {
+            for (const auto *yard : {&courtyard_, &outer_yard_})
+                for (const auto *enemy : *yard)
+                    points.push_back({YardPoint(*enemy), SiegePotentialKind::Courtyard, 0.f});
+            return;
+        }
+
+        constexpr std::array kinds{SiegePotentialKind::Gatehouse, SiegePotentialKind::BallistaTower,
+            SiegePotentialKind::ArcherTower, SiegePotentialKind::WallArchers, SiegePotentialKind::DefendedWall};
+        const auto tiers = RampartTargets();
+        for (size_t rank = 0; rank < tiers.size(); ++rank) {
+            for (const auto point : tiers[rank].posts)
+                points.push_back({point, kinds[rank], float(rank + 1)});
+            for (const auto *enemy : tiers[rank].targets)
+                points.push_back({enemy->pose.position, kinds[rank], float(rank + 1)});
+        }
+        for (const auto &bay : bays_) {
+            const auto center = BayCenter(bay);
+            if (SameDeck(center, center) && std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
+                return bay.Contains(enemy->pose.position);
+                }))
+                points.push_back({center, SiegePotentialKind::EmptyWall, float(tiers.size() + 1)});
+        }
+    }
+
     DeckDestination ChooseRampart(const UnitState &unit, float radius, const FortressBodies &bodies,
                                    std::vector<LandingClaim> &claims) const {
         if (!rampart_)
@@ -1222,7 +1257,7 @@ public:
         const auto consider = [&](size_t index) {
             const auto &bay = bays_[index];
             const auto &bounds = bay.bounds;
-            const Vec3 center{.5f * (bounds.min_x + bounds.max_x), .5f * (bounds.min_y + bounds.max_y), bay.height};
+            const auto center = BayCenter(bay);
             const float width = bounds.max_x - bounds.min_x;
             const float depth = bounds.max_y - bounds.min_y;
             const auto axis = width >= depth ? Vec3{1.f, 0.f, 0.f} : Vec3{0.f, 1.f, 0.f};
@@ -1407,8 +1442,9 @@ private:
         return false;
     }
 
-    void BuildRampartPotential() const {
-        auto &[gatehouses, ballista_towers, bow_towers, wall_bows, defended_walls] = rampart_.emplace();
+    std::array<DeckAdvance, 5> RampartTargets() const {
+        std::array<DeckAdvance, 5> tiers;
+        auto &[gatehouses, ballista_towers, bow_towers, wall_bows, defended_walls] = tiers;
         for (const auto &[id, roof] : topology_->gates) {
             if (SiegeSegmentIntact(world_, id) && std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
                     return OnGatehouseRoof(roof, enemy->pose.position, .18f);
@@ -1427,7 +1463,11 @@ private:
                 tower && bow ? bow_towers : bow ? wall_bows : defended_walls;
             tier.targets.push_back(enemy);
         }
-        for (auto &tier : *rampart_)
+        return tiers;
+    }
+
+    void BuildRampartPotential() const {
+        for (auto &tier : rampart_.emplace(RampartTargets()))
             if (!tier.targets.empty() || !tier.posts.empty())
                 tier.route = RouteToDeck(tier.targets, nullptr, tier.posts);
     }
@@ -1906,6 +1946,10 @@ void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBo
     }
 }
 } // namespace
+
+void AppendDeckPotentialDebug(const World &world, bool ramparts, std::vector<SiegePotentialPoint> &points) {
+    DeckRoutes(world).AppendPotentialDebug(ramparts, points);
+}
 
 void AdvanceIncomingCourtyardFiles(World &world, const RegimentState &regiment, std::span<const UnitId> files,
                                    float dt, const LocalMelee *contact) {
