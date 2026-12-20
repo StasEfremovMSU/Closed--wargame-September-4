@@ -795,6 +795,13 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
                 LOCTEXT("UnknownRosterFaction", "Укажите фракцию из выбранной эпохи."));
             return false;
         }
+        const bool bBansrot = Faction && Faction->Id == RegimentEraCatalog::BansrotFactionId;
+        if (bBansrot && (Entry.bCavalry || Entry.MountedClass != ERegimentMountClass::FactionDefault ||
+            Entry.RangedClass != ERegimentRangedClass::FactionDefault))
+        {
+            OutError = RosterEntryError(Index, LOCTEXT("BansrotInfantryOnly", "Демоны Бансрота сражаются пешими полками ближнего боя."));
+            return false;
+        }
         if (Entry.ArrivalSeconds < 0 || (Entry.ArrivalSeconds > 0 &&
             (!Preset.StartsInBattle() || Preset.Tutorial != ERegimentTutorial::None ||
                 Entry.ArrivalSeconds >= Preset.Objective.TimeLimitSeconds)))
@@ -847,7 +854,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
                 LOCTEXT("UnavailableMountedProfile", "Выберите конный полк этой фракции."));
             return false;
         }
-        if (HasSelectedTroopClass(Entry) &&
+        if (!bBansrot && HasSelectedTroopClass(Entry) &&
             (!Faction || !RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass) ||
              !RegimentEraCatalog::RangedTroop(*Faction, Entry.RangedClass)))
         {

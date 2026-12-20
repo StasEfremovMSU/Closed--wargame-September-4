@@ -8,7 +8,7 @@ namespace battle { struct FormationFootprint; }
 
 enum class EMissionIndividualKind : uint8
 {
-    None, Hero, Troll, Fire, Nature, Air, Water, Illusion, Grave, Wolf, Tiger, Aurochs, Thunder, Absolute
+    None, Hero, Troll, Fire, Nature, Air, Water, Illusion, Grave, Wolf, Tiger, Aurochs, Thunder, Absolute, BansrotMarshal
 };
 
 struct FMissionIndividual

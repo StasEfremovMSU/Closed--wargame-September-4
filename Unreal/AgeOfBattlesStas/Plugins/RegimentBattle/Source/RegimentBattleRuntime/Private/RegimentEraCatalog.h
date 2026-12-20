@@ -102,6 +102,7 @@ struct FRegimentEraDefinition
 
 namespace RegimentEraCatalog
 {
+inline constexpr const TCHAR* BansrotFactionId = TEXT("bansrot");
 inline constexpr const TCHAR* MountedClassIds[] = { TEXT("default"), TEXT("light"), TEXT("heavy"), TEXT("camel") };
 inline constexpr const TCHAR* RangedClassIds[] = { TEXT("default"), TEXT("bow"), TEXT("crossbow"), TEXT("sling"),
     TEXT("javelin"), TEXT("gunpowder"), TEXT("musket"), TEXT("arcane") };

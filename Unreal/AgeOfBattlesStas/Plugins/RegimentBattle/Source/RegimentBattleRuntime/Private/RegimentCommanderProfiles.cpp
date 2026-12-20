@@ -1,4 +1,5 @@
 #include "RegimentCommanderProfiles.h"
+#include "RegimentEraCatalog.h"
 #include "StaffCommanderPanel.h"
 
 #include "Framework/Application/SlateApplication.h"
@@ -80,7 +81,7 @@ const FNamePool NamePools[] = {
     {TEXT("humans"), TEXT("Альбрехт|Мартин|Эдвин|Отто|Гуго"), TEXT("Вереск|Кремень|Осока|Ворон|Дорн")},
     {TEXT("elves"), TEXT("Элериан|Идрис|Сейлар|Талиэн|Наэр"), TEXT("Лунный Лист|Серебряный Вяз|Ясный Ручей")},
     {TEXT("orcs|goblins|beastmen"), TEXT("Граз|Оргак|Скуг|Торг|Урук"), TEXT("Кривой Клык|Рваное Ухо|Чёрная Шкура")},
-    {TEXT("undead|demons"), TEXT("Моракс|Нерет|Ирран|Саргон|Варс"), TEXT("Безмолвный|Сумрачный|Холодный")},
+    {TEXT("undead|demons|bansrot"), TEXT("Моракс|Нерет|Ирран|Саргон|Варс"), TEXT("Безмолвный|Сумрачный|Холодный")},
     {TEXT("dwarves|giants"), TEXT("Брокк|Хальд|Дагр|Торв|Йорн"), TEXT("Каменная Рука|Горный|Крепкий Молот")},
     {TEXT("magical_creatures"), TEXT("Авран|Иллир|Солар|Навар|Оран"), TEXT("Искра|Пепел|Тихий Ветер")},
 };
@@ -555,6 +556,7 @@ void Apply(battle::Scenario& Scenario, const FMissionPreset& Preset)
         Units.Add(Unit.id.value, &Unit);
     const FString* Factions[] = {&Preset.Era.BlueFaction, &Preset.Era.OrangeFaction};
     const FNamePool* Pools[] = {FindPool(Preset.Era.Id, *Factions[0]), FindPool(Preset.Era.Id, *Factions[1])};
+    const FNamePool* BansrotPool = FindPool(Preset.Era.Id, RegimentEraCatalog::BansrotFactionId);
     for (const auto& Node : Hierarchy.nodes)
     {
         const auto Officer = std::ranges::find(Scenario.officers, Node.commander, &battle::OfficerSpec::id);
@@ -577,7 +579,8 @@ void Apply(battle::Scenario& Scenario, const FMissionPreset& Preset)
         const uint64 Seed = ProfileSeed(Preset, *Factions[Team], Node);
         const auto Style = Node.level == Level::Army && Preset.Era.IsSet() && !Preset.IsReadOnly()
             ? Preset.Era.ArmyCommanderStyles[Team] : EMissionCommanderStyle::Generated;
-        const FString Name = Named ? FString(Named->Name) : ArmyCandidateName(Pools[Team], Seed, Style);
+        const auto* Pool = Unit->bansrot != battle::BansrotProfile::None ? BansrotPool : Pools[Team];
+        const FString Name = Named ? FString(Named->Name) : ArmyCandidateName(Pool, Seed, Style);
         Unit->name = TCHAR_TO_UTF8(*Name);
 
         uint8 Personal = Named ? Named->Personal : uint8(Seed % 10);
