@@ -175,6 +175,8 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->ChooseTerrain(battle::MarchTerrain::OpenField);
     TestTrue(TEXT("An edit callback cannot change historical terrain"), Hud->Draft.Terrain == HistoricalTerrain);
 
+    TOptional<FMissionPreset> TerrainPreview;
+    Hud->OnTerrainChanged = [&TerrainPreview](const FMissionPreset& Preview) { TerrainPreview = Preview; };
     Hud->SetModuleContext(TEXT("sengoku"), Draft);
     Hud->PreviewScenario(*Alternate);
     Hud->BriefingCopyName->SetText(FText::FromString(TEXT("Scenario Flow ") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
@@ -182,6 +184,9 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestTrue(TEXT("The copy action opens the custom battlefield editor"), Hud->SetupStep == EStep::Battlefield);
     TestTrue(TEXT("Creating a copy uses the previewed scenario"), Hud->Draft.Terrain == HistoricalTerrain);
     const auto CopyId = Hud->Draft.EditableCopyId;
+    TestTrue(TEXT("The battlefield preview receives the saved draft identity when a historical briefing is copied"),
+        CopyId.IsValid() && TerrainPreview && TerrainPreview->EditableCopyId == CopyId &&
+        !TerrainPreview->Id.IsValid() && TerrainPreview->Terrain == HistoricalTerrain);
     if (TestTrue(TEXT("Saving a historical scenario creates an editable copy"), CopyId.IsValid()))
     {
         const auto PresetDirectory = RegimentMissionPresets::Directory();
@@ -300,7 +305,11 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->ChooseFieldSize(CroppingField);
     TestTrue(TEXT("Shrinking the battlefield preserves terrain that would be cropped"),
         Hud->Draft.Field == OriginalField && Hud->Draft.PaintedTerrain.Num() == 1 && Hud->bPresetError);
+    TerrainPreview.Reset();
     Hud->ChooseTerrain(battle::MarchTerrain::Hill);
+    TestTrue(TEXT("The battlefield preview receives current paint when the base map changes"),
+        TerrainPreview && TerrainPreview->Terrain == battle::MarchTerrain::Hill &&
+        TerrainPreview->PaintedTerrain == Hud->Draft.PaintedTerrain);
     TestTrue(TEXT("Changing the base map keeps the painted area"),
         Hud->Draft.Terrain == battle::MarchTerrain::Hill && Hud->Draft.PaintedTerrain.Num() == 1);
     Hud->SetSetupStep(EStep::Deployment);
@@ -418,6 +427,46 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestEqual(TEXT("Viewing the stage never launches the mission"), Launches, 0);
     Hud->LaunchCampaignStage();
     TestEqual(TEXT("The launch action starts the selected campaign stage"), Launches, 1);
-    return true;
+
+    Hud->ShowModuleMenu();
+    Hud->SlatePrepass(1.f);
+    if (const auto Editor = FindVisibleButton(Hud, TEXT("Открыть редактор")))
+        Editor->SimulateClick();
+    Hud->SlatePrepass(1.f);
+    if (const auto Scenarios = FindVisibleButton(Hud, TEXT("1. Сценарий")))
+        Scenarios->SimulateClick();
+    Hud->SlatePrepass(1.f);
+
+    const FGuid Issus(0x458A83AA, 0x2AFE423F, 0x8A6DE3E1, 0x7F556DBC);
+    FMissionPreset Original;
+    if (!TestTrue(TEXT("Issus has an original built-in template"), RegimentMissionPresets::LoadBuiltIn(Issus, Original)))
+        return false;
+    const auto Template = FindVisibleButton(Hud->ScenarioList.ToSharedRef(), Original.Name);
+    if (!TestNotNull(TEXT("The staff editor offers Issus on the scenario step"), Template.Get()))
+        return false;
+    Template->SimulateClick();
+    TestTrue(TEXT("Issus previews from the editor with its authored era and identity"),
+        Hud->ModuleId.IsEmpty() && Hud->ScenarioPreview && Hud->PreviewId == Issus &&
+        Hud->ScenarioPreview->IsReadOnly() && Hud->ScenarioPreview->Era.Id == TEXT("ancient") &&
+        Hud->ScenarioPreview->HistoricalIdentity == Issus);
+
+    Hud->SlatePrepass(1.f);
+    const auto CreateCopy = FindVisibleButton(Hud, TEXT("Создать копию"));
+    if (TestNotNull(TEXT("The Issus briefing offers a copy action"), CreateCopy.Get()))
+    {
+        Hud->BriefingCopyName->SetText(FText::FromString(TEXT("Staff Issus ") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+        CreateCopy->SimulateClick();
+        const FGuid Saved = Hud->Draft.EditableCopyId;
+        TestTrue(TEXT("Copying Issus opens the editable scenario on the authored battlefield"),
+            Hud->SetupStep == EStep::Battlefield && Saved.IsValid() && !Hud->Draft.IsReadOnly() &&
+            Hud->Draft.Terrain == Original.Terrain && Hud->Draft.Era.Id == Original.Era.Id);
+        const auto* SavedOption = Hud->ScenarioOptions.FindByPredicate([Saved](const auto& Item) { return Item.Id == Saved; });
+        const auto* OriginalOption = Hud->ScenarioOptions.FindByPredicate([Issus](const auto& Item) { return Item.Id == Issus; });
+        TestTrue(TEXT("The editor identifies the new copy as current by its own ID"),
+            SavedOption && Hud->IsCurrentScenario(*SavedOption) && OriginalOption && !Hud->IsCurrentScenario(*OriginalOption));
+        if (Saved.IsValid())
+            IFileManager::Get().Delete(*(RegimentMissionPresets::Directory() / (Saved.ToString(EGuidFormats::Digits) + TEXT(".json"))));
+    }
+    return !HasAnyErrors();
 }
 #endif

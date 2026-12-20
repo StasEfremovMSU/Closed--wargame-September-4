@@ -166,13 +166,13 @@ void FRegimentMissionRuntime::AttachHud(APlayerController* Controller)
         UKismetSystemLibrary::QuitGame(&Owner, nullptr, EQuitPreference::Quit, false);
     };
     Hud->OnReturnToModules = [this](const FMissionPreset& Draft) { ReturnToModules(Draft); };
-    Hud->OnTerrainChanged = [this](battle::MarchTerrain Choice, battle::MarchField Field)
+    Hud->OnTerrainChanged = [this](const FMissionPreset& Draft)
     {
         if (March || DirectOpening || TacticalScenario)
             return;
-        Preset.Terrain = Choice;
-        Preset.Field = Field;
-        Board.SetTerrain(Choice, Field);
+        Preset.Terrain = Draft.Terrain;
+        Preset.Field = Draft.Field;
+        Board.SetTerrain(Draft, ERegimentBoardTerrainContext::SetupPreview);
     };
     Hud->OnCampaignSavePending = [this] { return bCampaignSavePending; };
     Hud->OnCampaignUnlocked = [this](int32 Campaign, int32 Stage)
@@ -257,7 +257,7 @@ void FRegimentMissionRuntime::SelectModule(const FString& Id)
     ModuleId = Id;
     Preset = MoveTemp(Starter);
     bChoosingModule = false;
-    Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id);
+    Board.SetTerrain(Preset, ERegimentBoardTerrainContext::ModulePreview);
     if (Hud)
         Hud->SetModuleContext(ModuleId, Preset);
 }
@@ -474,8 +474,7 @@ void FRegimentMissionRuntime::StartMission(FMissionPreset Setup)
     }
     CampaignRun.Reset();
     Preset = MoveTemp(Setup);
-    Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id, Preset.PaintedTerrain,
-        Preset.Tutorial == ERegimentTutorial::Artillery);
+    Board.SetTerrain(Preset, ERegimentBoardTerrainContext::Battle);
     auto Opening = MakeMissionOpening(Preset);
     Accumulator = 0.0;
     Selected = Opening.front().id.value;

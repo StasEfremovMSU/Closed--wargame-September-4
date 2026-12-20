@@ -81,7 +81,22 @@ bool FRegimentBorodinoLandscapeTest::RunTest(const FString&)
     TestTrue(TEXT("Road paths traverse actual terrain relief"), MaxHeight > MinHeight + 90.0);
     const auto Grass = BuildRegimentGrassTransforms(T::Borodino, Field, &*Hill, SceneryAreas, Tracks);
     const auto Repeated = BuildRegimentGrassTransforms(T::Borodino, Field, &*Hill, SceneryAreas, Tracks);
-    TestTrue(TEXT("Sparse clumps stay under the Borodino draw budget"), Grass.Num() >= 180 && Grass.Num() <= 2300);
+    TestTrue(FString::Printf(TEXT("Sparse clumps stay under the Borodino draw budget (%d)"), Grass.Num()),
+        Grass.Num() >= 180 && Grass.Num() <= 2300);
+    const auto NativeTracks = BuildRegimentBorodinoTracks(BattleField);
+    const auto NativeGrass = BuildRegimentGrassTransforms(T::Borodino, BattleField, &*BattleHill, BattleAreas,
+        NativeTracks, &Ground);
+    TestTrue(FString::Printf(TEXT("The rendered native-size field stays under the same draw budget (%d)"), NativeGrass.Num()),
+        NativeGrass.Num() >= 180 && NativeGrass.Num() <= 2300);
+    int32 NativeLow = 0, NativeHigh = 0;
+    for (const auto& Tuft : NativeGrass)
+    {
+        NativeLow += Tuft.GetScale3D().Z < .60;
+        NativeHigh += Tuft.GetScale3D().Z > 1.;
+    }
+    TestTrue(TEXT("The rendered native-size field has both short tufts and taller patches"), NativeLow > 25 && NativeHigh > 20);
+    AddInfo(FString::Printf(TEXT("Borodino clumps: %d on 540 x 360 and %d on the rendered 820 x 535 field, with %d low and %d high"),
+        Grass.Num(), NativeGrass.Num(), NativeLow, NativeHigh));
     if (!TestEqual(TEXT("Grass placement repeats the same number of clumps"), Grass.Num(), Repeated.Num()))
         return false;
     for (int32 Index = 0; Index < Grass.Num(); ++Index)

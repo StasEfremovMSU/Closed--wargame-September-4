@@ -1,5 +1,6 @@
 #include "RegimentFieldScenery.h"
 #include "RegimentHillPresentation.h"
+#include "RegimentSceneryKit.h"
 #include "battle/FortressSiege.h"
 #include <algorithm>
 
@@ -640,6 +641,239 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
     return false;
 }
 
+void FRegimentFieldScenery::DressNorthernField(Map MapId, FVector2D Half, std::span<const battle::Obstacle> Areas,
+    FHeight Height, bool bSurveyRiver)
+{
+    const auto Bounds = [](const battle::Obstacle& Area)
+    {
+        return FBox2D({100. * Area.min_x, 100. * Area.min_y}, {100. * Area.max_x, 100. * Area.max_y});
+    };
+    const auto Crossings = battle::MarchCrossingsFor(MapId);
+    FRandomStream Random(68131 + int32(MapId));
+    const auto HasRoom = [&](FVector2D P, double Radius)
+    {
+        if (FMath::Abs(P.X) + Radius >= Half.X || FMath::Abs(P.Y) + Radius >= Half.Y)
+            return false;
+        if (MapId == Map::Lesnaya && FMath::Abs(P.X) < 2200. + Radius &&
+            std::ranges::any_of(Crossings, [&](const auto& Ford)
+            {
+                return FMath::Abs(P.Y - 100. * Ford.y) <= 100. * Ford.half_width + 350. + Radius;
+            }))
+            return false;
+        return std::ranges::none_of(Areas, [&](const auto& Area)
+        {
+            double Setback;
+            switch (Area.feature)
+            {
+                case Feature::River: Setback = MapId == Map::Narva ? 620. : 35.; break;
+                case Feature::Ford: case Feature::Road: Setback = 440.; break;
+                case Feature::RedoubtRamp: case Feature::RedoubtBank: case Feature::RedoubtFrontBank:
+                case Feature::RedoubtInterior: Setback = MapId == Map::Narva ? 1300. : 300.; break;
+                case Feature::Barrier: Setback = 210.; break;
+                default: return false;
+            }
+            return Bounds(Area).ExpandBy(Radius + Setback).IsInside(P);
+        });
+    };
+    const auto Scatter = [&](FName Mesh, FVector2D Site, FVector2D Spread, int32 Count, double Scale,
+        double Rise, double Footprint = 145., double Burial = 8.)
+    {
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const FVector2D Offset = FVector2D(FMath::Sqrt(Random.FRand()), 0.).GetRotated(Random.FRandRange(-180.f, 180.f));
+            const FVector2D P = Site + Spread * Offset;
+            const double Size = Scale * Random.FRandRange(.65f, 1.22f);
+            if (HasRoom(P, Footprint * Size))
+                PlaceDecoration(Mesh, FVector(P, Height(P) - Burial * Size),
+                    Random.FRandRange(-180.f, 180.f), {Size, Size, Rise * Size});
+        }
+    };
+
+    if (MapId == Map::Lesnaya)
+    {
+        // Leave the surveyed crossings and their land approaches open on both banks.
+        for (const double Side : {-1., 1.})
+            for (const double Station : {-.93, -.78, -.55, -.44, -.135, .139, .46, .62, .74, .91})
+            {
+                const double Y = Station * Half.Y + Random.FRandRange(-240.f, 240.f);
+                const double Shore = RegimentSceneryKit::StreamBank(Y, Side, bSurveyRiver);
+                Scatter(TEXT("Sedge"), {Shore + Side * 735., Y}, {270., 480.}, 5, 1.65, .86);
+                Scatter(TEXT("BankWillow"), {Shore + Side * 1140., Y + 165.}, {105., 340.}, 1, 2.03, .94, 215.);
+            }
+        for (const auto& Area : Areas)
+        {
+            const FBox2D Box = Bounds(Area);
+            const FVector2D Center = Box.GetCenter();
+            const FVector2D Size = Box.GetSize();
+            if (Area.feature == Feature::Barrier)
+            {
+                // Three back-lot patches screen the isolated cottages without blocking the yard or approach.
+                for (const double Position : {-.40, .04, .40})
+                {
+                    const FVector2D Behind(Center.X + Size.X * Position, Box.Max.Y + 1070. - 280. * FMath::Abs(Position));
+                    Scatter(TEXT("HazelShrub"), Behind, {440., 295.}, 4, 1.22, .76);
+                    Scatter(TEXT("MeadowTuft"), Behind + FVector2D(210., 380.), {560., 490.}, 5, 1.45, .80);
+                }
+            }
+            if (Area.feature == Feature::Forest)
+            {
+                const double Facing = Center.Y > 0. ? -1. : 1.;
+                for (int32 I = 0; I < 8; ++I)
+                {
+                    const double X = Box.Min.X + Size.X * ((I + Random.FRandRange(.18f, .82f)) / 8.);
+                    const double Y = Center.Y + Facing * Size.Y * Random.FRandRange(.22f, .51f);
+                    const FVector2D Edge(X, Y);
+                    for (int32 Tree = 0; Tree < 4; ++Tree)
+                    {
+                        const FVector2D P = Edge + FVector2D(Random.FRandRange(-1330.f, 1330.f),
+                            Facing * Random.FRandRange(-1770.f, 520.f));
+                        const double Scale = Random.FRandRange(.78f, 1.34f);
+                        if (HasRoom(P, 470. * Scale))
+                            RegimentSceneryKit::PlantPair(*this, P, Height, Random.FRandRange(-180.f, 180.f), Scale);
+                    }
+                    Scatter(TEXT("HazelShrub"), Edge + FVector2D(0., Facing * 760.), {620., 580.}, 3, 1.16, .78);
+                }
+            }
+        }
+        return;
+    }
+
+    if (MapId == Map::Narva)
+    {
+        // Small windrows on exposed land. The last four follow the landward bank of the bend.
+        const FVector2D Sites[] = {{-.74, -.51}, {-.43, -.65}, {-.29, -.17}, {-.23, .42}, {-.63, .67},
+            {.36, .35}, {.71, .72}, {.58, -.92}, {.61, -.79}, {.65, -.68}, {.71, -.56}};
+        for (const FVector2D Site : Sites)
+        {
+            const FVector2D P = Half * Site;
+            Scatter(TEXT("Snowbank"), P, {650., 295.}, 2, 1.72, .66, 395., 17.);
+            Scatter(TEXT("FieldFlints"), P + FVector2D(-395., 105.), {570., 300.}, 5, 1.35, .63);
+            Scatter(TEXT("DryThorn"), P + FVector2D(-230., 380.), {580., 420.}, 3, .92, .42);
+        }
+        return;
+    }
+
+    // Poltava's footslopes and the back of the works retain low stubble, leaving the firing gaps bare.
+    for (const auto& Area : Areas)
+    {
+        const FBox2D Box = Bounds(Area);
+        const FVector2D Center = Box.GetCenter();
+        if (Area.feature == Feature::Forest)
+        {
+            const double Facing = Center.Y > 0. ? -1. : 1.;
+            const double Y = Center.Y + Facing * (Box.GetExtent().Y + 515.);
+            for (int32 I = 0; I < 6; ++I)
+            {
+                const double X = Box.Min.X + Box.GetSize().X * ((I + Random.FRandRange(.22f, .78f)) / 6.);
+                const FVector2D Toe(X, Y + Random.FRandRange(-680.f, 680.f));
+                Scatter(TEXT("MeadowTuft"), Toe, {1570., 930.}, 5, 1.74, .64);
+                Scatter(TEXT("FieldFlints"), Toe, {1410., 680.}, 3, 1.55, .75);
+            }
+        }
+        if (Area.feature == Feature::RedoubtInterior)
+        {
+            const FVector2D Apron = Center.X > .20 * Half.X
+                ? FVector2D(Box.Max.X + 1320., Center.Y)
+                : FVector2D(Center.X, Box.Max.Y + 1260.);
+            Scatter(TEXT("MeadowTuft"), Apron, {780., 410.}, 4, 1.14, .58);
+            Scatter(TEXT("FieldFlints"), Apron, {460., 360.}, 3, 1.31, .68);
+        }
+    }
+}
+
+void FRegimentFieldScenery::DressNapoleonicField(Map Terrain, FVector2D Half, std::span<const battle::Obstacle> Areas,
+    TFunctionRef<TOptional<double>(FVector2D)> GroundAt, TFunctionRef<bool(FVector2D, double)> IsScenicTrack)
+{
+    struct FAccent
+    {
+        const TCHAR* Mesh;
+        TConstArrayView<FVector2D> Sites;
+        FVector2D Spread;
+        double Size;
+        double Height;
+        double Radius;
+        double Burial;
+        int32 Count;
+    };
+    static const FVector2D Pratzen[] = {{.13, -.48}, {.38, -.43}, {.48, -.19}, {.27, .16}, {.49, .60}, {-.51, -.51}};
+    static const FVector2D Goldbach[] = {{-.185, -.68}, {-.075, -.39}, {-.165, -.18}, {-.064, .14},
+        {-.19, .58}, {.40, .78}, {.62, .70}, {.89, .74}};
+    static const FVector2D BorodinoToes[] = {{-.17, -.22}, {-.16, .21}, {.168, -.22}, {.169, .21}, {-.20, .52}, {.42, -.52}};
+    static const FVector2D BorodinoMeadow[] = {{-.42, .04}, {-.23, -.28}, {-.23, .155}, {.17, -.23}, {.22, .17},
+        {.48, .18}, {.51, .49}, {-.76, -.29}};
+    static const FVector2D WaterlooMargins[] = {{.08, -.18}, {.19, -.18}, {.21, -.29}, {.025, -.49}, {-.09, -.62},
+        {.39, .68}, {.42, .86}, {-.35, .29}};
+    static const FVector2D WaterlooGardens[] = {{.09, -.155}, {.205, -.15}, {.10, -.28}, {-.083, -.59}, {.12, -.64},
+        {.42, .72}, {.30, .88}};
+    static const FVector2D WachauMargins[] = {{-.68, -.82}, {-.615, -.60}, {-.50, -.92}, {-.85, .17}, {-.49, .77},
+        {-.09, .90}, {.30, -.33}, {.50, .79}};
+    static const FVector2D WachauMeadow[] = {{-.66, -.71}, {-.51, -.94}, {-.60, -.58}, {-.66, .16}, {-.18, .77},
+        {.25, -.78}, {.61, .38}, {.03, -.35}};
+    static const FVector2D MarengoWalls[] = {{-.81, .44}, {-.80, .62}, {-.70, .65}, {-.59, .54}, {-.57, .48}, {-.78, .35}};
+    static const FVector2D MarengoVines[] = {{-.83, .45}, {-.89, .52}, {-.82, .64}, {-.72, .68}, {-.62, .54},
+        {-.55, .50}, {.40, -.57}, {.73, .80}};
+    FAccent Accents[2];
+    switch (Terrain)
+    {
+    case Map::Austerlitz:
+        Accents[0] = {TEXT("Snowbank"), Pratzen, {960., 740.}, .95, .53, 295., 15., 4};
+        Accents[1] = {TEXT("Sedge"), Goldbach, {325., 975.}, 1.31, .75, 135., 6., 6};
+        break;
+    case Map::Borodino:
+        Accents[0] = {TEXT("FieldFlints"), BorodinoToes, {970., 455.}, 1.38, .52, 120., 6., 6};
+        Accents[1] = {TEXT("MeadowTuft"), BorodinoMeadow, {1560., 930.}, 1.64, .83, 130., 6., 9};
+        break;
+    case Map::Waterloo:
+        Accents[0] = {TEXT("MeadowTuft"), WaterlooMargins, {1030., 625.}, 1.48, .77, 130., 6., 9};
+        Accents[1] = {TEXT("HazelShrub"), WaterlooGardens, {695., 530.}, 1.23, .75, 140., 9., 5};
+        break;
+    case Map::Wachau:
+        Accents[0] = {TEXT("FieldFlints"), WachauMargins, {960., 575.}, 1.62, .56, 120., 6., 6};
+        Accents[1] = {TEXT("MeadowTuft"), WachauMeadow, {1230., 785.}, 1.42, .82, 130., 6., 8};
+        break;
+    case Map::Marengo:
+        Accents[0] = {TEXT("ShaleChips"), MarengoWalls, {665., 445.}, 1.35, .73, 125., 6., 7};
+        Accents[1] = {TEXT("DryThorn"), MarengoVines, {975., 390.}, 1.25, .66, 165., 8., 7};
+        break;
+    default:
+        return;
+    }
+
+    TArray<FBox2D, TInlineAllocator<32>> Reserved;
+    for (const auto& Area : Areas)
+    {
+        if (Area.feature != Feature::PloughedField)
+            Reserved.Emplace(FVector2D(100. * Area.min_x, 100. * Area.min_y), FVector2D(100. * Area.max_x, 100. * Area.max_y));
+    }
+    FRandomStream Random(56827 + int32(Terrain));
+    for (const auto& Accent : Accents)
+    {
+        const FName Mesh(Accent.Mesh);
+        for (const FVector2D Anchor : Accent.Sites)
+        {
+            const double Aspect = Random.FRandRange(-24.f, 24.f);
+            for (int32 I = 0; I < Accent.Count; ++I)
+            {
+                const double Angle = Random.FRandRange(-180.f, 180.f);
+                const FVector2D Offset = (Accent.Spread * FVector2D(FMath::Sqrt(Random.FRand()), 0.).GetRotated(Angle))
+                    .GetRotated(Aspect);
+                const FVector2D P = Half * Anchor + Offset;
+                const double Scale = Accent.Size * Random.FRandRange(.68f, 1.25f);
+                const double Clearance = FMath::Max(180., Accent.Radius * Scale + 55.);
+                if (FMath::Abs(P.X) + Clearance >= Half.X || FMath::Abs(P.Y) + Clearance >= Half.Y ||
+                    IsScenicTrack(P, Clearance) || Reserved.ContainsByPredicate([&](const FBox2D& Area)
+                    {
+                        return Area.ExpandBy(Clearance).IsInside(P);
+                    }))
+                    continue;
+                if (const auto Height = GroundAt(P))
+                    PlaceDecoration(Mesh, FVector(P, *Height - Accent.Burial * Scale), Angle,
+                        {Scale, Scale, Accent.Height * Scale});
+            }
+        }
+    }
+}
+
 void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
                                     TFunctionRef<bool(const FVector2D&)> IsWater)
 {
@@ -650,7 +884,13 @@ void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
     if (MapId == Map::River || MapId == Map::StirlingBridge || MapId == Map::Granicus)
     {
         const double Bank = 100. * battle::MarchRiverHalfWidth;
-        At(TEXT("RiverBluff"), {Bank + 195., Half.Y + 1050.}, 90., {1.7, .85, .85}, 58.);
+        if (MapId == Map::Granicus)
+        {
+            const FVector2D Rock(Bank + 285., Half.Y + 1050.);
+            PlaceDecoration(TEXT("FieldBoulder"), FVector(Rock, Height(Rock) - 67.), 73., {2.65, 1.7, 1.9});
+        }
+        else
+            At(TEXT("RiverBluff"), {Bank + 195., Half.Y + 1050.}, 90., {1.7, .85, .85}, 58.);
         At(TEXT("Sedge"), {Bank + 20., Half.Y + 1600.}, 35., FVector(1.));
     }
     if (MapId == Map::Waterloo)
@@ -659,7 +899,19 @@ void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
         At(TEXT("Watchtower"), {-Half.X - 2520., .36 * Half.Y}, 24., FVector(1.33));
     if (MapId == Map::Breitenfeld || MapId == Map::Lutzen)
         At(TEXT("Windmill"), {.38 * Half.X, Half.Y + 2650.}, -37., FVector(1.25));
-    if (MapId == Map::OpenField || MapId == Map::Thermopylae || MapId == Map::Issus || MapId == Map::Chaeronea)
+    if (MapId == Map::Chaeronea)
+    {
+        const FVector2D Ledge(.31 * Half.X, -Half.Y - 2450.);
+        FRandomStream Rocks(8127);
+        for (int32 I = 0; I < 9; ++I)
+        {
+            const double Scale = (9 - I) * .52;
+            const FVector2D Point = Ledge + FVector2D(I * 112., 0.).GetRotated(I * 137.5);
+            PlaceDecoration(TEXT("FieldBoulder"), FVector(Point, Height(Point) - 33. * Scale),
+                Rocks.FRandRange(-180.f, 180.f), {Scale * 1.45, Scale, Scale * .81});
+        }
+    }
+    if (MapId == Map::OpenField || MapId == Map::Thermopylae || MapId == Map::Issus)
     {
         const double Side = MapId == Map::Thermopylae || MapId == Map::Issus ? 1. : -1.;
         const FVector2D Base(.31 * Half.X, Side * (Half.Y + 2450.));
@@ -689,7 +941,7 @@ void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
         if (!IsWater(House))
             Farm(*this, House, {670., 450.}, Height, false, TEXT("RoofTile"));
     }
-    if (MapId == Map::Agincourt || MapId == Map::Grunwald || MapId == Map::Jena || MapId == Map::Sekigahara)
+    if (MapId == Map::Jena)
     {
         At(TEXT("Ridge"), {-.37 * Half.X, Half.Y + 5900.}, 18., {3.1, 2.1, 1.7}, 145.);
         At(TEXT("Saddle"), {-.37 * Half.X + 6900., Half.Y + 6750.}, -12., {2.6, 2., 1.5}, 125.);

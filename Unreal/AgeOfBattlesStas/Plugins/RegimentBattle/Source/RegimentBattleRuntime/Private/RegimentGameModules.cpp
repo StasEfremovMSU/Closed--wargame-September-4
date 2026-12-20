@@ -58,6 +58,19 @@ const FRegimentEraDefinition* FindInstalledModule(FStringView Id)
     return FindModule(Id) ? RegimentEraCatalog::Find(Id) : nullptr;
 }
 
+bool IsStaffEditorBattle(const FMissionPresetListItem& Item)
+{
+    static constexpr FGuid Battles[] = {
+        FGuid(0x458A83AA, 0x2AFE423F, 0x8A6DE3E1, 0x7F556DBC), // Issus
+        FGuid(0x8DCBBD50, 0x057A5ECA, 0xBAE1A0A5, 0x8D94849D), // Bouvines
+        FGuid(0x56A27E2B, 0xAD0C4AAF, 0x9FCA2F98, 0x69C34DF2), // Agincourt: France
+        FGuid(0xF63E551F, 0x8B3152D3, 0x99681B39, 0x4B5F531A), // Rocroi
+        FGuid(0xF65ECD8A, 0xB8845E6C, 0xACAEDA0D, 0xD1708EE2), // Kawanakajima
+        FGuid(0x831D2E85, 0x792C5DFC, 0xAFBF95C9, 0x977A4114), // Fraustadt
+    };
+    return Item.bBuiltIn && Algo::Find(Battles, Item.Id) != nullptr;
+}
+
 bool LoadStartingPreset(const FRegimentEraDefinition& Era, FMissionPreset& Preset)
 {
     FText Error;
@@ -143,7 +156,9 @@ TArray<FMissionPresetListItem> RegimentGameModules::PlayablePresets(FStringView 
     auto Items = Catalog();
     Items.RemoveAll([Id](const FMissionPresetListItem& Item)
     {
-        return !Id.Equals(Item.EraId);
+        const bool bStaffEditorBattle = IsStaffEditorBattle(Item);
+        return Id.IsEmpty() ? !Item.EraId.IsEmpty() && !bStaffEditorBattle
+            : !Id.Equals(Item.EraId) || bStaffEditorBattle;
     });
     if (Id.IsEmpty())
         Items.Insert({FGuid{}, LOCTEXT("CustomBattle", "Своя битва").ToString(), true}, 0);
@@ -196,6 +211,7 @@ bool RegimentGameModules::LoadPlayable(FStringView Id, const FString& Directory,
 {
     if (Id.IsEmpty() && Item.bBuiltIn && !Item.Id.IsValid())
         return OpenPlayable(Id, Out);
+    const FStringView LoadScope = Id.IsEmpty() && IsStaffEditorBattle(Item) ? FStringView(Item.EraId) : Id;
     if (Item.bBuiltIn && Item.Id == MissionRandomEncounterId && Id.Equals(MagicalMedievalEraId))
     {
         const int32 Seed = int32(FGuid::NewGuid().A & uint32(MAX_int32));
@@ -206,7 +222,7 @@ bool RegimentGameModules::LoadPlayable(FStringView Id, const FString& Directory,
         }
         Error = FText::GetEmpty();
     }
-    else if (!Load(Id, Directory, Item, Out, Error))
+    else if (!Load(LoadScope, Directory, Item, Out, Error))
     {
         return false;
     }

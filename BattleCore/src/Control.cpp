@@ -983,23 +983,83 @@ float PersonalObstacleLimit(const World &w, Pose from, Pose to, FormationFootpri
     return fraction;
 }
 
+Vec3 GlideAlongFieldEdge(Vec3 from, Vec3 requested, Vec3 inset) {
+    const Vec3 step = requested - from;
+    const float distance = Length(step);
+    if (distance <= .00001f)
+        return requested;
+
+    // Choose the face from the dominant input axis. Steering away from it
+    // immediately selects the opposite face, where the assistance is inactive.
+    const Vec3 outward = std::abs(step.x) >= std::abs(step.y)
+        ? Vec3{std::copysign(1.f, step.x), 0.f, 0.f}
+        : Vec3{0.f, std::copysign(1.f, step.y), 0.f};
+    const Vec3 along{-outward.y, outward.x, 0.f};
+    const float edge = std::abs(Dot(inset, outward));
+    const float half_length = std::abs(Dot(inset, along));
+    const float half_width = std::min({std::max(1.6f, 4.f * distance), .5f * edge, .5f * half_length});
+    const float gap = edge - Dot(from, outward);
+    const float blend_width = .4f * half_width;
+    if (half_width <= .00001f || gap >= 2.f * half_width + blend_width)
+        return requested;
+
+    // Let the field clamp handle ordinary diagonal movement along a face.
+    // At a corner only the components aimed out of the field need assistance.
+    constexpr float deliberate_lateral_ratio = .15f;
+    const float lateral = Dot(step, along) / distance;
+    const float lateral_input = std::clamp((std::abs(lateral) - deliberate_lateral_ratio) /
+                                          deliberate_lateral_ratio, 0.f, 1.f);
+    const float station = Dot(from, along);
+    const float lateral_gap = half_length - std::copysign(1.f, lateral) * station;
+    if (lateral_input > 0.f && station * lateral < 0.f && half_length - std::abs(station) <= .15f * half_width)
+        return requested;
+    const float open_side = std::clamp((lateral_gap - 3.f * half_width) / blend_width, 0.f, 1.f);
+    const float edge_blend = std::clamp((2.f * half_width + blend_width - gap) / blend_width, 0.f, 1.f);
+    const float blend = edge_blend * (1.f - lateral_input * open_side);
+    if (blend <= 0.f)
+        return requested;
+
+    // Follow two parallel passes joined by rounded inward turns. The nearest
+    // point of the center segment gives a tangent that continues through corners.
+    const float end = half_length - half_width;
+    const Vec3 center = outward * (edge - half_width) + along * std::clamp(station, -end, end);
+    const Vec3 radial{from.x - center.x, from.y - center.y, 0.f};
+    const float radius = Length(radial);
+    const Vec3 normal = radius > .00001f ? radial * (1.f / radius) : outward;
+    const Vec3 tangent{-normal.y, normal.x, 0.f};
+    const float correction = std::clamp(1.f - radius / (.75f * half_width), -.75f, .75f);
+    // Bank toward the inside of the turn as lateral intent reverses the tangent.
+    // Small lateral inputs use the same bank as a head-on approach.
+    const float turn = lateral < 0.f ? Pi * lateral_input : 0.f;
+    const Vec3 guide = tangent * std::cos(turn) + normal * (correction - std::sin(turn));
+    const Vec3 direction = step * ((1.f - blend) / distance) + guide * blend;
+    const float length = Length(direction);
+    return length > .00001f ? from + direction * (distance / length) : requested;
+}
+
 void MovePersonalPose(const World &w, UnitState &unit, Pose next, float speed) {
     const Pose previous = unit.pose;
     const auto *regiment = FindRegiment(w, unit.regiment);
     if (unit.time_skiff || (unit.dragon_body_wound_limit && regiment)) {
         const auto footprint = unit.time_skiff ? FormationFootprint{1.f, 1.f} : Footprint(*regiment);
         next.position.z = previous.position.z;
+        std::optional<Vec3> inset;
+        if (w.scenario.field_bounds) {
+            inset = TerrainFieldInset(*w.scenario.field_bounds, next.yaw,
+                                      footprint.depth_m * .5f, footprint.width_m * .5f);
+            if (!unit.time_skiff && regiment->flight_capable && unit.control == ControlMode::PlayerControlled &&
+                previous.position.z > 0.f)
+                next.position = GlideAlongFieldEdge(previous.position, next.position, *inset);
+        }
         if (!unit.time_skiff && previous.position.z < 5.f) {
             const float terrain_speed = w.scenario.hill
                 ? HillUphillSpeedMultiplier(*w.scenario.hill, previous.position, next.position, unit.troop, speed)
                 : TerrainSpeedMultiplier(previous.position, next.position, w.scenario.obstacles, unit.troop, speed);
             next.position = previous.position + (next.position - previous.position) * terrain_speed;
         }
-        if (w.scenario.field_bounds) {
-            const auto inset = TerrainFieldInset(*w.scenario.field_bounds, next.yaw,
-                                                footprint.depth_m * .5f, footprint.width_m * .5f);
-            next.position.x = std::clamp(next.position.x, -inset.x, inset.x);
-            next.position.y = std::clamp(next.position.y, -inset.y, inset.y);
+        if (inset) {
+            next.position.x = std::clamp(next.position.x, -inset->x, inset->x);
+            next.position.y = std::clamp(next.position.y, -inset->y, inset->y);
         }
         const float fraction = PersonalObstacleLimit(w, previous, next, footprint, &unit);
         unit.pose.position = previous.position + (next.position - previous.position) * fraction;

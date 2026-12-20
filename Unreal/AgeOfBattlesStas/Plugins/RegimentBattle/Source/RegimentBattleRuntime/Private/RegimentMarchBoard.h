@@ -8,6 +8,7 @@ class UStaticMesh;
 UStaticMesh* MakeRegimentForestSpellTree(UObject& Owner, UMaterialInterface& Material);
 class ACameraActor;
 class UCameraComponent;
+struct FMissionPreset;
 #include <span>
 namespace battle { enum class MarchTerrain; struct MarchField; struct Obstacle; struct SceneryCover; struct World; }
 
@@ -33,6 +34,11 @@ struct FMarchBoardRouteSegment
     bool operator==(const FMarchBoardRouteSegment&) const = default;
 };
 
+enum class ERegimentBoardTerrainContext : uint8
+{
+    ModulePreview, SetupPreview, Battle
+};
+
 class FRegimentMarchBoard
 {
 public:
@@ -44,6 +50,7 @@ public:
 
     void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId = {},
         TConstArrayView<battle::Obstacle> PaintedTerrain = {}, bool bPracticeField = false);
+    void SetTerrain(const FMissionPreset& Draft, ERegimentBoardTerrainContext Context);
     bool HasDaykanScenery() const;
     void SetFortressDamage(const battle::World* World, uint64 OverviewMage = 0);
     void Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected);

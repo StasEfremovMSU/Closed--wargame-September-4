@@ -199,6 +199,16 @@ bool FRegimentCavalryDustPresentationTest::RunTest(const FString&)
     Effects.Collect(World, Origin, Near, Sprites);
     TestTrue(TEXT("Reset clears the visible trail"), Sprites.IsEmpty());
 
+    World.units.front().platform = battle::BattlePlatform::ScythedChariot;
+    MoveAndCollect(0.f, Terrain, Near);
+    MoveAndCollect(2.f, Terrain, Near);
+    TestTrue(TEXT("Chariot trails are limited to the dry ancient kit"), Sprites.IsEmpty());
+    Effects.Reset();
+    MoveAndCollect(0.f, battle::MarchTerrain::Gaugamela, Near);
+    MoveAndCollect(2.f, battle::MarchTerrain::Gaugamela, Near);
+    TestEqual(TEXT("A moving chariot formation raises one puff at Gaugamela"), Sprites.Num(), 1);
+    Effects.Reset();
+
     World.regiments.clear();
     World.units.clear();
     World.tick = 6;

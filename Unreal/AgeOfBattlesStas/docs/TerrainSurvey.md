@@ -30,7 +30,16 @@ python Unreal/AgeOfBattlesStas/Scripts/BakeRegimentSurveyAtlases.py --battle-cli
 
 На Вахау поставьте неподвижную камеру в `(-9500, 3800, 10000)` и направьте её на `(2500, 1400, 0)` при угле обзора 58°. Координаты в сантиметрах относительно центра поля. На Бородине повторите проверку с той же позиции. На каждой сборке снимите 20–30 секунд с одинаковой экспозицией. Сверьте, насколько меняется яркость одного открытого участка луга при проходе мягкой тени и сохраняется ли средняя яркость поля за несколько кадров.
 
-Движущаяся проекция направленного света использует `/Game/Battle/Materials/Terrain/M_RegimentCloudShadow` с маской `/Engine/EngineSky/T_Sky_Clouds_M`. Проверка `RegimentBattle.Presentation.BattlefieldDaylight` сверяет силу проекции, средний прямой свет и заполняющий свет для восьми карт.
+Материалы `M_RegimentSkyDome` и `M_RegimentCloudShadow` используют общую процедурную маску `T_RegimentCloudDensity` из `/Game/Battle/Materials/Terrain`. Она хранит линейную плотность в одном канале, повторяется по обеим осям и имеет mip-уровни. Небо проецирует маску стереографически, а тени движутся в координатах поля со скоростью около 3 м/с. Среднее перекрытие прямого света до применения силы тени составляет около 27%.
+
+Для повторной генерации запустите в Unreal Editor скрипты `PrepareRegimentSky.py` и `PrepareRegimentCloudShadow.py`. Оба при необходимости запекают маску через `RegimentCloudDensity.py`. Для проверки распределения по направлениям, высотам и участкам поля используются семь моментов времени и все профили неба. Проверка требует NumPy и Pillow.
+
+```powershell
+python Scripts/RegimentCloudDensity.py cloud-density.png
+python Scripts/CheckRegimentCloudCoverage.py cloud-density.png
+```
+
+Автотест `RegimentBattle.Presentation.BattlefieldDaylight` сверяет силу проекции, средний прямой свет и заполняющий свет.
 
 ## Подложка Сэкигахары
 
