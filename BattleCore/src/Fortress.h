@@ -22,11 +22,14 @@ struct FortressPassageFiles {
     }
 };
 FortressPassageFiles FindFortressPassageFiles(const World &, const RegimentState &,
-                                            const FortressTransit &, const LocalMelee * = nullptr);
+                                            const FortressTransit &, const LocalMelee * = nullptr,
+                                            std::span<const UnitId> ignored = {}, bool inspect_ground_bodies = false);
 bool UsesDaykanPassageFiles(const World &, const FortressTransit &);
 bool IsDestroyedFortressGate(const World &, uint32_t segment);
-void ObserveFortressGateJam(World &, const RegimentState &, const FortressTransit &, bool files_blocked);
+bool ObserveFortressGateJam(World &, const RegimentState &, const FortressTransit &,
+                            std::optional<bool> files_blocked = {});
 void AdvanceFortressGateWatch(World &, const LocalMelee *);
+bool HoldClearedGateBlocker(const World &, const UnitState &, const RegimentState &);
 inline constexpr Tick FortressAssaultClimbTicks = 30;
 inline constexpr unsigned FortressGateCaptureTicks = 40;
 inline constexpr size_t FortressGateGuardCount = 4;

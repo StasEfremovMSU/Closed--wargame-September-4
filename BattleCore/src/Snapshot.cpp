@@ -61,14 +61,15 @@ Result<World> Restore(const Snapshot &s) {
     std::sort(w.units.begin(), w.units.end(), [](auto &a, auto &b) { return a.id < b.id; });
     std::sort(w.regiments.begin(), w.regiments.end(), [](auto &a, auto &b) { return a.id < b.id; });
     std::set<std::pair<uint32_t, UnitId>> gate_blockers;
+    const auto sample_tick = w.tick + 1;
     for (const auto &jam : w.gate_jams) {
         if (!IsDestroyedFortressGate(w, jam.segment) || !FindUnit(w, jam.unit) || !FindRegiment(w, jam.waiting) ||
             !gate_blockers.emplace(jam.segment, jam.unit).second || !Finite(jam.position) ||
             !Finite(jam.entry) || !Finite(jam.exit) || jam.entry.z != 0.f || jam.exit.z != 0.f ||
             Distance(jam.entry, jam.exit) < .1f || !jam.stalled_since || jam.stalled_since > jam.observed_tick ||
-            jam.observed_tick > w.tick || (jam.marked_tick && (jam.marked_tick < jam.stalled_since ||
-            jam.marked_tick > w.tick)) || (jam.cleared_tick && (!jam.marked_tick ||
-            jam.cleared_tick < jam.marked_tick || jam.cleared_tick > w.tick)))
+            jam.observed_tick > sample_tick || (jam.marked_tick && (jam.marked_tick < jam.stalled_since ||
+            jam.marked_tick > sample_tick)) || (jam.cleared_tick && (!jam.marked_tick ||
+            jam.cleared_tick < jam.marked_tick || jam.cleared_tick > sample_tick)))
             return bad("invalid gate blockage observation");
     }
     if (!ValidateFortressEquipment(w))

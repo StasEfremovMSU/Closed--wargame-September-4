@@ -2413,7 +2413,8 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                 ActsInsideDaykanCurtain(world, regiment, from);
             if ((on_ground && !autonomous && !targeted && !in_yard && !in_outer_yard) ||
                 !unit.alive || unit.control == ControlMode::PlayerControlled || unit.troop == UnitTroop::Mounted ||
-                unit.platform != BattlePlatform::None || IsSiegeEquipmentCrew(world, id))
+                unit.platform != BattlePlatform::None || IsSiegeEquipmentCrew(world, id) ||
+                HoldClearedGateBlocker(world, unit, regiment))
                 continue;
             if (!routes)
                 routes.emplace(world);

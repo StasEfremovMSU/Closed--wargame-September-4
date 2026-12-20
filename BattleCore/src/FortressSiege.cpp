@@ -938,6 +938,7 @@ void EngageCourtyard(World &world, const RegimentState &regiment) {
 struct AssaultProbes {
     unsigned remaining{4};
     std::vector<std::pair<uint32_t, RegimentId>> blocked;
+    std::vector<uint32_t> observed_gates;
 
     bool Blocked(uint32_t segment, const RegimentState &regiment) const {
         return std::ranges::find(blocked, std::pair{segment, regiment.id}) != blocked.end();
@@ -946,8 +947,10 @@ struct AssaultProbes {
     bool PassageClear(World &world, const RegimentState &regiment, const FortressTransit &transit) {
         if (!FindFortressPassageFiles(world, regiment, transit).Blocked())
             return true;
+        if (world.tick % 20 == 0 && std::ranges::find(observed_gates, transit.segment) == observed_gates.end() &&
+            ObserveFortressGateJam(world, regiment, transit, true))
+            observed_gates.push_back(transit.segment);
         blocked.emplace_back(transit.segment, regiment.id);
-        ObserveFortressGateJam(world, regiment, transit, true);
         return false;
     }
 

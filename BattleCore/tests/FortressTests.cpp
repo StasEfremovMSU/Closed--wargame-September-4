@@ -1115,10 +1115,14 @@ TEST_CASE("fortress.Palaepaphos stages four assault ladders across distinct appr
 TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer gate") {
     bool active_transit = false;
     bool protected_blocker = false;
+    bool nearby_enemy = false;
     SUBCASE("a company cannot start its passage") {}
     SUBCASE("a company stops during its passage") { active_transit = true; }
     SUBCASE("a player-controlled blocker keeps their position") {
         active_transit = protected_blocker = true;
+    }
+    SUBCASE("a blocker next to an enemy keeps their position") {
+        active_transit = nearby_enemy = true;
     }
     constexpr MarchField field{360, 260};
     constexpr auto terrain = MarchTerrain::EasternDaykan;
@@ -1128,13 +1132,14 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     scenario.obstacles = MarchObstacles(terrain, field);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
     auto &defenders = scenario.regiments.front();
-    defenders.pose.position = {90.f, -50.f, 0.f};
+    defenders.pose.position = nearby_enemy ? Vec3{-48.8f, -20.f, 0.f} : Vec3{90.f, -50.f, 0.f};
     defenders.speed = 0.f;
     auto &attackers = scenario.regiments.back();
     attackers.pose = {{-57.f, -20.f, 0.f}, 0.f};
     attackers.formation.body_radius_m = .72f;
     scenario.units[0].pose = defenders.pose;
     scenario.units[0].speed = 0.f;
+    scenario.units[0].weapon.damage = 0.f;
     scenario.units[1].pose = attackers.pose;
     RegimentSpec halted;
     halted.id = {3};
@@ -1147,6 +1152,7 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     blocker.regiment = halted.id;
     blocker.pose.position = {-50.f, -20.f, 0.f};
     blocker.speed = 0.f;
+    blocker.weapon.damage = 0.f;
     scenario.units.push_back(blocker);
     auto created = CreateWorld(scenario, 42);
     REQUIRE(created);
@@ -1172,15 +1178,43 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     CHECK(FindUnit(world, blocker.id)->pose == blocker.pose);
     if (!active_transit)
         CHECK_FALSE(company.fortress_transit);
-    for (unsigned tick = 25; tick < 260 && FindUnit(world, {2})->pose.position.x < -48.f; ++tick)
+    std::optional<World> replay;
+    if (active_transit && !protected_blocker && !nearby_enemy) {
+        REQUIRE(std::ranges::any_of(world.gate_jams, [&](const GateJam &jam) {
+            return jam.segment == gate && jam.unit == blocker.id && !jam.marked_tick;
+        }));
+        auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+        INFO((restored.diagnostics.empty() ? "" : restored.diagnostics.front().message));
+        REQUIRE(restored);
+        CHECK(StateHash(restored.value) == StateHash(world));
+        replay = std::move(restored.value);
+    }
+    bool marked = false;
+    bool cleared = false;
+    for (unsigned tick = 25; tick < 260 && FindUnit(world, {2})->pose.position.x < -48.f; ++tick) {
         REQUIRE(Step(world, {}, {}, nav));
+        if (replay)
+            REQUIRE(Step(*replay, {}, {}, nav));
+        for (const auto &jam : world.gate_jams) {
+            if (jam.segment == gate && jam.unit == blocker.id) {
+                marked |= jam.marked_tick != 0;
+                cleared |= jam.cleared_tick != 0;
+            }
+        }
+    }
+    if (replay)
+        CHECK(StateHash(*replay) == StateHash(world));
     CAPTURE(FindUnit(world, {2})->pose.position.x);
     CAPTURE(FindUnit(world, blocker.id)->pose.position.x);
     CAPTURE(FindUnit(world, blocker.id)->pose.position.y);
-    if (protected_blocker) {
-        CHECK(FindUnit(world, blocker.id)->pose == blocker.pose);
+    if (protected_blocker || nearby_enemy) {
+        CHECK(FindUnit(world, blocker.id)->pose.position == blocker.pose.position);
         CHECK(FindUnit(world, {2})->pose.position.x < -50.f);
+        CHECK_FALSE(marked);
+        CHECK_FALSE(cleared);
     } else {
+        CHECK(marked);
+        CHECK(cleared);
         CHECK(Distance(FindUnit(world, blocker.id)->pose.position, blocker.pose.position) > .5f);
         CHECK(FindUnit(world, {2})->pose.position.x >= -48.f);
     }

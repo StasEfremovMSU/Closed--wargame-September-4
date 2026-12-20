@@ -679,9 +679,9 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     std::optional<FinalGroundIndex> final_positions;
     if (contact)
         contact->ApplyShoves(w);
-    AdvanceFortressGateWatch(w, contact ? &*contact : nullptr);
     for (const auto &[id, position_before_movement] : before_fire_walls)
         ConstrainFireWallMovement(w, *FindUnit(w, id), position_before_movement);
+    AdvanceFortressGateWatch(w, contact ? &*contact : nullptr);
     if (contact) {
         // Fire-wall crossings may have changed the roster.
         if (before_fire_walls.empty() && w.units.size() >= 2048 &&
