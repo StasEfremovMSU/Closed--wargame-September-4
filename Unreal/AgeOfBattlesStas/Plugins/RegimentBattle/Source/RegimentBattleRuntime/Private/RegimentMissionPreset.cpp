@@ -796,7 +796,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
             return false;
         }
         const bool bBansrot = Faction && Faction->Id == RegimentEraCatalog::BansrotFactionId;
-        if (bBansrot && (Entry.bCavalry || Entry.MountedClass != ERegimentMountClass::FactionDefault ||
+        if (Entry.bEnabled && bBansrot && (Entry.bCavalry || Entry.MountedClass != ERegimentMountClass::FactionDefault ||
             Entry.RangedClass != ERegimentRangedClass::FactionDefault))
         {
             OutError = RosterEntryError(Index, LOCTEXT("BansrotInfantryOnly", "Демоны Бансрота сражаются пешими полками ближнего боя."));
