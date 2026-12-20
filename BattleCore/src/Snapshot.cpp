@@ -201,7 +201,8 @@ Result<World> Restore(const Snapshot &s) {
         const int64_t mana_floor = time_mage ? -int64_t(officer->time_mana_crystals) :
                                    -int64_t(w.tick / MagicCycleTicks(w)) - 3;
         const auto mana_ceiling = time_mage ? 0 : INT32_MAX;
-        if (initial == w.scenario.units.end() || initial->id != u.id || u.monster_kind != initial->monster_kind || !std::isfinite(u.health) ||
+        if (initial == w.scenario.units.end() || initial->id != u.id || u.monster_kind != initial->monster_kind ||
+            u.bansrot != initial->bansrot || u.royal_heavy_knight != initial->royal_heavy_knight || !std::isfinite(u.health) ||
             (u.fallen_magic_tick && (u.alive || !u.raiseable_skeleton || u.fallen_magic_tick > w.tick)) ||
             u.magic_mana_adjustment < (u.shaman_mana_spent_cycle ? -ShamanManaPerCycle : mana_floor) ||
             u.magic_mana_adjustment > mana_ceiling ||
@@ -817,6 +818,12 @@ struct Hash {
             text("monster kind");
             n(uint8_t(u.monster_kind));
         }
+        if (u.bansrot != BansrotProfile::None) {
+            text("Bansrot profile");
+            n(uint8_t(u.bansrot));
+        }
+        if (u.royal_heavy_knight)
+            text("royal heavy knight");
         if (u.raiseable_skeleton)
             text("raiseable skeleton");
         n(u.equipment.size());

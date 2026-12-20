@@ -7,6 +7,7 @@
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
 #include "Routing.h"
+#include "battle/Combat.h"
 #include "battle/Control.h"
 #include "PersonalCombatRules.h"
 #include "OfficerOrderRules.h"
@@ -204,6 +205,8 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
             pressure.cohesion += force * .38f * assault_scale;
             if (!attacker || UnitTeam(world, *attacker) == regiment->team)
                 continue;
+            if (attacker->bansrot != BansrotProfile::None)
+                pressure.morale += .6f * share;
             pressure.melee_hit = true;
             if (regiment->flight_altitude != FlightAltitude::Ground ||
                 (attacking && attacking->flight_altitude != FlightAltitude::Ground))
@@ -514,6 +517,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
             return;
     }
     const auto count = regiment.units.size();
+    const bool bansrot = IsBansrotRegiment(world, regiment);
     const auto presence = GetOfficerPresence(world, regiment.id);
     const bool voice_hold = HasOfficerOrder(world, regiment, OfficerOrderAction::HoldFormation);
     const bool stand_fast = HasOfficerOrder(world, regiment, OfficerOrderAction::StandFast);
@@ -532,9 +536,10 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const float disruption = retreat_through ? .35f * TickSeconds : 0.f;
     const float cavalry_disruption = std::min(.55f, pressure.cavalry_disruption);
     const float front_steadiness = (1.f - presence.MoraleSteadiness()) * (voice_hold ? .8f : 1.f);
+    const float bansrot_steadiness = bansrot ? .25f : 1.f;
     regiment.morale = regiment.requires_undead_leadership ? 1.f : std::max(0.f, regiment.morale -
-        (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness * front_steadiness -
-        (new_breach ? .30f : 0.f));
+        (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness * front_steadiness *
+            bansrot_steadiness - (new_breach ? .30f * bansrot_steadiness : 0.f));
     const float shell_shock = std::min(4u, pressure.artillery_shots) * .06f;
     regiment.cohesion = std::max(0.f, regiment.cohesion - pressure.cohesion * (voice_hold ? .7f : 1.f) -
                                      disruption - shell_shock - cavalry_disruption - (new_breach ? .48f : 0.f));
@@ -569,7 +574,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     bool prevented_rout = false;
     const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason,
                            bool can_resist = true) {
-        if (regiment.requires_undead_leadership || !incident)
+        if (regiment.requires_undead_leadership || bansrot || !incident)
             return false;
         const float probability = resolve - penalty;
         if (!DisciplineTest(world, regiment, probability, salt, can_resist ? panic_resistance : 0.f)) {
@@ -600,6 +605,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         const auto enemy_magic = MagicModifiers(world,regiment.melee_opponent);
         if (!check((enemy_magic.flags & 1024) != 0, .1f, 0x46454152ull, "panic: enchanted enemy in melee", false))
             check(enemy_magic.dread_checks > 1, .1f, 0x4645415232ull, "panic: enchanted enemy in melee", false);
+        const auto *enemy = FindRegiment(world, regiment.melee_opponent);
+        check(enemy && IsBansrotRegiment(world, *enemy), .18f, 0x42414e53524f54ull, "panic: demons of Bansrot in melee");
     }
     check(new_breach, .45f, 0x425245414348ull, "panic: enemy column broke through the line");
     check(pressure.commander_lost, .05f, 0x434f4d4dull, "panic: lost the regiment commander", false);
@@ -636,7 +643,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         regiment.discipline_window_until = world.tick + 1 + DisciplineWindowTicks;
     }
     const float morale_floor = stand_fast && MagicMoralePenalty(world, regiment.id) == 0.f ? .14f : PanicThreshold;
-    if (!regiment.requires_undead_leadership && !regiment.panic && (fails || morale <= morale_floor || fresh_attrition)) {
+    if (!regiment.requires_undead_leadership && !bansrot && !regiment.panic &&
+        (fails || morale <= morale_floor || fresh_attrition)) {
         regiment.panic = true;
         if (encircled) {
             RemoveRoutedRegiment(world, regiment, "rout: surrounded under front and rear attack");

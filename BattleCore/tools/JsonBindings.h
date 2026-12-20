@@ -158,6 +158,10 @@ inline void to_json(nlohmann::json &j, const UnitSpec &u) {
         j["orc_chief"] = true;
     if (u.monster_kind != MonsterKind::None)
         j["monster_kind"] = u.monster_kind;
+    if (u.bansrot != BansrotProfile::None)
+        j["bansrot"] = u.bansrot;
+    if (u.royal_heavy_knight)
+        j["royal_heavy_knight"] = true;
 }
 inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     const UnitSpec defaults;
@@ -194,6 +198,10 @@ inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     u.monster_kind = MonsterKind::None;
     if (const auto kind = j.find("monster_kind"); kind != j.end())
         u.monster_kind = MonsterKind(ReadJsonUnsigned(*kind, uint8_t(MonsterKind::Dragon), "invalid monster kind"));
+    u.bansrot = BansrotProfile::None;
+    if (const auto profile = j.find("bansrot"); profile != j.end())
+        u.bansrot = BansrotProfile(ReadJsonUnsigned(*profile, uint8_t(BansrotProfile::Marshal), "invalid Bansrot profile"));
+    u.royal_heavy_knight = j.value("royal_heavy_knight", false);
     u.d20.reset();
     if (const auto d20 = j.find("d20"); d20 != j.end())
         u.d20 = d20->get<D20Profile>();

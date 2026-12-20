@@ -31,6 +31,49 @@
 #include <execution>
 #endif
 namespace battle {
+void ApplyBansrotTraits(UnitSpec &unit, BansrotProfile profile) {
+    switch (profile) {
+    case BansrotProfile::Sword:
+        unit.weapon = {21.f, 1.85f, 20, 4};
+        unit.speed = 3.65f;
+        unit.d20.emplace(8, 15, 16);
+        break;
+    case BansrotProfile::Chain:
+        unit.weapon = {18.f, 2.45f, 22, 5};
+        unit.speed = 3.55f;
+        unit.d20.emplace(8, 15, 16);
+        break;
+    case BansrotProfile::Flail:
+        unit.weapon = {26.f, 2.10f, 27, 6};
+        unit.speed = 3.45f;
+        unit.d20.emplace(8, 15, 16);
+        break;
+    case BansrotProfile::Marshal:
+        unit.weapon = {32.f, 2.55f, 27, 6};
+        unit.speed = 3.55f;
+        unit.d20.emplace(10, 16, 17);
+        unit.monster_kind = MonsterKind::Troll;
+        break;
+    default:
+        return;
+    }
+    unit.bansrot = profile;
+    unit.archer = false;
+    unit.ranged_attack.reset();
+    unit.ranged_weapon = RangedWeapon::None;
+    unit.ammunition = 0;
+    const bool marshal = profile == BansrotProfile::Marshal;
+    unit.health = marshal ? 260.f : 220.f;
+    unit.armour = marshal ? 15.f : 13.f;
+}
+
+bool IsBansrotRegiment(const World &world, const RegimentState &regiment) {
+    return !regiment.units.empty() && std::ranges::all_of(regiment.units, [&](UnitId id) {
+        const auto *unit = FindUnit(world, id);
+        return unit && unit->bansrot != BansrotProfile::None;
+    });
+}
+
 namespace {
 Vec3 Ground(Vec3 p) {
     return {p.x, p.y, 0.f};
@@ -43,6 +86,12 @@ const WeaponSpec &FiringWeapon(const UnitSpec &unit) {
 bool IsDragonBreath(const UnitSpec &unit) {
     return EffectiveMonsterKind(unit) == MonsterKind::Dragon && unit.ranged_weapon == RangedWeapon::Arcane &&
            unit.ranged_attack.has_value();
+}
+
+float DragonDamage(float attack, const UnitState &target) {
+    if (target.bansrot != BansrotProfile::None)
+        return std::max(0.f, 5.f * attack - .25f * target.armour);
+    return std::max(0.f, attack - target.armour);
 }
 
 int DragonBreathDefence(const World &world, const UnitState &victim) {
@@ -589,7 +638,7 @@ float MountedChargePace(const LocalMelee *contact, const RegimentState &regiment
 float MeleeDamage(const World &world, const UnitState &attacker, const UnitState &defender,
                   const WeaponSpec &weapon, AttackAspect aspect, bool charge, bool pursuit,
                   bool defended_square, float pace) {
-    if (pursuit)
+    if (pursuit && defender.bansrot == BansrotProfile::None)
         return defender.health;
     const float magic_power = 1.f + .10f * float(MagicMeleePower(world, attacker.regiment,attacker.id));
     const auto *attacking = FindRegiment(world, attacker.regiment);
@@ -663,6 +712,14 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
                 momentum *= 1.65f;
             attack *= 1.f + momentum * readiness * speed_scale;
         }
+    }
+    if (defender.bansrot != BansrotProfile::None) {
+        if (EffectiveMonsterKind(attacker) == MonsterKind::Dragon)
+            return DragonDamage(attack, defender);
+        if (charge && attacker.royal_heavy_knight && pace >= .9f)
+            return std::max(0.f, 3.5f * attack - .25f * defender.armour);
+        // The armour's damage threshold applies even when the formation is disordered or flanked.
+        guard = defender.armour;
     }
     return std::max(0.f, attack - guard);
 }
@@ -2228,6 +2285,7 @@ void AppendPersonalStrike(const World &w, const LocalMelee *contact, std::vector
         event.aspect = ClassifyAttackAspect(w, *officer, *target);
         event.amount = w.scenario.rules.regiment_tactics
             ? MeleeDamage(w, *officer, *target, weapon, event.aspect, false, false, false, 0.f)
+            : EffectiveMonsterKind(*officer) == MonsterKind::Dragon ? DragonDamage(weapon.damage, *target)
             : std::max(0.f, weapon.damage - target->armour);
     }
     out.push_back(std::move(event));
@@ -2823,7 +2881,9 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         e.target = target->id;
         e.regiment = u.regiment;
         // A breath's pending damage is unarmoured so each victim uses its own armour.
-        e.amount = dragon_breath ? damage : std::max(0.f, damage - target->armour * ballistics.armour_scale);
+        e.amount = dragon_breath ? damage
+            : !projectile && EffectiveMonsterKind(u) == MonsterKind::Dragon ? DragonDamage(damage, *target)
+            : std::max(0.f, damage - target->armour * ballistics.armour_scale);
         if (projectile && !target->d20 && IsHistoricalInfantryMusket(w, u)) {
             // Vary the damage after armour so clipping cannot raise the mean.
             // The weighted mean multiplier is 1, independent of the hit roll.
@@ -2885,7 +2945,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 e.hit = PassesD20Attack(w, u, *second, false, RoutForfeitsMeleeDefense(w, *second));
                 e.amount = .6f * (tactics
                     ? MeleeDamage(w, u, *second, weapon, e.aspect, false, false, false, 0.f)
-                    : std::max(0.f, weapon.damage - second->armour));
+                    : DragonDamage(weapon.damage, *second));
                 e.reason = MeleeReason(ControlledDragonSweepReason, e.aspect);
                 out.push_back(std::move(e));
             }
@@ -3460,9 +3520,13 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         if (guard) {
             defender = MagicModifiers(w, guard->regiment, guard->id);
             if (ranged && source && IsDragonBreath(*source))
-                amount = std::max(0.f, attack.damage - guard->armour);
+                amount = DragonDamage(attack.damage, *guard);
             reason = "skeleton shielded officer";
         }
+        if (target.bansrot != BansrotProfile::None && ranged && source &&
+            !IsDragonBreath(*source) && !IsSiegeEngine(source->platform) &&
+            FiringWeapon(*source).damage <= target.armour)
+            amount = 0.f;
         bool venomous_strike = false;
         if (source && !ranged) {
             const auto attacker = MagicModifiers(w,source->regiment,source->id);
@@ -3557,7 +3621,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             if (guarded)
                 continue;
             const float fraction = std::max(0.f, distance - FullDamageRadius) / (BreathRadius - FullDamageRadius);
-            const float amount = std::max(0.f, attack.damage * std::lerp(1.f, .55f, fraction) - victim->armour);
+            const float amount = DragonDamage(attack.damage * std::lerp(1.f, .55f, fraction), *victim);
             record_hit(attack, *victim, amount, "dragon breath", aspects.Classify(source, *victim), true);
         }
     };
@@ -3747,7 +3811,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         }
         if (hit) {
             const bool dragon_breath = a.projectile && IsDragonBreath(*s);
-            float amount = dragon_breath ? std::max(0.f, a.damage - t->armour) : a.damage;
+            float amount = dragon_breath ? DragonDamage(a.damage, *t) : a.damage;
             AttackAspect aspect = AttackAspect::Front;
             if (!tactics && !a.projectile)
                 if (const auto *r = FindRegiment(w, s->regiment); r && !r->panic && r->hero.push_until > w.tick)
@@ -3906,7 +3970,7 @@ void UpdateMorale(World &w) {
         if (event.kind == EventKind::StandardCaptured)
             captured_standards.push_back(event.regiment);
     for (auto &r : w.regiments) {
-        if (r.wall_detachment || r.units.empty() || r.requires_undead_leadership)
+        if (r.wall_detachment || r.units.empty() || r.requires_undead_leadership || IsBansrotRegiment(w, r))
             continue;
         const auto effects = GetStaffEffects(w, r);
         uint64_t count = r.units.size();
