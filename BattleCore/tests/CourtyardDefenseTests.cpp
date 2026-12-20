@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "battle/Control.h"
+#include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
 #include "doctest.h"
