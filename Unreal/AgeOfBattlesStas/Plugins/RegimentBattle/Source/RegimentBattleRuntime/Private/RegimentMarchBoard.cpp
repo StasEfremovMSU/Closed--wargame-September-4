@@ -1724,9 +1724,9 @@ void AddHorizonForest(TArray<FShapeBatch>& Groves, battle::MarchTerrain Terrain,
     }
 
     FRandomStream Forest(85417 + int32(Terrain));
-    const int32 GroveCount = bDry ? 13 : 17;
+    const int32 GroveCount = Terrain == T::Gaugamela ? 19 : bDry ? 13 : 17;
     // A second, closer layer uses the same water, ice and road exclusions.
-    const int32 MidGroves = bDry ? 7 : 12;
+    const int32 MidGroves = Terrain == T::Gaugamela ? 17 : bDry ? 7 : 12;
     const bool bKeepRiverOpen = battle::MarchHasWaterCrossings(Terrain);
     for (int32 Grove = 0; Grove < GroveCount + MidGroves; ++Grove)
     {
@@ -2237,6 +2237,19 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         Refine(InnerX, HalfExtent.X);
         Refine(InnerY, HalfExtent.Y);
     }
+    const bool bGaugamela = Terrain == T::Gaugamela;
+    if (bGaugamela)
+    {
+        // Add bank lips around the existing 42 m and 85 m skirt rows.
+        if (InnerY.IsEmpty())
+            for (int32 I = -8; I <= 8; ++I)
+                InnerY.Add(HalfExtent.Y * I / 8.);
+        InnerY.Add(-HalfExtent.Y - 3650.);
+        InnerY.Add(-HalfExtent.Y - 9050.);
+        if (InnerX.IsEmpty())
+            for (int32 I = -16; I <= 16; ++I)
+                InnerX.Add(HalfExtent.X * I / 16.);
+    }
     const TArray<double> XAxis = ExteriorAxis(HalfExtent.X, MoveTemp(InnerX), WaterXSamples);
     if (bThermopylae)
         for (const double Offset : {450., 900., 2100., 3150., 5700., 6900., 10200., 12900., 18100., 22300., 37000.})
@@ -2253,8 +2266,26 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     {
         return FMath::Max(FMath::Abs(Point.X) - HalfExtent.X, FMath::Abs(Point.Y) - HalfExtent.Y);
     };
-    const auto IsWater = [=](FVector2D Point)
+    // Displace only the four river rows, never the seam with playable ground.
+    // Interpolate the same bend as the rendered triangles for foliage exclusions.
+    TArray<double> Bends;
+    if (bGaugamela)
+        for (double X : XAxis)
+            Bends.Add(1400. * FMath::Sin(X / 10200.) + 480. * FMath::Sin(X / 3900.));
+    const auto BendAt = [&](double X)
     {
+        const int32 I = FMath::Clamp(Algo::UpperBound(XAxis, X) - 1, 0, XAxis.Num() - 2);
+        return FMath::Lerp(Bends[I], Bends[I + 1], (X - XAxis[I]) / (XAxis[I + 1] - XAxis[I]));
+    };
+    const auto RowY = [&](int32 Column, int32 Row)
+    {
+        const double D = -YAxis[Row] - HalfExtent.Y;
+        return YAxis[Row] + (bGaugamela && D >= 3649. && D <= 9051. ? Bends[Column] : 0.);
+    };
+    const auto IsWater = [&](FVector2D Point)
+    {
+        if (bGaugamela)
+            return FMath::Abs(Point.Y + HalfExtent.Y + 6350. - BendAt(Point.X)) <= 2150.01;
         if (Terrain == T::Borodino)
             return BorodinoRiverBankDistance(BorodinoRiver, Point) <= 0.;
         if (bChannel)
@@ -2287,6 +2318,14 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const FVector2D PlayablePoint(FMath::Clamp(Point.X, -HalfExtent.X, HalfExtent.X),
             FMath::Clamp(Point.Y, -HalfExtent.Y, HalfExtent.Y));
         const double EdgeHeight = Rim.FindRef(PlayablePoint);
+        if (bGaugamela && Point.Y < -HalfExtent.Y)
+        {
+            if (IsWater(Point))
+                return -65.;
+            const double Gap = FMath::Abs(Point.Y + HalfExtent.Y + 6350. - BendAt(Point.X));
+            if (Gap <= 2700.01)
+                return 22.;
+        }
         if (Terrain == T::Narva && IsWater(Point))
             return 0.0;
         if (Terrain == T::Cannae && Point.Y <= -HalfExtent.Y - 235.0 && Point.Y >= -HalfExtent.Y - 1765.0)
@@ -2403,7 +2442,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     for (int32 Row = 0; Row < YAxis.Num(); ++Row)
         for (int32 Column = 0; Column < XAxis.Num(); ++Column)
         {
-            const FVector2D Point(XAxis[Column], YAxis[Row]);
+            const FVector2D Point(XAxis[Column], RowY(Column, Row));
             if (ExteriorDistance(Point) >= 0.0)
             {
                 const double Height = GroundHeight(Point);
@@ -2448,7 +2487,13 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 continue;
             if (bSinena && FMath::Abs(Center.X) < ChannelHalfWidth - 700.)
                 continue; // One water sheet covers the whole valley, including the playable crossing.
-            const int32 Material = Result.Materials.AddUnique(CellColor(Center));
+            EBoardColor Shade;
+            const double South = -Center.Y - HalfExtent.Y;
+            if (bGaugamela && South > 3650. && South < 9050.)
+                Shade = South > 4200. && South < 8500. ? EBoardColor::DeepWater : EBoardColor::Bank;
+            else
+                Shade = CellColor(Center);
+            const int32 Material = Result.Materials.AddUnique(Shade);
             const int32 Lower = Row * XAxis.Num() + Column;
             const int32 Upper = Lower + XAxis.Num();
             AddTriangle(Vertices[Lower], Vertices[Lower + 1], Vertices[Upper + 1], Material);
@@ -2474,7 +2519,16 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (Column < 0 || Row < 0)
             return {};
         const double U = (Point.X - XAxis[Column]) / (XAxis[Column + 1] - XAxis[Column]);
-        const double V = (Point.Y - YAxis[Row]) / (YAxis[Row + 1] - YAxis[Row]);
+        double V = (Point.Y - YAxis[Row]) / (YAxis[Row + 1] - YAxis[Row]);
+        if (bGaugamela && Point.Y < -HalfExtent.Y - 1300. && Point.Y > -HalfExtent.Y - 15500.)
+        {
+            const auto Edge = [&](int32 R) { return FMath::Lerp(RowY(Column, R), RowY(Column + 1, R), U); };
+            while (Row > 0 && Point.Y < Edge(Row)) --Row;
+            while (Row + 2 < YAxis.Num() && Point.Y > Edge(Row + 1)) ++Row;
+            const double Diagonal = FMath::Lerp(RowY(Column, Row), RowY(Column + 1, Row + 1), U);
+            const int32 SideColumn = Point.Y <= Diagonal ? Column + 1 : Column;
+            V = U + (Point.Y - Diagonal) / (RowY(SideColumn, Row + 1) - RowY(SideColumn, Row));
+        }
         const int32 Lower = Row * XAxis.Num() + Column;
         const int32 Upper = Lower + XAxis.Num();
         const int32 AId = Vertices[Lower], BId = Vertices[Upper + 1];
@@ -2634,7 +2688,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             LandmarkPivots.Emplace(Instance.GetLocation());
 
     const bool bConifers = bSnow || Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Kawanakajima;
-    const int32 NumberOfGroves = bDry ? 12 : bValley ? 20 : 23;
+    const int32 NumberOfGroves = Terrain == T::Gaugamela ? 29 : bDry ? 12 : bValley ? 20 : 23;
     FRandomStream Random(21479 + int32(Terrain));
     for (int32 Index = 0; Index < NumberOfGroves; ++Index)
     {
@@ -6099,6 +6153,48 @@ bool FRegimentExteriorConiferGrovesTest::RunTest(const FString&)
                     TestTrue(TEXT("Winter grove silhouettes leave the frozen lake open"), Tree.GetLocation().Y <= .18 * Half.Y);
     }
     return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGaugamelaSceneryTest, "RegimentBattle.Presentation.GaugamelaScenery",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentGaugamelaSceneryTest::RunTest(const FString&)
+{
+    constexpr auto Terrain = battle::MarchTerrain::Gaugamela;
+    constexpr battle::MarchField Field{765, 510};
+    const FVector2D Half(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+    const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+    const auto Core = BuildRegimentGroundMesh(nullptr, Half.X, Half.Y, Areas, false, false, false);
+    const auto Layout = MakeSurroundingLandscape(Terrain, Half, &Core, Areas, false, false, false, true);
+    const int32 Water = Layout.Materials.IndexOfByKey(EBoardColor::DeepWater);
+    if (!TestTrue(TEXT("River on the southern margin"), Water != INDEX_NONE))
+        return false;
+    double Surface = 0.;
+    const auto& Mesh = Layout.Ground;
+    for (const int32 Id : Mesh.TriangleIndicesItr())
+    {
+        if (Mesh.Attributes()->GetMaterialID()->GetValue(Id) != Water)
+            continue;
+        const auto Face = Mesh.GetTriangle(Id);
+        const FVector A = Mesh.GetVertex(Face.A), B = Mesh.GetVertex(Face.B), C = Mesh.GetVertex(Face.C);
+        if (!TestTrue(TEXT("Flat water outside the chariot lane"),
+            FMath::Max3(A.Y, B.Y, C.Y) < -Half.Y && A.Z == -65. && B.Z == A.Z && C.Z == A.Z))
+            return false;
+        Surface += .5 * FMath::Abs(FVector::CrossProduct(B - A, C - A).Z);
+    }
+    const double Width = Surface / (2. * (Half.X + LandscapeReach));
+    TestTrue(TEXT("Continuous 43 m wide water surface"), FMath::Abs(Width - 4300.) < .1);
+    int32 Trees = 0;
+    for (const auto& Batch : Layout.Groves)
+        for (const auto& Tree : Batch.Instances)
+        {
+            const FVector P = Tree.GetLocation();
+            if (FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y) > 25000.)
+                ++Trees;
+        }
+    AddInfo(FString::Printf(TEXT("Gaugamela exterior: %d distant instances, %.1f m river"), Trees, Width / Cm));
+    TestTrue(TEXT("Several layers of distant groves"), Trees >= 400 && Trees < 1100);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHorizonForestTest, "RegimentBattle.Presentation.HorizonForest",
