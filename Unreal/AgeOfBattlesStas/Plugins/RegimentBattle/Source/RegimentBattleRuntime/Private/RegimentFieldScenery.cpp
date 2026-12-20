@@ -240,7 +240,7 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
             {
                 const FVector2D Crown = 100. * (Section.Center + Random.FRandRange(1.02f, 1.18f) * Width * Out) +
                     Random.FRandRange(-110.f, 140.f) * Flow;
-                Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Crown, Height(Crown) - 12.),
+                Layout.PlaceDecoration(TEXT("ShaleChips"), FVector(Crown, Height(Crown) - 12.),
                     Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.55f, .86f)));
             }
         }
@@ -276,38 +276,11 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
             Layout.PlaceDecoration(TEXT("FieldBoulder"), FVector(Talus, Height(Talus) - 16.),
                 Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(1.0f, 2.4f)));
             const FVector2D Soil = At(Random.FRandRange(.12f, .20f));
-            Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Soil, Height(Soil) - 12.),
+            Layout.PlaceDecoration(TEXT("ShaleChips"), FVector(Soil, Height(Soil) - 12.),
                 Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.65f, 1.08f)));
         }
     }
 
-    // Broadleaf stands sit on the toes outside the approach and below the outer rampart.
-    for (const FVector2D P : {FVector2D(550., -1900.), FVector2D(2690., -2230.),
-            FVector2D(1350., 1810.), FVector2D(1900., 2500.),
-            FVector2D(2830., -1090.), FVector2D(3500., -1160.), FVector2D(4150., -1350.),
-            FVector2D(4660., -1080.), FVector2D(5210., -1310.), FVector2D(6610., 3140.)})
-    {
-        const double Scale = P.X < 2050. && P.Y > 0. ? Random.FRandRange(.56f, .72f) : Random.FRandRange(.76f, 1.0f);
-        Layout.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(P, Height(P) - 27.),
-            Random.FRandRange(-14.f, 14.f), FVector(Scale, Scale, Scale * 1.42));
-    }
-
-    for (int32 Index = 0; Index < 86; ++Index)
-    {
-        const auto& Ravine = Fort.Ravines[Index % Fort.Ravines.Num()];
-        const float Along = Random.FRandRange(Ravine.Sections[0].Along, Ravine.Sections.Last().Along);
-        const auto Section = Ravine.Profile(Along);
-        if (Section.Depth < .5f ||
-            (&Ravine == &Fort.Ravines[1] && FMath::Abs(Along - Fort.LowerGate.Y) < 2.75f))
-            continue;
-        const float Across = Index % 3 == 0 ? Section.FarCrest + Random.FRandRange(.17f, .67f) :
-            Section.NearCrest - Random.FRandRange(.12f, .75f);
-        const FVector2D P = 100. * FVector2D(Ravine.Point(Along, Across));
-        if (!ClearOfPortals(P) || Fort.RiverHeightCm(P) < -100.)
-            continue;
-        Layout.PlaceDecoration(TEXT("MeadowTuft"), FVector(P, Height(P) - 3.),
-            Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.67f, 1.1f)));
-    }
 }
 
 void Farm(FRegimentFieldScenery& Layout, FVector2D P, FVector2D Size, FRegimentFieldScenery::FHeight Height, bool Barn,
@@ -427,6 +400,8 @@ void FRegimentFieldScenery::Mergon(const FMergonLayout& Layout, Map Terrain,
 
     if (Layout.Fortress)
     {
+        // Keep the pebbles placed by the shared road dressing.
+        Instances.Remove(TEXT("HazelShrub"));
         DressUmbrelstadt(*this, *Layout.Fortress, Height);
         DressUmbrelstadtRavines(*this, *Layout.Fortress, Height);
     }

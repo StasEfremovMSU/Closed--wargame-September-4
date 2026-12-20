@@ -11,6 +11,8 @@
 #include "RegimentHillPresentation.h"
 #include "RegimentLandscapePresentation.h"
 #include "RegimentMergon.h"
+#include "RegimentMireLandscape.h"
+#include "RegimentMireStone.h"
 #include "RegimentMissionPreset.h"
 #include "RegimentMissionRoster.h"
 #include "RegimentSinenaLayout.h"
@@ -150,84 +152,6 @@ UTexture2D* MakeDressedFieldAtlas(battle::MarchField Field, std::span<const batt
         }
     });
     return MakeRegimentGroundAtlas(Size, Size, Colors);
-}
-
-UTexture2D* MakeUmbrelstadtAtlas(const FMergonFortress& Fort, FVector2D SurveySize,
-    std::span<const battle::Obstacle> Areas)
-{
-    constexpr int32 Width = 2048, Height = 1024;
-    TArray<FColor> Colors;
-    Colors.SetNumUninitialized(Width * Height);
-    TArray<FBox2D, TInlineAllocator<8>> Roads;
-    for (const auto& Area : Areas)
-        if (Area.feature == battle::TerrainFeature::Road)
-            Roads.Emplace(FVector2D(Cm * Area.min_x, Cm * Area.min_y), FVector2D(Cm * Area.max_x, Cm * Area.max_y));
-    const auto* Gate = Fort.Modules.FindByPredicate([](const FMergonFortModule& Module)
-    {
-        return Module.Kind == EMergonFortModule::GateTower;
-    });
-    check(Gate);
-    const FVector2D GateAt = Cm * FVector2D(Gate->Center);
-    const FBox2D Sill(GateAt + FVector2D(-194., -136.), GateAt + FVector2D(210., 136.));
-    const auto EdgeDistance = [](const FBox2D& Box, FVector2D P)
-    {
-        const auto Gap = FVector2D::Max(Box.Min - P, P - Box.Max);
-        return FMath::Max(Gap.X, Gap.Y);
-    };
-    const auto Byte = [](double Value) { return uint8(FMath::Clamp(FMath::RoundToInt(Value), 0, 255)); };
-    ParallelFor(Height, [&](int32 Row)
-    {
-        for (int32 Column = 0; Column < Width; ++Column)
-        {
-            const FVector2D At = FVector2D((Column + .5) / Width - .5, (Row + .5) / Height - .5) * SurveySize;
-            const double Broad = FMath::PerlinNoise2D(At / 2850. + FVector2D(5.1, 7.6));
-            const double Fold = FMath::PerlinNoise2D(At / 880. + FVector2D(12.1, -3.2));
-            const double Patch = FMath::PerlinNoise2D(At / 510. + FVector2D(7.7, 2.4) + FVector2D(Broad, Fold));
-            const double Grain = FMath::PerlinNoise2D(At / 47. + FVector2D(1.7, 5.2));
-            const double Grass = FMath::SmoothStep(-.56, .64, .70 * Broad + .78 * Patch + .28 * Fold);
-            FVector Color = FMath::Lerp(FVector(77., 97., 60.), FVector(138., 151., 93.), Grass);
-            Color *= 1. + .13 * Fold + .12 * Grain;
-
-            const double Depth = -Fort.GroundHeightCm(At);
-            if (Depth > 0.)
-            {
-                const double BrokenBed = FMath::PerlinNoise2D(At / FVector2D(90., 260.) + FVector2D(21., -6.));
-                const double Strata = FMath::Sin((Depth + .038 * At.X - .024 * At.Y + 47. * Fold) / 32.);
-                const double Crevice = FMath::SmoothStep(.38, .90, .77 * Strata + .35 * BrokenBed);
-                const double Talus = FMath::SmoothStep(270., 515., Depth + 35. * Patch);
-                const double StoneTone = FMath::Clamp(.66 - .46 * Crevice + .31 * BrokenBed + .16 * Grain, 0., 1.);
-                FVector Stone = FMath::Lerp(FVector(76., 83., 83.), FVector(153., 157., 152.), StoneTone);
-                Stone = FMath::Lerp(Stone, FVector(85., 85., 76.) * (1. + .22 * Grain + .35 * BrokenBed), .59 * Talus);
-                const double Moss = FMath::SmoothStep(.07, .53, .59 * Patch + .46 * Fold + .32 * Grain) *
-                    (1. - FMath::SmoothStep(90., 260., Depth));
-                Stone = FMath::Lerp(Stone, FVector(89., 108., 64.), .72 * Moss);
-                Color = FMath::Lerp(Color, Stone, FMath::SmoothStep(12., 121., Depth + 25. * BrokenBed));
-            }
-
-            if (Depth < 42.)
-            {
-                double Road = 0.;
-                for (const auto& Bounds : Roads)
-                    Road = FMath::Max(Road, 1. - FMath::SmoothStep(-29., 80., EdgeDistance(Bounds, At) + 32. * Patch));
-                const FVector Gravel = FVector(134., 124., 99.) * (1. + .17 * Patch + .17 * Grain);
-                Color = FMath::Lerp(Color, Gravel, Road * .92);
-                const double Paving = 1. - FMath::SmoothStep(-10., 4., EdgeDistance(Sill, At));
-                if (Paving > 0.)
-                {
-                    const double RowOfStone = (At.Y - Sill.Min.Y) / 55.;
-                    const double Stagger = FMath::FloorToInt(RowOfStone) % 2 == 0 ? 0. : .5;
-                    const double ColumnOfStone = (At.X - Sill.Min.X) / 73. + Stagger;
-                    const double Joint = FMath::Min(FMath::Abs(RowOfStone - FMath::RoundToDouble(RowOfStone)),
-                        FMath::Abs(ColumnOfStone - FMath::RoundToDouble(ColumnOfStone)));
-                    const FVector Pavers = FVector(140., 138., 127.) *
-                        (.78 + .22 * FMath::SmoothStep(.025, .09, Joint) + .12 * Grain);
-                    Color = FMath::Lerp(Color, Pavers, Paving);
-                }
-            }
-            Colors[Row * Width + Column] = FColor(Byte(Color.X), Byte(Color.Y), Byte(Color.Z));
-        }
-    });
-    return MakeRegimentGroundAtlas(Width, Height, Colors);
 }
 
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
@@ -2934,7 +2858,13 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     // Narva's earthworks and curved shore require a dense rim. Keep every rim and mouth
     // sample, and reduce the number of distance bands that reuse that grid outside the field.
     constexpr double NarvaOffsets[] = {1300., 4200., 15500., 48000., LandscapeReach};
-    const TConstArrayView<double> Offsets = bNarvaStockGround ? MakeArrayView(NarvaOffsets) : MakeArrayView(StandardOffsets);
+    constexpr double MireOffsets[] = {310., 680., 1080., 1540., 2150., 3000., 4100., 5600., 7200.,
+        9100., 11200., 13800., 17700., 23000., 30500., 48000., 90000., 160000., LandscapeReach};
+    TConstArrayView<double> Offsets = StandardOffsets;
+    if (bNarvaStockGround)
+        Offsets = NarvaOffsets;
+    if (Fort)
+        Offsets = MireOffsets;
     const TArray<double> XAxis = ExteriorAxis(HalfExtent.X, MoveTemp(InnerX), WaterXSamples, Offsets);
     if (bThermopylae)
         for (const double Offset : {450., 900., 2100., 3150., 5700., 6900., 10200., 12900., 18100., 22300., 37000.})
@@ -3035,7 +2965,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (Fort)
         {
             const double Bed = Fort->RiverHeightCm(Point);
-            return Bed < 0. ? FMath::Min(OrdinaryHeight, Bed) : OrdinaryHeight;
+            const double MireHeight = RegimentMireLandscape::ExteriorHeight(Point, Distance, EdgeHeight);
+            return Bed < 0. ? FMath::Min(MireHeight, Bed) : MireHeight;
         }
         if (Terrain == T::Peipus && bSurveyLake)
         {
@@ -3218,6 +3149,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     if (bSurveyGround)
         for (const int32 Id : Mesh.VertexIndicesItr())
             Normals->SetElement(Id, FVector3f(SmoothNormals[Id].GetSafeNormal()));
+
+    // The same wetland geometry dresses both sides of Umbrelstadt's playable boundary.
+    if (Fort)
+        return Result;
 
     const auto SampleExteriorHeight = [&](const FVector2D& Point) -> TOptional<double>
     {
@@ -3870,7 +3805,7 @@ struct FRegimentDaylight
     TWeakObjectPtr<UDirectionalLightComponent> StockSun;
     TWeakObjectPtr<USkyLightComponent> StockSky;
     TWeakObjectPtr<ADirectionalLight> SpawnedSun;
-    TWeakObjectPtr<ADirectionalLight> CyprusFill;
+    TWeakObjectPtr<ADirectionalLight> ProfileFill;
     TWeakObjectPtr<ASkyLight> SpawnedSky;
     TWeakObjectPtr<AExponentialHeightFog> Haze;
     TWeakObjectPtr<AActor> BoardOwner;
@@ -4048,45 +3983,55 @@ struct FRegimentDaylight
         Light.SetLightFunctionMaterial(CloudProjection.Get());
     }
 
-    void UseProfile(battle::MarchTerrain Terrain, battle::MarchField Field, bool bStockVistas = false)
+    void UseProfile(battle::MarchTerrain Terrain, battle::MarchField Field, bool bStockVistas = false,
+        bool bMire = false)
     {
+        static constexpr FRegimentSkyProfile StormSunset{
+            {.105f, .073f, .084f}, {.77f, .38f, .205f}, {.057f, .038f, .041f}, {.58f, .29f, .17f},
+            {1.38f, .59f, .22f}, {.235f, .99f, .30f, .59f}, -14.f, 4450.f, 0.f, 7.3f, 1.47f, 2.2f, .21f};
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
         const bool bValleyMist = Terrain == battle::MarchTerrain::Hydaspes ||
             Terrain == battle::MarchTerrain::Sekigahara ||
             Terrain == battle::MarchTerrain::Nagashino || Terrain == battle::MarchTerrain::Mikatagahara;
-        const auto& SkyProfile = SkyProfileFor(Terrain);
-        const FRotator LightingAngle(SkyProfile.SunPitch, OriginalSunRotation.Yaw + SkyProfile.SunYawOffset, 0.f);
+        const auto& SkyProfile = bMire ? StormSunset : SkyProfileFor(Terrain);
+        const double SunYaw = bMire ? 127. : OriginalSunRotation.Yaw + SkyProfile.SunYawOffset;
+        const FRotator LightingAngle(SkyProfile.SunPitch, SunYaw, 0.);
         const bool bPalaepaphos = Terrain == battle::MarchTerrain::Palaepaphos;
         const bool bVistaDry = bDry || Terrain == battle::MarchTerrain::Poltava ||
             Terrain == battle::MarchTerrain::Marengo;
         const bool bVistaCold = bCold || Terrain == battle::MarchTerrain::Austerlitz;
-        if (bPalaepaphos && !CyprusFill.IsValid())
+        if (bPalaepaphos || bMire)
         {
-            if (AActor* Owner = BoardOwner.Get())
-            {
-                FActorSpawnParameters Spawn;
-                Spawn.Owner = Owner;
-                Spawn.ObjectFlags |= RF_Transient;
-                const FRotator FillAngle(-50., LightingAngle.Yaw + 141., 0.);
-                if (auto* Fill = Owner->GetWorld()->SpawnActor<ADirectionalLight>(BoardOrigin, FillAngle, Spawn))
+            const FRotator FillAngle(-50., LightingAngle.Yaw + 141., 0.);
+            if (!ProfileFill.IsValid())
+                if (AActor* Owner = BoardOwner.Get())
                 {
-                    // Soft open-sky fill resolves shaded façades even with restricted sky capture.
-                    auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
-                    Light->SetMobility(EComponentMobility::Movable);
-                    Light->SetAtmosphereSunLight(false);
-                    Light->SetCastShadows(false);
-                    Light->SetLightColor(FLinearColor(.74f, .84f, 1.f));
-                    Light->SetIntensity(1.75f);
-                    CyprusFill = Fill;
+                    FActorSpawnParameters Spawn;
+                    Spawn.Owner = Owner;
+                    Spawn.ObjectFlags |= RF_Transient;
+                    ProfileFill = Owner->GetWorld()->SpawnActor<ADirectionalLight>(BoardOrigin, FillAngle, Spawn);
+                    if (auto* Fill = ProfileFill.Get())
+                    {
+                        auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
+                        Light->SetMobility(EComponentMobility::Movable);
+                        Light->SetAtmosphereSunLight(false);
+                        Light->SetCastShadows(false);
+                    }
                 }
+            if (auto* Fill = ProfileFill.Get())
+            {
+                auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
+                Light->SetWorldRotation(FillAngle);
+                Light->SetLightColor(bMire ? FLinearColor(.88f, .86f, .83f) : FLinearColor(.74f, .84f, 1.f));
+                Light->SetIntensity(bMire ? 2.25f : 1.75f);
             }
         }
-        else if (!bPalaepaphos)
+        else
         {
-            if (auto* Fill = CyprusFill.Get())
+            if (auto* Fill = ProfileFill.Get())
                 Fill->Destroy();
-            CyprusFill.Reset();
+            ProfileFill.Reset();
         }
         if (UDirectionalLightComponent* Light = StockSun.Get())
         {
@@ -4133,7 +4078,15 @@ struct FRegimentDaylight
             Component->SetVolumetricFog(false);
             Component->SetDirectionalInscatteringColor(FLinearColor::Black);
             const double HalfSize = Cm * FMath::Max(Field.HalfWidth(), Field.HalfHeight());
-            if (bStockVistas)
+            if (bMire)
+            {
+                Component->SetFogHeightFalloff(.19f);
+                Component->SetFogInscatteringColor(FLinearColor(.48f, .265f, .17f));
+                Component->SetStartDistance(8100.f);
+                Component->SetFogMaxOpacity(.67f);
+                Component->SetFogDensity(.041f);
+            }
+            else if (bStockVistas)
             {
                 // A gentler height falloff keeps the far ridges in the haze at tactical camera elevations.
                 Component->SetFogHeightFalloff(bValleyMist ? .125f : .095f);
@@ -4162,7 +4115,7 @@ struct FRegimentDaylight
     ~FRegimentDaylight()
     {
         ClearValleyMist();
-        if (auto* Fill = CyprusFill.Get())
+        if (auto* Fill = ProfileFill.Get())
             Fill->Destroy();
         const bool bHadDome = SkyDome.IsValid();
         if (auto* Dome = SkyDome.Get())
@@ -5028,10 +4981,11 @@ struct FRegimentMarchBoard::FScene
     }
 
     void UpdateTerrainPalette(battle::MarchTerrain Choice, const battle::MarchField& Field,
-        ERegimentRingMapScenery RingSite, bool bMergonWoodland) const
+        ERegimentRingMapScenery RingSite, bool bMergonWoodland, bool bMire) const
     {
         const FLinearColor Origin(float(BoardOrigin.X), float(BoardOrigin.Y), float(BoardOrigin.Z), 1.f);
-        const FLinearColor Meadow = LinearColor(bMergonWoodland ? MergonMeadowColor : TerrainColor(EBoardColor::Meadow, Choice));
+        const FLinearColor Meadow = LinearColor(bMire ? RegimentMireLandscape::BareSoil :
+            bMergonWoodland ? MergonMeadowColor : TerrainColor(EBoardColor::Meadow, Choice));
         if (auto* Road = RoadMaterial.Get())
         {
             using B = EBoardColor;
@@ -5068,6 +5022,8 @@ struct FRegimentMarchBoard::FScene
             }
             else if (IsRiverColor(Color) && RingSite == S::SoLeyl)
                 BaseColor = LinearColor(0x454F39);
+            if (bMire && IsRiverColor(Color))
+                BaseColor = RegimentMireLandscape::IronWater;
             Material->SetVectorParameterValue(TEXT("Color"), BaseColor);
             Material->SetScalarParameterValue(TEXT("Roughness"), .89f);
             if (IsGroundColor(Color))
@@ -5098,21 +5054,21 @@ struct FRegimentMarchBoard::FScene
                     bAcross ? FLinearColor(1, 0, 0) : FLinearColor(0, 1, 0));
                 const bool bSinena = Choice == battle::MarchTerrain::SinenaBridge;
                 Material->SetVectorParameterValue(TEXT("Sheen"),
-                    LinearColor(RingSite == S::SoLeyl ? 0x7C8270 :
-                        bSinena ? 0x638989 : 0x709DAD));
-                Material->SetScalarParameterValue(TEXT("Speed"), bSinena ? 29.f : 66.f);
-                Material->SetScalarParameterValue(TEXT("SurfaceBreakup"), bSinena ? 1.f : 0.f);
+                    bMire ? RegimentMireLandscape::CopperGlint :
+                    LinearColor(RingSite == S::SoLeyl ? 0x7C8270 : bSinena ? 0x638989 : 0x709DAD));
+                Material->SetScalarParameterValue(TEXT("Speed"), bMire ? 21.f : bSinena ? 29.f : 66.f);
+                Material->SetScalarParameterValue(TEXT("SurfaceBreakup"), bMire || bSinena ? 1.f : 0.f);
             }
         }
     }
 
-    void AddSurface(USceneComponent& Parent, FBoardVisual& Visual,
+    UDynamicMeshComponent* AddSurface(USceneComponent& Parent, FBoardVisual& Visual,
         UE::Geometry::FDynamicMesh3 Mesh, TConstArrayView<EBoardColor> Materials, bool bBackground = false,
         const FBoardSurfaceMaterials& Survey = {}, UMaterialInterface* Override = nullptr) const
     {
         AActor* Actor = Owner.Get();
         if (!Actor || Mesh.TriangleCount() == 0)
-            return;
+            return nullptr;
         auto* Component = NewObject<UDynamicMeshComponent>(Actor, NAME_None, RF_Transient);
         Component->SetMobility(EComponentMobility::Movable);
         Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -5146,6 +5102,50 @@ struct FRegimentMarchBoard::FScene
         Component->SetupAttachment(&Parent);
         Component->RegisterComponent();
         Visual.Surfaces.Add(Component);
+        return Component;
+    }
+
+    void AddMireDetails(USceneComponent& Root, RegimentMireLandscape::FDetails Details)
+    {
+        auto* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+        const auto DryLayer = [&](UE::Geometry::FDynamicMesh3 Mesh, FName Tag, TConstArrayView<uint32> Shades)
+        {
+            TArray<EBoardColor, TInlineAllocator<8>> Slots;
+            Slots.Init(EBoardColor::Timber, Shades.Num());
+            if (auto* Component = AddSurface(Root, Terrain, MoveTemp(Mesh), Slots))
+            {
+                Component->ComponentTags.Add(Tag);
+                if (Base)
+                    for (int32 Slot = 0; Slot < Shades.Num(); ++Slot)
+                    {
+                        auto* Material = UMaterialInstanceDynamic::Create(Base, Component);
+                        Material->SetVectorParameterValue(TEXT("Color"), LinearColor(Shades[Slot]));
+                        Component->SetMaterial(Slot, Material);
+                    }
+            }
+        };
+        constexpr uint32 ReedColors[] = {0x855228, 0xBF893E, 0x9B5B28, 0xDFA258, 0x60351F, 0xB3703B, 0x603019, 0x9E5128};
+        constexpr uint32 BarkColors[] = {0x3D2D24, 0x584337, 0x776151};
+        DryLayer(MoveTemp(Details.Sedge), TEXT("MireSedge"), ReedColors);
+        DryLayer(MoveTemp(Details.Deadwood), TEXT("MireDeadwood"), BarkColors);
+        constexpr EBoardColor PoolSlots[] = {EBoardColor::DeepWater, EBoardColor::DeepWater};
+        if (auto* Component = AddSurface(Root, Terrain, MoveTemp(Details.Pools), PoolSlots, true))
+        {
+            Component->ComponentTags.Add(TEXT("MirePools"));
+            if (auto* Water = Colors[int32(EBoardColor::DeepWater)].Get())
+            {
+                auto* Pool = UMaterialInstanceDynamic::Create(Water->Parent, Component);
+                Pool->CopyParameterOverrides(Water);
+                Pool->SetScalarParameterValue(TEXT("Speed"), 4.f);
+                Pool->SetVectorParameterValue(TEXT("Sheen"), FLinearColor(.67f, .29f, .121f));
+                Component->SetMaterial(0, Pool);
+                auto* Margin = UMaterialInstanceDynamic::Create(Water->Parent, Component);
+                Margin->CopyParameterOverrides(Pool);
+                Margin->SetVectorParameterValue(TEXT("Color"), FLinearColor(.074f, .036f, .023f));
+                Margin->SetVectorParameterValue(TEXT("Sheen"), FLinearColor(.24f, .101f, .045f));
+                Component->SetMaterial(1, Margin);
+            }
+        }
     }
 
     void AddGrass(USceneComponent& Parent, battle::MarchTerrain Choice, const TArray<FTransform>& Instances,
@@ -5454,7 +5454,7 @@ struct FRegimentMarchBoard::FScene
         }
         const bool bMergonWoodland = MissionId == MissionFirstEncounterId ||
             (MergonLayout && MergonLayout->LandmarkKind == EMergonLandmark::Relic);
-        UpdateTerrainPalette(Choice, Field, RingSite, bMergonWoodland || MergonFortress);
+        UpdateTerrainPalette(Choice, Field, RingSite, bMergonWoodland, MergonFortress != nullptr);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         const auto Hill = battle::MarchHill(Choice, Field);
         if (MergonLayout)
@@ -5514,7 +5514,7 @@ struct FRegimentMarchBoard::FScene
             AddRegimentRingFieldScenery(Scenery, RingSite, Choice, Field);
         }
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
-        if (bStockMap && RingSite == S::None && PaintedTerrain.IsEmpty())
+        if (bStockMap && RingSite == S::None && PaintedTerrain.IsEmpty() && !MergonFortress)
         {
             const auto GroundAt = [&](const FVector2D& P)
             {
@@ -5524,15 +5524,15 @@ struct FRegimentMarchBoard::FScene
             RegimentMedievalKit::DressField(Scenery, Choice, HalfExtent, Areas, GroundAt, Survey.bSurveyRiver, Survey.bSurveyLake);
         }
         ScreenCover = std::move(Scenery.ScreenCover);
-        if (bAuthoredDaykan && !Daylight)
+        if ((bAuthoredDaykan || MergonFortress) && !Daylight)
         {
             Daylight = MakeUnique<FRegimentDaylight>();
             Daylight->Initialize(*Actor->GetWorld(), *Actor, BoardOrigin);
         }
-        else if (!bAuthoredDaykan && !bStockMap)
+        else if (!bAuthoredDaykan && !bStockMap && !MergonFortress)
             Daylight.Reset();
         if (Daylight)
-            Daylight->UseProfile(Choice, Field, bStockVistas);
+            Daylight->UseProfile(Choice, Field, bStockVistas, MergonFortress != nullptr);
         if (auto* Camera = OverviewCamera.Get())
         {
             const double Distance = DefaultViewDistance * MissionCameraScale(Field);
@@ -5615,7 +5615,7 @@ struct FRegimentMarchBoard::FScene
                         MeadowOverrides.push_back(Area);
                     const auto& MeadowAreas = bExtendedApproach || !PaintedTerrain.IsEmpty() ? MeadowOverrides : Areas;
                     AddGrass(*Root, Choice, BuildRegimentGrassTransforms(Choice, Field, Hill ? &*Hill : nullptr,
-                        MeadowAreas, Tracks, Surface), MeadowAreas, bMergonWoodland || MergonFortress);
+                        MeadowAreas, Tracks, Surface), MeadowAreas, bMergonWoodland);
                 }
             };
             if (MergonFortress)
@@ -5623,15 +5623,14 @@ struct FRegimentMarchBoard::FScene
                 auto Ground = MergonFortress->BuildGround(HalfExtent);
                 auto River = MergonFortress->BuildRiver(Ground);
                 PlacePaintedTerrain(&Ground);
-                PlantMeadow(&Ground);
                 FBoardSurfaceMaterials Paint;
                 if (auto* Base = LoadObject<UMaterialInterface>(nullptr,
                     TEXT("/Game/Battle/Materials/Terrain/M_RegimentMappedGround.M_RegimentMappedGround")))
                 {
-                    // The atlas extends beyond the field so the playable ground and
-                    // exterior share the same continuous meadow and microtexture.
+                    // Share the mud atlas with the exterior, including the authored river banks.
                     const FVector2D SurveySize = 2.64 * HalfExtent;
-                    const TStrongObjectPtr<UTexture2D> Atlas(MakeUmbrelstadtAtlas(*MergonFortress, SurveySize, Areas));
+                    const TStrongObjectPtr<UTexture2D> Atlas(
+                        RegimentMireLandscape::BuildSoilAtlas(*MergonFortress, SurveySize, Areas));
                     if (Atlas.IsValid())
                     {
                         auto* Material = UMaterialInstanceDynamic::Create(Base, Actor);
@@ -5640,9 +5639,10 @@ struct FRegimentMarchBoard::FScene
                             FLinearColor(BoardOrigin.X, BoardOrigin.Y, BoardOrigin.Z, 1.));
                         Material->SetVectorParameterValue(TEXT("SurveySizeCm"),
                             FLinearColor(SurveySize.X, SurveySize.Y, 0., 0.));
-                        Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 180.f);
-                        Material->SetScalarParameterValue(TEXT("DetailStrength"), .93f);
-                        Material->SetScalarParameterValue(TEXT("Roughness"), .95f);
+                        Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 124.f);
+                        Material->SetScalarParameterValue(TEXT("DetailStrength"), 1.f);
+                        Material->SetScalarParameterValue(TEXT("Roughness"), .76f);
+                        Material->SetScalarParameterValue(TEXT("Specular"), .29f);
                         Paint.Ground = Material;
                     }
                 }
@@ -5665,13 +5665,17 @@ struct FRegimentMarchBoard::FScene
                         Surface->SetMaterial(Index + 1, Downstream);
                     }
                 };
+                TOptional<FSurroundingLandscape> Surroundings;
                 if (bStockMap)
-                {
-                    auto Surroundings = MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
+                    Surroundings.Emplace(MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
                         true, false, false, true, RingSite, PaintedTerrain.IsEmpty(), bStockVistas,
-                        bPracticeField, MergonFortress);
-                    AddWater(MergonFortress->BuildRiver(Surroundings.Ground), true);
-                    SetExterior(*Root, MoveTemp(Surroundings), Paint);
+                        bPracticeField, MergonFortress));
+                auto Wetland = RegimentMireLandscape::BuildDetails(*MergonFortress, HalfExtent, Areas, Ground,
+                    Surroundings ? &Surroundings->Ground : nullptr);
+                if (Surroundings)
+                {
+                    AddWater(MergonFortress->BuildRiver(Surroundings->Ground), true);
+                    SetExterior(*Root, MoveTemp(*Surroundings), Paint);
                 }
                 constexpr B GroundMaterials[] = {B::Meadow, B::BankTurf, B::Scree, B::Limestone, B::RockSeam};
                 static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(EMergonFortGround::Count));
@@ -5684,6 +5688,16 @@ struct FRegimentMarchBoard::FScene
                     TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar.M_FortAshlar"));
                 AddSurface(*Root, Terrain, MergonFortress->BuildPaving(), StoneMaterials, false, {}, Paving);
                 AddSurface(*Root, Terrain, MergonFortress->BuildMasonry(), StoneMaterials, false, {}, Ashlar);
+                for (const auto& Mesh : Terrain.Meshes)
+                    if (auto* Component = Mesh.Get())
+                        RegimentMireStone::Apply(*Component, BoardOrigin);
+                for (const auto& Surface : Terrain.Surfaces)
+                    if (auto* Component = Surface.Get())
+                        RegimentMireStone::Apply(*Component, BoardOrigin);
+                for (const auto& Gate : {Terrain.OpenGatehouse.Component, Terrain.OpenLowerGatehouse.Component})
+                    if (auto* Component = Gate.Get())
+                        RegimentMireStone::Apply(*Component, BoardOrigin);
+                AddMireDetails(*Root, MoveTemp(Wetland));
                 return;
             }
             if (Choice == T::SinenaBridge)

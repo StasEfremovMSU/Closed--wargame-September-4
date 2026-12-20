@@ -14,6 +14,7 @@
 #include "Engine/Texture.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
 #include "RegimentCommanderProfiles.h"
 #include "RegimentGameModules.h"
@@ -54,6 +55,18 @@ TArray<FBox> MeshFootprints(AActor& Owner, FName MeshName)
     return Boxes;
 }
 
+bool UsesStone(const UMaterialInterface* Material, FName Base)
+{
+    while (Material)
+    {
+        if (Material->GetFName() == Base)
+            return true;
+        const auto* Instance = Cast<UMaterialInstance>(Material);
+        Material = Instance ? Instance->Parent.Get() : nullptr;
+    }
+    return false;
+}
+
 bool Covers(TConstArrayView<FBox> Footprints, double X, double Y)
 {
     return Footprints.ContainsByPredicate([&](const FBox& Bounds)
@@ -67,6 +80,9 @@ TOptional<double> RenderedGroundHeight(AActor& Owner, FVector2D At, bool bSoilOn
     TOptional<double> Highest;
     for (auto* Surface : TInlineComponentArray<UDynamicMeshComponent*>(&Owner))
     {
+        if (Surface->ComponentHasTag(TEXT("MireSedge")) || Surface->ComponentHasTag(TEXT("MireDeadwood")) ||
+            Surface->ComponentHasTag(TEXT("MirePools")))
+            continue;
         UTexture* Atlas = nullptr;
         const auto* Material = Surface->GetMaterial(0);
         FLinearColor Flow;
@@ -158,7 +174,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             for (auto* Surface : Masonry)
             {
                 const auto* Material = Surface->GetMaterial(0);
-                if (!Material || Material->GetFName() != TEXT("M_FortAshlar"))
+                if (!UsesStone(Material, TEXT("M_RegimentMireStone")))
                     continue;
                 bool bFound = false;
                 Surface->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
@@ -252,7 +268,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             TInlineComponentArray<UDynamicMeshComponent*>(Owner).ContainsByPredicate([](const auto* Surface)
             {
                 const auto* Material = Surface->GetMaterial(0);
-                return Material && Material->GetFName() == TEXT("M_FortPaving");
+                return UsesStone(Material, TEXT("MI_RegimentMirePaving"));
             }));
         const auto WesternTerrace = RenderedGroundHeight(*Owner, {28., 2.5});
         TestTrue(TEXT("The western court has a separate intermediate landing"), WesternTerrace &&
@@ -314,7 +330,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         for (auto* Surface : Masonry)
         {
             const auto* Material = Surface->GetMaterial(0);
-            if (!Material || Material->GetFName() != TEXT("M_FortAshlar"))
+            if (!UsesStone(Material, TEXT("M_RegimentMireStone")))
                 continue;
             Surface->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
             {
