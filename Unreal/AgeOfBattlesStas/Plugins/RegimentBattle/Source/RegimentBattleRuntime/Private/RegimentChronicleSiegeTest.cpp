@@ -478,9 +478,15 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
     };
     struct FRearCompany
     {
+        RegimentId Id;
+        Vec3 Start;
         Vec3 Equipment;
         Vec3 Gate;
         std::vector<FStartingFootman> Footmen;
+        int32 Bows = 0;
+        std::optional<float> AdvanceAt600;
+        bool AssignedEquipment = false;
+        bool EquipmentQueue = false;
         bool Entered = false;
         bool Moved = false;
         bool ApproachedEquipment = false;
@@ -507,12 +513,15 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         if (InsideOuterCurtain(Start) ||
             FMath::Min(GroundDistance(Start, NearestEquipment), GroundDistance(Start, NearestGate)) < 25.f)
             continue;
-        FRearCompany Company{NearestEquipment, NearestGate, {}};
+        FRearCompany Company{Regiment.id, Start, NearestEquipment, NearestGate, {}};
         for (const auto Id : Regiment.units)
         {
             const auto* Unit = FindUnit(World, Id);
             if (Unit && Foot(*Unit) && !Officers.Contains(Id.value) && !InsideOuterCurtain(Unit->pose.position))
+            {
                 Company.Footmen.push_back({Id, Unit->pose.position});
+                Company.Bows += Unit->archer;
+            }
         }
         if (Company.Footmen.size() > Regiment.units.size() / 2)
             RearCompanies.push_back(std::move(Company));
@@ -534,6 +543,11 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
     TSet<uint64> GateRelief;
     TSet<uint64> LadderRelief;
     TSet<uint64> TowerRelief;
+    const auto Advance = [&](const FRearCompany& Company, Vec3 Position)
+    {
+        return FMath::Max(GroundDistance(Company.Start, Company.Equipment) - GroundDistance(Position, Company.Equipment),
+            GroundDistance(Company.Start, Company.Gate) - GroundDistance(Position, Company.Gate));
+    };
     const auto SampleMovement = [&]()
     {
         std::vector<Vec3> Breaches;
@@ -543,6 +557,41 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
 
         for (auto& Company : RearCompanies)
         {
+            const auto* Regiment = FindRegiment(World, Company.Id);
+            if (Regiment && World.tick == 600)
+                Company.AdvanceAt600 = Advance(Company, Regiment->pose.position);
+            if (Regiment && !Company.AssignedEquipment)
+            {
+                Company.AssignedEquipment = AssignedToSiegeTower(World, *Regiment) ||
+                    std::ranges::any_of(World.siege_equipment, [&](const SiegeEquipmentState& Device)
+                    {
+                        return Device.crew_regiment == Company.Id;
+                    });
+            }
+            if (Regiment && !Company.EquipmentQueue && Regiment->order &&
+                Regiment->order->priority == PlayerOrderPriority - 2 && Regiment->order->facing &&
+                (Regiment->order->type == OrderType::MoveTo || Regiment->order->type == OrderType::HoldLine))
+            {
+                const auto Size = Footprint(*Regiment);
+                const auto MatchesQueue = [&](Pose Device)
+                {
+                    if (Dot(Forward(*Regiment->order->facing), Forward(Device.yaw)) < .95f)
+                        return false;
+                    const auto Offset = Regiment->order->point - Device.position;
+                    const float Back = -Dot(Offset, Forward(Device.yaw)) - (.5f * Size.depth_m + 4.f);
+                    const float Side = FMath::Abs(Dot(Offset, Right(Device.yaw)));
+                    return FMath::Abs(Offset.z) < .25f && FMath::Min(FMath::Abs(Back), FMath::Abs(Back - Size.depth_m - 2.f)) <= 2.f &&
+                        FMath::Min(Side, FMath::Abs(Side - Size.width_m - .7f)) <= 2.f;
+                };
+                Company.EquipmentQueue = std::ranges::any_of(World.siege_equipment, [&](const SiegeEquipmentState& Device)
+                {
+                    return Device.phase != SiegeEquipmentPhase::Emplaced && Device.phase != SiegeEquipmentPhase::Withdrawing &&
+                        MatchesQueue(Device.pose);
+                }) || std::ranges::any_of(World.siege_towers, [&](const SiegeTowerState& Tower)
+                {
+                    return Tower.phase != SiegeTowerPhase::Destroyed && MatchesQueue(Tower.pose);
+                });
+            }
             if (Company.Entered)
                 continue;
             size_t Moved = 0, EquipmentApproaches = 0, GateApproaches = 0;
@@ -702,6 +751,41 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
     AddInfo(FString::Printf(
         TEXT("Daykan deck garrison at tick %llu (20-tick samples, >=5 m moved and approached from >=12 m to <=7 m while alive on a deck): %d/%d foot defenders reached threatened sectors, %d gate with attackers within 10 m, %d emplaced ladder, %d deployed tower"),
         World.tick, RelievedGarrison.Num(), int32(DeckGarrison.size()), GateRelief.Num(), LadderRelief.Num(), TowerRelief.Num()));
+    const TCHAR* const OrderTypes[] = {TEXT("Hold"), TEXT("MoveTo"), TEXT("Attack"), TEXT("Withdraw"), TEXT("Rally"),
+        TEXT("HoldLine"), TEXT("FallBack"), TEXT("Brace"), TEXT("Pursue"), TEXT("MeleeAssault"), TEXT("AttachToInfantry")};
+    const TCHAR* const OrderStatuses[] = {TEXT("pending"), TEXT("active"), TEXT("done"), TEXT("failed"), TEXT("cancelled")};
+    int32 Advanced = 0, Lateral = 0, Anchored = 0;
+    AddInfo(TEXT("Daykan rear diagnostics: advance is signed closure of the formation anchor toward its initial nearest equipment or gate, whichever improved most, at tick 600/end. Queue marks a sampled staging goal matching equipment geometry."));
+    for (const auto& Company : RearCompanies)
+    {
+        const auto* Regiment = FindRegiment(World, Company.Id);
+        if (!Regiment)
+            continue;
+        const bool bAdvanced = Company.ApproachedEquipment || Company.ApproachedGate || Company.ApproachedBreach;
+        Advanced += bAdvanced;
+        Lateral += !bAdvanced && Company.Moved;
+        Anchored += !bAdvanced && !Company.Moved;
+        const auto* Order = Regiment->order ? &*Regiment->order : nullptr;
+        const auto Goal = Order ? Order->point : Regiment->pose.position;
+        const auto Live = std::ranges::count_if(Company.Footmen, [&](const FStartingFootman& Footman)
+        {
+            const auto* Unit = FindUnit(World, Footman.Id);
+            return Unit && Unit->alive;
+        });
+        const auto At600 = Company.AdvanceAt600 ? FString::Printf(TEXT("%.1f"), *Company.AdvanceAt600) : FString(TEXT("n/a"));
+        AddInfo(FString::Printf(
+            TEXT("Rear %llu %s%s start=(%.0f,%.0f) bows=%d live=%d/%d advance=%s/%.1f m order=%s/%s/%d goal=(%.0f,%.0f) path=%d/%d%s%s equipment=%s%s"),
+            Company.Id.value, bAdvanced ? TEXT("advanced") : Company.Moved ? TEXT("lateral") : TEXT("anchored"),
+            Company.Entered ? TEXT("+entered") : TEXT(""), Company.Start.x, Company.Start.y, Company.Bows,
+            int32(Live), int32(Company.Footmen.size()), *At600,
+            Advance(Company, Regiment->pose.position), Order ? OrderTypes[int(Order->type)] : TEXT("none"),
+            Order ? OrderStatuses[int(Order->status)] : TEXT("-"), Order ? Order->priority : 0, Goal.x, Goal.y,
+            int32(Regiment->waypoint), int32(Regiment->route.size()), Regiment->march_lane ? TEXT("+lane") : TEXT(""),
+            Regiment->fortress_transit ? TEXT("+transit") : TEXT(""), Company.AssignedEquipment ? TEXT("assigned") : TEXT("-"),
+            Company.EquipmentQueue ? TEXT("+queue") : TEXT("")));
+    }
+    AddInfo(FString::Printf(TEXT("Daykan rear outcome: %d advanced, %d moved sideways or away, %d stayed anchored"),
+        Advanced, Lateral, Anchored));
 
     bool bLandingCouldOperate = false;
     int32 ReserveLandings = 0;
