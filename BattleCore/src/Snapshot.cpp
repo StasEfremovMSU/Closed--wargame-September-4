@@ -234,7 +234,7 @@ Result<World> Restore(const Snapshot &s) {
             })) ||
             u.health < 0 || u.health > initial->health || u.alive != (u.health > 0) ||
             uint8_t(u.control) > uint8_t(ControlMode::Dead) ||
-            ((u.control == ControlMode::Dead) == u.alive) || !Finite(u.slot) ||
+            ((u.control == ControlMode::Dead) == u.alive) || !Finite(u.pose) || !Finite(u.slot) ||
             !Finite(u.desired_velocity) || !Finite(u.contact_travel) ||
             u.melee_bypass_side < -1 || u.melee_bypass_side > 1 ||
             (u.rear_rank_march && (!u.alive || u.control != ControlMode::PlayerControlled ||
