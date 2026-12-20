@@ -709,7 +709,7 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     SUBCASE("north flank") { flank = 91.f; }
     const Vec3 start{-76.f, flank, 0.f};
     AddCompany(scenario, {3}, 1, start, 32, 8);
-    AddCompany(scenario, {4}, 1, start + Vec3{0.f, flank < 0.f ? 9.5f : -9.5f, 0.f}, 32, 8);
+    AddCompany(scenario, {7}, 1, start + Vec3{0.f, flank < 0.f ? 9.5f : -9.5f, 0.f}, 32, 8);
     auto created = CreateWorld(scenario, 23);
     REQUIRE(created);
     auto &world = created.value;
@@ -717,7 +717,7 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     world.siege_towers.clear();
     const auto gate = FortressOuterGateSegment(world);
     REQUIRE(DamageSiegeSegment(world, gate, {31}, SiegeGateHits));
-    auto &blocker = *FindRegiment(world, {4});
+    auto &blocker = *FindRegiment(world, {7});
     blocker.order = Order{.recipient = blocker.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
                           .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
     auto &company = *FindRegiment(world, {3});
