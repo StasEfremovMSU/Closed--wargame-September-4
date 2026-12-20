@@ -648,13 +648,19 @@ bool LiveOrder(const RegimentState &regiment, int priority) {
            (regiment.order->status == OrderStatus::Active || regiment.order->status == OrderStatus::Pending);
 }
 
-bool StalledSiegeStage(const RegimentState &regiment) {
+bool StalledSiegeStage(const RegimentState &regiment, Tick tick) {
     const auto &order = regiment.order;
     const auto &lane = regiment.march_lane;
-    return order && order->priority == SiegeStagePriority && order->status == OrderStatus::Active &&
-        order->type == OrderType::MoveTo && lane && lane->order == order->id &&
-        lane->detour.empty() && lane->stalled_seconds >= MarchLane::StallSeconds &&
-        lane->recovery_attempts == MarchLane::MaxAttempts;
+    if (!order || order->priority != SiegeStagePriority || order->status != OrderStatus::Active ||
+        order->type != OrderType::MoveTo || !lane || lane->order != order->id ||
+        !lane->detour.empty() || lane->stalled_seconds < MarchLane::StallSeconds)
+        return false;
+    // The march controller spends no recovery attempts while yielding to an
+    // allied move. Give that order time to clear, then look for another lane.
+    constexpr Tick AlliedWaitGrace = 80;
+    const auto since_delivery = tick - std::min(tick, order->delivery_tick);
+    return lane->recovery_attempts == MarchLane::MaxAttempts ||
+        (lane->yield_to && regiment.march_launch_age == 0.f && since_delivery >= AlliedWaitGrace);
 }
 
 bool ImmuneToSiegeAI(const World &world, const RegimentState &regiment) {
@@ -1748,7 +1754,7 @@ bool StageForSiegeEquipment(World &world, const NavigationService &nav, const Re
     }
     std::ranges::stable_sort(peaks, {}, &std::pair<float, const EquipmentRelief *>::first);
 
-    const bool stalled = StalledSiegeStage(regiment);
+    const bool stalled = StalledSiegeStage(regiment, world.tick);
     EquipmentApproachNavigation limited(nav);
     for (const auto &[cost, relief] : peaks) {
         if (!stalled && regiment.order && AttractedToEquipment(regiment, *regiment.order, *relief))
@@ -1802,7 +1808,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     const bool feeder = regiment.order && regiment.order->priority == SiegeStagePriority &&
         regiment.order->type == OrderType::MoveTo && regiment.order->pace == MovementPace::March;
     const bool marching = feeder && LiveOrder(regiment, SiegeStagePriority);
-    const bool stalled = StalledSiegeStage(regiment);
+    const bool stalled = StalledSiegeStage(regiment, world.tick);
     if (marching && !stalled)
         return true;
     const bool staged = feeder && regiment.order->status == OrderStatus::Completed &&
@@ -2174,7 +2180,7 @@ bool StageDaykanBowSupport(World &world, const NavigationService &nav, RegimentS
     using Target = std::pair<float, Vec3>;
     std::map<std::pair<float, float>, Target> sectors;
     const float sector_width = std::clamp(.5f * Footprint(regiment).width_m, 4.f, 12.f);
-    const bool stalled = StalledSiegeStage(regiment);
+    const bool stalled = StalledSiegeStage(regiment, world.tick);
     const bool failed = regiment.order && regiment.order->priority == SiegeStagePriority &&
         regiment.order->status == OrderStatus::Failed;
     for (const auto &unit : world.units) {
