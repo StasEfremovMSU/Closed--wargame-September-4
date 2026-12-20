@@ -144,11 +144,14 @@ void ScreenGeneral(World &world, const NavigationService &navigation, NodeId arm
     const float yaw = threat ? std::atan2(threat->y, threat->x) : post.yaw;
     // Keep officer order across turns, closing the gaps left by casualties.
     std::ranges::sort(guards, {}, &std::pair<OfficerId, UnitState *>::first);
+    // Narrow the angular step for larger escorts so even the outer guards stay in front.
+    const float intervals = float(guards.size() - 1);
+    const float angle_step = std::min(.64f, 2.4f / std::max(1.f, intervals));
     for (size_t i = 0; i < guards.size(); ++i) {
         auto &guard = *guards[i].second;
         Vec3 goal;
         if (threat) {
-            const float angle = (float(i) - .5f * float(guards.size() - 1)) * .64f;
+            const float angle = (float(i) - .5f * intervals) * angle_step;
             const float ahead = std::min(2.15f * std::cos(angle), .65f * std::hypot(threat->x, threat->y));
             const float side = 2.15f * std::sin(angle);
             goal = StaffPost(world, post, Forward(yaw) * ahead + Right(yaw) * side);

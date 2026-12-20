@@ -719,6 +719,35 @@ TEST_CASE("runtime.staff_bodyguards_screen_the_nearest_visible_threat_without_mo
     }
 }
 
+TEST_CASE("runtime.staff_six_guards_keep_separate_posts_on_the_threat_side") {
+    auto scenario = StaffBattle(true, false, true);
+    for (uint64_t id = 25; id <= 29; ++id) {
+        auto guard = scenario.units.back();
+        guard.id = {id};
+        scenario.units.push_back(guard);
+        scenario.officers.push_back({{id}, {id}, c::ArmyStaffOfficerRole});
+        scenario.command_setup->hierarchy.support.push_back({{id}, {1}, c::SupportDuty::Bodyguard});
+    }
+    auto created = CreateWorld(scenario, 17);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto origin = FindUnit(world, {20})->pose.position;
+    FindUnit(world, {2})->pose.position = origin + Vec3{0.f, -8.f, 0.f};
+    const FlatNavigationService nav;
+    for (int tick = 0; tick < 40; ++tick) {
+        ++world.tick;
+        c::AdvanceArmyStaff(world, nav);
+    }
+    for (uint64_t i = 24; i <= 29; ++i) {
+        const auto position = FindUnit(world, {i})->pose.position;
+        CAPTURE(i);
+        CHECK(origin.y - position.y > .5f);
+        CHECK(Distance(position, origin) < 3.f);
+        for (auto j = 24u; j < i; ++j)
+            CHECK(Distance(position, FindUnit(world, {j})->pose.position) > .9f);
+    }
+}
+
 TEST_CASE("runtime.staff_guard_can_die_from_ordinary_ball_damage_without_immunizing_the_general") {
     auto created = CreateWorld(StaffBattle(true, false, true), 17);
     REQUIRE(created);
