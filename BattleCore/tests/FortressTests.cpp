@@ -1112,12 +1112,14 @@ TEST_CASE("fortress.Palaepaphos stages four assault ladders across distinct appr
     CHECK(StateHash(reloaded.value) == StateHash(world));
 }
 
-TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer gate") {
+TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate") {
     bool active_transit = false;
+    bool ordinary_gate = false;
     bool protected_blocker = false;
     bool nearby_enemy = false;
     SUBCASE("a company cannot start its passage") {}
     SUBCASE("a company stops during its passage") { active_transit = true; }
+    SUBCASE("an ordinary gate is also watched during transit") { active_transit = ordinary_gate = true; }
     SUBCASE("a player-controlled blocker keeps their position") {
         active_transit = protected_blocker = true;
     }
@@ -1131,11 +1133,21 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
     scenario.obstacles = MarchObstacles(terrain, field);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    if (ordinary_gate) {
+        InstallFortress(scenario);
+        const auto west = scenario.obstacles[2];
+        const Obstacle gate{west.min_x, -1.48f, west.max_x, 1.48f, false};
+        scenario.obstacles[2].max_y = gate.min_y;
+        scenario.obstacles.push_back({west.min_x, gate.max_y, west.max_x, west.max_y, false});
+        scenario.obstacles.push_back(gate);
+        scenario.siege_segments = {{gate, SiegeSegmentKind::Gate}};
+    }
+    const Vec3 door = ordinary_gate ? Vec3{} : Vec3{-50.f, -20.f, 0.f};
     auto &defenders = scenario.regiments.front();
     defenders.pose.position = nearby_enemy ? Vec3{-48.8f, -20.f, 0.f} : Vec3{90.f, -50.f, 0.f};
     defenders.speed = 0.f;
     auto &attackers = scenario.regiments.back();
-    attackers.pose = {{-57.f, -20.f, 0.f}, 0.f};
+    attackers.pose = {door - Vec3{7.f, 0.f, 0.f}, 0.f};
     attackers.formation.body_radius_m = .72f;
     scenario.units[0].pose = defenders.pose;
     scenario.units[0].speed = 0.f;
@@ -1150,7 +1162,7 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     UnitSpec blocker;
     blocker.id = {3};
     blocker.regiment = halted.id;
-    blocker.pose.position = {-50.f, -20.f, 0.f};
+    blocker.pose.position = door;
     blocker.speed = 0.f;
     blocker.weapon.damage = 0.f;
     scenario.units.push_back(blocker);
@@ -1159,16 +1171,17 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     auto &world = created.value;
     world.siege_equipment.clear();
     world.siege_towers.clear();
-    const auto gate = FortressOuterGateSegment(world);
+    const auto gate = ordinary_gate ? FortressGateSegment(world) : FortressOuterGateSegment(world);
     REQUIRE(DamageSiegeSegment(world, gate, {2}, SiegeGateHits));
     auto &company = *FindRegiment(world, {2});
     if (active_transit) {
+        const auto destination = door + Vec3{8.f, 0.f, 0.f};
         company.order = Order{.id = {world.next_order_id++}, .recipient = company.id,
                               .type = OrderType::MoveTo, .priority = SiegeAssaultPriority,
-                              .point = {-42.f, -20.f, 0.f}, .status = OrderStatus::Active};
+                              .point = destination, .status = OrderStatus::Active};
         company.fortress_transit = FortressTransit{.segment = gate, .order = company.order->id,
-            .entry = {-54.f, -20.f, 0.f}, .exit = {-46.f, -20.f, 0.f},
-            .destination = {{-42.f, -20.f, 0.f}, 0.f}, .best_remaining_m = 100.f};
+            .entry = door - Vec3{4.f, 0.f, 0.f}, .exit = door + Vec3{4.f, 0.f, 0.f},
+            .destination = {destination, 0.f}, .best_remaining_m = 100.f};
     }
     if (protected_blocker)
         REQUIRE(AcquireControl(world, blocker.id) == Status::Ok);
@@ -1191,7 +1204,7 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     }
     bool marked = false;
     bool cleared = false;
-    for (unsigned tick = 25; tick < 260 && FindUnit(world, {2})->pose.position.x < -48.f; ++tick) {
+    for (unsigned tick = 25; tick < 260 && FindUnit(world, {2})->pose.position.x < door.x + 2.f; ++tick) {
         REQUIRE(Step(world, {}, {}, nav));
         if (replay)
             REQUIRE(Step(*replay, {}, {}, nav));
@@ -1209,14 +1222,14 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     CAPTURE(FindUnit(world, blocker.id)->pose.position.y);
     if (protected_blocker || nearby_enemy) {
         CHECK(FindUnit(world, blocker.id)->pose.position == blocker.pose.position);
-        CHECK(FindUnit(world, {2})->pose.position.x < -50.f);
+        CHECK(FindUnit(world, {2})->pose.position.x < door.x);
         CHECK_FALSE(marked);
         CHECK_FALSE(cleared);
     } else {
         CHECK(marked);
         CHECK(cleared);
         CHECK(Distance(FindUnit(world, blocker.id)->pose.position, blocker.pose.position) > .5f);
-        CHECK(FindUnit(world, {2})->pose.position.x >= -48.f);
+        CHECK(FindUnit(world, {2})->pose.position.x >= door.x + 2.f);
     }
 }
 

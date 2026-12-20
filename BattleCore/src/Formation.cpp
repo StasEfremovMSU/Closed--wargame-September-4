@@ -2172,6 +2172,7 @@ bool ObserveFortressGateJam(World &world, const RegimentState &regiment, const F
     const bool files_blocked = existing_files_blocked ? *existing_files_blocked
         : FindFortressPassageFiles(world, regiment, transit, nullptr, {}, true).Blocked();
     const auto tick = world.tick + 1;
+    bool observed = false;
     for (const auto &unit : world.units) {
         const auto point = unit.pose.position;
         const auto delta = point - transit.entry;
@@ -2200,6 +2201,7 @@ bool ObserveFortressGateJam(World &world, const RegimentState &regiment, const F
             return jam.segment == transit.segment && jam.unit == unit.id;
         });
         const GateJam observation{transit.segment, unit.id, regiment.id, transit.entry, transit.exit, point, tick, tick};
+        observed |= found == world.gate_jams.end() || !found->cleared_tick;
         if (found == world.gate_jams.end())
             world.gate_jams.push_back(observation);
         else if (!found->cleared_tick && found->observed_tick != tick) {
@@ -2213,7 +2215,7 @@ bool ObserveFortressGateJam(World &world, const RegimentState &regiment, const F
             }
         }
     }
-    return true;
+    return observed;
 }
 
 void AdvanceFortressGateWatch(World &world, const LocalMelee *contact) {
