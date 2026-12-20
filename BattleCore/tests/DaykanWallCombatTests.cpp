@@ -44,8 +44,8 @@ bool Launched(const World &world, UnitId source, UnitId target, bool projectile)
 }
 }
 
-TEST_CASE("fortress.Daykan high-arc batteries breach the citadel before the ram opens the outer gate") {
-    auto scenario = DaykanWall({10.f, -20.f, 0.f});
+TEST_CASE("fortress.Daykan high-arc batteries breach the citadel independently of the ram") {
+    auto scenario = DaykanWall({-50.f, -35.f, 4.8f});
     auto &gun = scenario.units.back();
     gun.platform = BattlePlatform::Catapult;
     gun.archer = true;
@@ -58,6 +58,12 @@ TEST_CASE("fortress.Daykan high-arc batteries breach the citadel before the ram 
     auto &world = created.value;
     const auto outer = FortressOuterGateSegment(world);
     const auto inner = FortressGateSegment(world);
+    bool ram_opened = false;
+    SUBCASE("outer gate intact") {}
+    SUBCASE("ram already opened the outer gate") {
+        REQUIRE(DamageSiegeSegment(world, outer, gun.id, world.siege_segments[outer - 1].remaining_hits));
+        ram_opened = true;
+    }
     unsigned launches = 0;
     uint32_t breach = 0;
     for (; world.tick < 1400; ++world.tick) {
@@ -67,6 +73,8 @@ TEST_CASE("fortress.Daykan high-arc batteries breach the citadel before the ram 
             if (event.kind == EventKind::AttackLaunched && event.source == gun.id) {
                 ++launches;
                 CHECK(event.high_arc);
+                if (!breach)
+                    CHECK(event.siege_segment != 0);
                 CHECK(event.siege_segment != outer);
                 CHECK(event.siege_segment != inner);
             }
@@ -78,7 +86,7 @@ TEST_CASE("fortress.Daykan high-arc batteries breach the citadel before the ram 
     }
     REQUIRE(breach);
     CHECK(SiegeWallSectionCollapsed(world, breach));
-    CHECK(SiegeSegmentIntact(world, outer));
+    CHECK(SiegeSegmentIntact(world, outer) == !ram_opened);
     CHECK(SiegeSegmentIntact(world, inner));
     CHECK(launches == gun.ammunition);
     CHECK_FALSE(HasProjectileAmmunition(world, *FindUnit(world, gun.id)));

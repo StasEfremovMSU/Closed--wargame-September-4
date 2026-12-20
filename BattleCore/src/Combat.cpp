@@ -319,6 +319,17 @@ bool CanReachSiegeSegment(const World &world, const UnitState &unit, uint32_t id
     return distance >= CatapultMinimumRange(world, unit) && distance <= ProjectileRange(world, unit, point, discipline);
 }
 
+bool CanShiftFromMasonryToDefenders(const World &world) {
+    // The ram opens the road into town, but infantry still need a breach into the keep.
+    if (world.scenario.fortress && world.scenario.fortress->castle_town) {
+        for (uint32_t id = 1; id <= world.siege_segments.size(); ++id)
+            if (SiegeWallSectionCollapsed(world, id))
+                return true;
+        return false;
+    }
+    return std::ranges::any_of(world.siege_segments, [](const auto &part) { return !part.remaining_hits; });
+}
+
 uint32_t SelectSiegeTarget(const World &world, const UnitState &unit, const RegimentState &regiment) {
     if (!IsSiegeAttacker(world, regiment.team))
         return 0;
@@ -2510,7 +2521,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 continue;
             const bool ordered_section = SiegeSegmentIntact(w, shooter.regiment->siege_target);
             if (archery && !ordered_section && IsSiegeAttacker(w, shooter.team) &&
-                std::ranges::any_of(w.siege_segments, [](const auto &part) { return !part.remaining_hits; }))
+                CanShiftFromMasonryToDefenders(w))
                 aim = archery->Pick(u, shooter.regiment, shooter.team, checks, nullptr, true);
             const auto id = aim.target ? 0 : SelectSiegeTarget(w, u, *shooter.regiment);
             if (id) {
