@@ -3996,7 +3996,7 @@ struct FRegimentDaylight
     {
         static constexpr FRegimentSkyProfile StormSunset{
             {.016f, .006f, .008f}, {.094f, .035f, .017f}, {.007f, .004f, .005f}, {.087f, .032f, .019f},
-            {.33f, .115f, .027f}, {.235f, .99f, .30f, .59f}, -20.f, 4650.f, 0.f, 4.1f, 1.19f, 4.5f, .12f};
+            {.33f, .115f, .027f}, {.235f, .99f, .30f, .59f}, -20.f, 5650.f, 0.f, 4.1f, 1.19f, 4.5f, .12f};
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
         const bool bValleyMist = Terrain == battle::MarchTerrain::Hydaspes ||
@@ -5145,7 +5145,7 @@ struct FRegimentMarchBoard::FScene
                     }
             }
         };
-        constexpr uint32 ReedColors[] = {0x855228, 0xBF893E, 0x9B5B28, 0xDFA258, 0x60351F, 0xB3703B, 0x603019, 0x9E5128};
+        constexpr uint32 ReedColors[] = {0x592F18, 0x9D5B27, 0x6E3618, 0xAD6C34, 0x4A2816, 0x844723, 0x4F2213, 0x7F3C1E};
         constexpr uint32 BarkColors[] = {0x3D2D24, 0x584337, 0x776151};
         // The narrow blades shade each other poorly in the tactical shadow map and flood its VSM page queue.
         DryLayer(MoveTemp(Details.Sedge), TEXT("MireSedge"), ReedColors, true);
