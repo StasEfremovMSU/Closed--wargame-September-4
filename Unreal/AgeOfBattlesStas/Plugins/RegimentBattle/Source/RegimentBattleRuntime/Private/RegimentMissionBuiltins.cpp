@@ -369,6 +369,62 @@ FText ElvenTimeScoutName()
     return LOCTEXT("ElvenTimeScout", "Дозор Межекроны");
 }
 
+FText BansrotName()
+{
+    return LOCTEXT("BansrotTitle", "Последний день королевства · Демоны Бансрота");
+}
+
+FMissionPreset BansrotPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Id = MissionBansrotId;
+    Preset.Name = BansrotName().ToString();
+    Preset.Briefing = LOCTEXT("BansrotBriefing",
+        "На равнине встали двадцать полков Медного Двора. Им навстречу идут три отряда демонов Бансрота Проклятого. "
+        "Впереди один шагает Маршал. Стрелы и клинки бессильны против их доспехов. "
+        "Сохраните рыцарям место для разгона и ударьте в открытый фланг, пока пехота держит строй.").ToString();
+    Preset.Era.BlueFaction = TEXT("humans");
+    Preset.Era.OrangeFaction = TEXT("bansrot");
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {300, 240};
+    Preset.Objective.Goal = EMissionGoal::Eliminate;
+    Preset.Objective.TimeLimitSeconds = 900;
+    Preset.bRegimentTactics = true;
+    Preset.bDirectDeployment = true;
+    Preset.FigureTarget = 0; // Preserve the deliberately unequal troop counts.
+    EmptyRoster(Preset);
+    for (int32 Row = 0; Row < 4; ++Row)
+        for (int32 File = 0; File < 5; ++File)
+        {
+            const bool bKnights = Row == 0 && (File == 0 || File == 4);
+            FMissionRosterEntry Entry = Row == 2 ? FMissionRosterEntry(12, 72, 10)
+                : Row == 0 ? FMissionRosterEntry(36, 0, 58) : FMissionRosterEntry(72, 0, 22);
+            if (bKnights)
+            {
+                Entry.bCavalry = true;
+                Entry.Mounted = 64;
+            }
+            Entry.FormationFiles = bKnights ? 12 : 16;
+            Place(Preset, MissionRosterIndex(0, Row * 5 + File), Entry.Clamped(),
+                -30.f - Row * 24.f, (File - 2) * 32.f, File < 2 ? 1 : File == 2 ? 2 : 3);
+        }
+
+    const TCHAR* Profiles[] = {TEXT("bansrot_chain"), TEXT("bansrot_sword"), TEXT("bansrot_flail")};
+    for (int32 File = 0; File < 3; ++File)
+    {
+        FMissionRosterEntry Entry(27, 0);
+        Entry.InfantryProfile = Profiles[File];
+        Place(Preset, MissionRosterIndex(1, File), Entry.Clamped(), File == 1 ? 21.f : 26.f,
+            (File - 1) * 24.f, File + 1);
+    }
+    auto& Monster = Preset.Individuals[1][0];
+    Monster.Kind = EMissionIndividualKind::BansrotMarshal;
+    Monster.StartX = 10.f;
+    Monster.StartY = 0.f;
+    return Preset;
+}
+
 FText FantasyFiguresName()
 {
     return LOCTEXT("FantasyFigures", "Драконы и осадный обоз");
@@ -575,6 +631,8 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
             true, MagicalMedievalEraId, false, false, true});
         Presets.Add({MissionElvenTimeScoutId, ElvenTimeScoutName().ToString(),
             true, MagicalMedievalEraId, false, false, true});
+        Presets.Add({MissionBansrotId, BansrotName().ToString(),
+            true, MagicalMedievalEraId, false, false, true});
         Presets.Add({MissionFantasyFiguresId, FantasyFiguresName().ToString(),
             true, MagicalMedievalEraId, false, false, true});
         for (const auto& Map : LargeMaps())
@@ -632,12 +690,14 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
     if (const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
         Era && RegimentMergon::LoadStandalone(Id, *Era, OutPreset))
         return true;
-    if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId)
+    if (Id == MissionBansrotId || Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId)
     {
         const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
         if (!Era)
             return false;
-        if (Id == MissionFantasyFiguresId)
+        if (Id == MissionBansrotId)
+            OutPreset = BansrotPreset(*Era);
+        else if (Id == MissionFantasyFiguresId)
             OutPreset = FantasyFiguresPreset(*Era);
         else
             OutPreset = ElvenTimeScoutPreset(*Era);

@@ -154,6 +154,16 @@ Result<Scenario> ValidateScenario(Scenario s) {
                                                           u.platform != BattlePlatform::None) ||
               (u.monster_kind == MonsterKind::Dragon ? !u.dragon_body_wound_limit : u.dragon_body_wound_limit != 0))))
             return bad("invalid monster profile");
+        if (u.bansrot > BansrotProfile::Marshal || (u.bansrot != BansrotProfile::None &&
+            ((!u.regiment && (u.bansrot != BansrotProfile::Sword ||
+                std::ranges::none_of(s.officers, [&](const auto &officer) { return officer.unit == u.id; }))) ||
+             u.troop != UnitTroop::Infantry || u.platform != BattlePlatform::None ||
+             u.archer || u.ranged_attack || u.raiseable_skeleton ||
+             u.monster_kind != (u.bansrot == BansrotProfile::Marshal ? MonsterKind::Troll : MonsterKind::None))))
+            return bad("invalid Bansrot profile");
+        if (u.royal_heavy_knight && (u.troop != UnitTroop::Mounted || u.cavalry != CavalryClass::Heavy ||
+                                     u.platform != BattlePlatform::None))
+            return bad("royal knights must be heavy horse cavalry");
         if (u.dragon_body_wound_limit && (u.dragon_body_wound_limit > 4 ||
             !solitary_flyers.contains(u.regiment) || u.platform != BattlePlatform::None ||
             u.raiseable_skeleton || u.troop != UnitTroop::Infantry))

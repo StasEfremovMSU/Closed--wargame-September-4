@@ -1130,6 +1130,26 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d = Evaluate(p, traits, &attack);
         } else
             d = Evaluate(p, traits, active ? &resolved : nullptr);
+        // A Bansrot company can break a much larger line. Do not price it out
+        // of a fight using head counts, or chase a routed remnant past fresh troops.
+        const bool demon_advance = !w.scenario.fortress && !standing_position && !player_order &&
+            !r.panic && !flank && !positional_support && (!active ||
+                (resolved.priority == 0 && (IsHolding(resolved.type) || resolved.type == OrderType::MoveTo) &&
+                 (!task || (task->staff_directive == command::StaffDirective::None &&
+                            !task->supersede_player_orders_through)))) && IsBansrotRegiment(w, r);
+        if (demon_advance) {
+            const auto target = std::ranges::find_if(p.enemies, [&](const Contact &contact) {
+                const auto *enemy = FindRegiment(w, contact.id);
+                return enemy && !enemy->panic && !enemy->units.empty();
+            });
+            if (target != p.enemies.end()) {
+                d.regiment = r.id;
+                d.action = OrderType::Attack;
+                d.target = target->id;
+                d.point = AttackPosition(r.pose.position, target->position, p.preferred_range);
+                d.reason = "Bansrot: advance against the nearest standing formation";
+            }
+        }
         const bool released_to_sweep = !active || (
             resolved.type == OrderType::MoveTo && task && task->parent_task && task->authority.may_pursue &&
             task->authority.may_change_target &&
@@ -1162,7 +1182,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d.point = r.pose.position;
             d.reason = "hold the closed formation";
         }
-        if (!r.panic && r.pursuit_target && !standing_position && !player_order &&
+        if (!r.panic && r.pursuit_target && !standing_position && !player_order && !(demon_advance && d.target) &&
             (!active || resolved.type != OrderType::Pursue)) {
             if (const auto *enemy = FindRegiment(w, r.pursuit_target); enemy && enemy->panic) {
                 d.action = OrderType::Pursue;
@@ -1408,7 +1428,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 // Let soldiers close the final gap from the assigned position. The target's
                 // center may be across impassable terrain or inside the opposing formation.
                 existing_route = false;
-            } else if (!flank && (active || r.pursuit_target || r.autonomous_single_figure ||
+            } else if (!flank && (active || r.pursuit_target || r.autonomous_single_figure || demon_advance ||
                        UsesPegasusMelee(w, r)) && w.scenario.rules.local_melee &&
                        IsAttacking(d.action) && enemy &&
                        p.preferred_range <= Perception{}.preferred_range) {

@@ -2,6 +2,8 @@
 #include "World.h"
 #include <string_view>
 namespace battle {
+void ApplyBansrotTraits(UnitSpec &, BansrotProfile);
+bool IsBansrotRegiment(const World &, const RegimentState &);
 inline constexpr std::string_view FieldGunCanisterReason = "field gun canister";
 inline constexpr std::string_view FieldGunRoundShotReason = "field gun round shot";
 inline constexpr std::string_view FieldGunRejectedReason = "field gun unavailable or target blocked";

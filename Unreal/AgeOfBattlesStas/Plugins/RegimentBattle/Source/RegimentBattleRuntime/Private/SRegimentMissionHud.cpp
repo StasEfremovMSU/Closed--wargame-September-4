@@ -672,6 +672,19 @@ bool AdaptRosterToFaction(FMissionRosterEntry& Entry, const FRegimentEraFaction*
         Entry.RangedClass = ERegimentRangedClass::FactionDefault;
     if (!Faction || !Faction->InfantryProfiles.Contains(Entry.InfantryProfile))
         Entry.InfantryProfile.Reset();
+    if (Faction && Faction->Id == RegimentEraCatalog::BansrotFactionId)
+    {
+        if (Entry.bCavalry)
+        {
+            Entry.Swords = FMath::Min(Entry.Mounted, MissionMaxSwords);
+            Entry.Spearmen = Entry.Mounted - Entry.Swords;
+            Entry.Archers = 0;
+            Entry.bCavalry = false;
+            Entry.bStartInWedge = false;
+        }
+        if (Entry.InfantryProfile.IsEmpty())
+            Entry.InfantryProfile = TEXT("bansrot_sword");
+    }
     return Entry != Original;
 }
 
@@ -4115,10 +4128,11 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
                     FCanExecuteAction(), FIsActionChecked::CreateLambda([&Row, Id]
                     { return Row.InfantryProfile == Id; })), NAME_None, EUserInterfaceActionType::RadioButton);
             };
-            AddInfantry(FString(), LOCTEXT("MixedInfantry", "Смешанный состав"),
-                Draft.Era.Id == TEXT("napoleonic")
-                    ? LOCTEXT("MixedNapoleonicInfantryHelp", "Задайте численность отдельно для каждого типа пехоты в таблице.")
-                    : LOCTEXT("MixedInfantryHelp", "Выбирайте число мечников, копейщиков и стрелков отдельно."));
+            if (Faction->Id != RegimentEraCatalog::BansrotFactionId)
+                AddInfantry(FString(), LOCTEXT("MixedInfantry", "Смешанный состав"),
+                    Draft.Era.Id == TEXT("napoleonic")
+                        ? LOCTEXT("MixedNapoleonicInfantryHelp", "Задайте численность отдельно для каждого типа пехоты в таблице.")
+                        : LOCTEXT("MixedInfantryHelp", "Выбирайте число мечников, копейщиков и стрелков отдельно."));
             TArray<FString> Profiles;
             Faction->InfantryProfiles.GetKeys(Profiles);
             Profiles.Sort();
@@ -4206,6 +4220,8 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterRow(int32 RegimentIndex)
                 ? RegimentEraCatalog::FieldGunProfile(*Platform, Entry.FieldGunClass).Name : Platform->Name);
         if (const auto* Infantry = Faction->InfantryProfiles.Find(Entry.InfantryProfile))
             return FText::FromString(Infantry->Troop.Name);
+        if (Faction->Id == RegimentEraCatalog::BansrotFactionId)
+            return FText::FromString(Faction->Troops[int32(ERegimentEraRole::Swords)].Name);
         const int32 InfantryRoles = int32(Entry.Swords > 0) + int32(Entry.Archers > 0) + int32(Entry.Spearmen > 0);
         if (!Entry.bCavalry && InfantryRoles > 1)
             return LOCTEXT("MixedRosterType", "Смешанный полк");
@@ -4238,7 +4254,11 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterRow(int32 RegimentIndex)
             ]
             + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, MissionHudSlate::ColumnGap, 0)
             [
-                SNew(SBox).IsEnabled_Lambda([&Entry] { return Entry.bEnabled; })
+                SNew(SBox).IsEnabled_Lambda([this, RegimentIndex, &Entry]
+                {
+                    const auto* Faction = RosterFaction(RegimentIndex);
+                    return Entry.bEnabled && (!Faction || Faction->Id != RegimentEraCatalog::BansrotFactionId);
+                })
                 [
                     MissionHudSlate::MakeControl(TAttribute<FText>::CreateLambda([&Entry, Number]
                     {

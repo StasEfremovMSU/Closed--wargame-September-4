@@ -29,14 +29,16 @@ enum class ERegimentAncientMaterial : uint8
 {
     Paint, Bronze, Wood, Leather, Ivory, Hide, Dark, Skin, Iron, Linen, Scarlet, Green, Navy, Tartan,
     TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, OrcSkin, ZombieSkin, RoyalAzure, RoyalViolet, Seafoam, SunYellow,
-    ElfGold, ElfMail, ElfCloth, ElfSteel, Count
+    ElfGold, ElfMail, ElfCloth, ElfSteel,
+    DemonStone, DemonScale, DemonIron, DemonTrim, DemonVelvet, DemonAmber, Count
 };
 enum class ERegimentAncientFeature : uint8
 {
     None, Driver, TowerCrew, EngineCrew, Ear, Tusk, Horse, Scythe, ThrowingArm, BowArm,
     Quiver, Greatcoat, Kilt, SlingPouch, Kabuto, Jingasa, Sode, Lamellar, Sashimono, Matchlock,
     WheelRim, WheelSpoke, MuzzleLip, DispatchSatchel, CrewSpear, Reins, BreastStrap,
-    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead, OffhandEquipment, ServiceTool, ElvenFineDetail
+    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead, OffhandEquipment, ServiceTool, ElvenFineDetail,
+    DemonHead, DemonEye, DemonCrown, DemonCape, DemonChain
 };
 enum class ERegimentAncientShield : uint8
 {
@@ -74,8 +76,17 @@ enum class ERegimentHistoricalFigure : uint8
     ElfSorceress,
     BerserkerDualSwords, BerserkerSwordShield, BerserkerDualAxes, BerserkerAxeShield, BerserkerGreatsword,
     RoyalArtilleryCrew, GraveArtilleryCrew, OrcArtilleryCrew, ElfArtilleryCrew, GraveMountedNecromancer,
-    ElfSwordMail
+    ElfSwordMail,
+    BansrotSword, BansrotChain, BansrotFlail, BansrotMarshal
 };
+
+inline bool RegimentBansrotFigure(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    return Style >= S::BansrotSword && Style <= S::BansrotMarshal;
+}
+
+FVector RegimentBansrotProxyGrip(ERegimentHistoricalFigure Style);
 
 struct FRegimentAncientPart
 {

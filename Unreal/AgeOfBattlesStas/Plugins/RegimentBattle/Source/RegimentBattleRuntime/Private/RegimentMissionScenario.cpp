@@ -38,6 +38,20 @@ battle::Pose DaykanCastingPose(const battle::MarchFortress& Fortress)
 }
 using FMissionMagicCircles = std::array<TConstArrayView<battle::MagicSchool>, TeamCount>;
 
+bool IsBansrot(const FRegimentEraFaction* Faction)
+{
+    return Faction && Faction->Id == RegimentEraCatalog::BansrotFactionId;
+}
+
+battle::BansrotProfile BansrotInfantryProfile(FName Archetype)
+{
+    if (Archetype == TEXT("bansrot_chain"))
+        return battle::BansrotProfile::Chain;
+    if (Archetype == TEXT("bansrot_flail"))
+        return battle::BansrotProfile::Flail;
+    return battle::BansrotProfile::Sword;
+}
+
 static_assert(MissionGroupsPerTeam == battle::MarchCrossings.size());
 
 battle::Vec3 RallyStation(int32 Index, int32 Team, battle::FormationFootprint Size, battle::MarchField Field)
@@ -402,10 +416,12 @@ FRegimentMissionInfantry MissionInfantry(const FRegimentEraFaction* Faction, con
         return {};
     if (Entry.bCavalry)
         return {nullptr, false, RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass, Entry.MountedProfile)};
-    if (const auto* Profile = Faction->InfantryProfiles.Find(Entry.InfantryProfile))
+    const FString ProfileId = Entry.InfantryProfile.IsEmpty() && IsBansrot(Faction)
+        ? FString(TEXT("bansrot_sword")) : Entry.InfantryProfile;
+    if (const auto* Profile = Faction->InfantryProfiles.Find(ProfileId))
     {
-        const bool bAvalanche = Faction->Id == TEXT("orcs") &&
-            Profile->Troop.ArchetypeId != FName(TEXT("orc_trolls"));
+        const bool bAvalanche = IsBansrot(Faction) ||
+            (Faction->Id == TEXT("orcs") && Profile->Troop.ArchetypeId != FName(TEXT("orc_trolls")));
         return {Profile, !bAvalanche && (Profile->bLooseOrder || (Profile->Role == ERegimentEraRole::Archers &&
             (Profile->Troop.RangedWeapon == RangedWeapon::Bow || Profile->Troop.RangedWeapon == RangedWeapon::Crossbow))),
             nullptr, bAvalanche};
@@ -944,7 +960,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         Group.commander = {uint64(RegimentSlots * MissionCommandStaffCount + GroupIndex + 1)};
 
         battle::UnitSpec Commander;
-        const bool bMountedCommander = GroupHasCavalry[GroupIndex] && Group.team != FootCommandTeam;
+        const bool bBansrotCommander = Factions && IsBansrot(Factions[Group.team]);
+        const bool bMountedCommander = GroupHasCavalry[GroupIndex] && Group.team != FootCommandTeam && !bBansrotCommander;
         Commander.id = {RegimentSlots * UnitIdStride + uint64(GroupIndex + 1)};
         Commander.independent_team = Group.team;
         const battle::FormationFootprint CommanderSize = bMountedCommander
@@ -964,6 +981,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         Commander.health = 22.f;
         Commander.speed = bMountedCommander ? 6.4f : 4.3f;
         Commander.weapon.damage = 3.f;
+        if (bBansrotCommander)
+            battle::ApplyBansrotTraits(Commander, battle::BansrotProfile::Sword);
         Scenario.units.push_back(Commander);
         Deployed.push_back({Commander.pose, CommanderSize});
         Scenario.officers.push_back({Group.commander, Commander.id, 1, .8f, .85f, .8f, 15.f});
@@ -1022,7 +1041,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
 
         battle::UnitSpec General;
         const bool bOrcGeneral = (OrcCommandTeams & (1u << Team)) != 0;
-        const bool bMountedGeneral = Team != FootCommandTeam && !bOrcGeneral;
+        const bool bBansrotGeneral = Factions && IsBansrot(Factions[Team]);
+        const bool bMountedGeneral = Team != FootCommandTeam && !bOrcGeneral && !bBansrotGeneral;
         General.id = {RegimentSlots * UnitIdStride + uint64(GroupCount + Team + 1)};
         General.independent_team = Team;
         General.troop = bMountedGeneral ? battle::UnitTroop::Mounted : battle::UnitTroop::Infantry;
@@ -1039,6 +1059,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             General.weapon.range = 2.15f;
             General.d20 = battle::D20Profile{6, 16, 12};
         }
+        if (bBansrotGeneral)
+            battle::ApplyBansrotTraits(General, battle::BansrotProfile::Sword);
         auto Rear = *ArmyRear[Team];
         const float Direction = FacesEast(Team) ? 1.f : -1.f;
         Rear.yaw = FacesEast(Team) ? 0.f : battle::Pi;
@@ -1221,7 +1243,9 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
                 Unit.independent_team = Team;
                 Unit.pose = *Pose;
                 Unit.name = TCHAR_TO_UTF8(*Profile->Name.ToString());
-                if (Profile->School == battle::MagicSchool::None)
+                if (Entry.Kind == EMissionIndividualKind::BansrotMarshal)
+                    battle::ApplyBansrotTraits(Unit, battle::BansrotProfile::Marshal);
+                else if (Profile->School == battle::MagicSchool::None)
                 {
                     const bool bTroll = Entry.Kind == EMissionIndividualKind::Troll;
                     if (bTroll)
@@ -1276,6 +1300,7 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     auto& Fortress = Scenario.fortress.emplace(battle::MarchFortressLayout(Preset.Field, Preset.Terrain));
     const bool bPalaepaphos = Preset.Terrain == battle::MarchTerrain::Palaepaphos;
     const bool bDaykan = Fortress.castle_town;
+    const bool bBansrotDefenders = IsBansrot(&Defenders);
     Fortress.defending_team = DefendingTeam;
     Scenario.siege_segments = battle::MarchFortressSegments(Fortress);
     struct FWallFace
@@ -1329,6 +1354,8 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         const auto* PlatformTroop = RegimentEraCatalog::PlatformTroop(Defenders, Platform);
         if (Platform != battle::BattlePlatform::None && !PlatformTroop)
             return;
+        if (bBansrotDefenders)
+            BowmanCount = 0;
         auto* Reserve = SourceGroup > 0 ? &Reserves[SourceGroup - 1] : nullptr;
         if (Reserve)
         {
@@ -1378,6 +1405,8 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
             Unit.speed = Troop.Speed;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
+            if (bBansrotDefenders)
+                battle::ApplyBansrotTraits(Unit, battle::BansrotProfile::Sword);
             Scenario.units.push_back(Unit);
         }
     };
@@ -1706,8 +1735,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     const bool bDefendingCrest = Preset.Objective.Goal == EMissionGoal::HillDefense;
     const bool bSinenaBridge = Preset.Terrain == battle::MarchTerrain::SinenaBridge;
     const bool bFirstEncounter = Preset.Id == MissionFirstEncounterId;
-    // Story episodes specify their own casters, including the bridge illusionist and zombie leaders.
-    const bool bStoryCasters = RegimentMergon::FindEpisode(Preset.Id) != nullptr;
+    // Authored magical battles specify their own casters.
+    const bool bStoryCasters = RegimentMergon::FindEpisode(Preset.Id) != nullptr || Preset.Id == MissionBansrotId;
     const auto BlueLead = std::ranges::find(Opening, 0, &battle::MarchRegiment::team);
     const bool bFortress = battle::MarchHasFortress(Preset.Terrain);
     const auto Defender = FortressDefendingTeam(Preset);
@@ -1867,7 +1896,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 RegimentEraCatalog::RangedTroop(Faction, Entry.RangedClass),
                 RegimentEraCatalog::PlatformTroop(Faction, Entry.Platform),
                 InfantrySetup[Slot].Profile};
-            if (!Troops.Mounted || !Troops.Ranged)
+            if (IsBansrot(&Faction) ? Entry.bCavalry : (!Troops.Mounted || !Troops.Ranged))
                 return {};
             if (!Entry.InfantryProfile.IsEmpty() && !Troops.Infantry)
                 return {};
@@ -1969,7 +1998,13 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 Unit.raiseable_skeleton = !Preset.Roster[Slot].HasZombieNecromancer();
             }
             if (bStaff)
+            {
+                if (IsBansrot(Troops.Faction))
+                    battle::ApplyBansrotTraits(Unit, battle::BansrotProfile::Sword);
                 continue;
+            }
+            Unit.royal_heavy_knight = bMagicalMedieval && Troops.Faction->Id == TEXT("humans") &&
+                Unit.cavalry == battle::CavalryClass::Heavy;
             Unit.ranged_weapon = Troop.RangedWeapon;
             Unit.ammunition = Troop.Ammunition;
             if (Unit.platform == battle::BattlePlatform::Catapult && Preset.HistoricalIdentity == MissionPalaepaphosId)
@@ -1984,6 +2019,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             if (Unit.platform == battle::BattlePlatform::Catapult && Preset.HistoricalIdentity == MissionDaykanId)
                 Unit.weapon.range = battle::CastleTownCatapultRange;
             Unit.d20 = Troop.D20;
+            if (IsBansrot(Troops.Faction))
+                battle::ApplyBansrotTraits(Unit, BansrotInfantryProfile(Troop.ArchetypeId));
             if (Roster[Slot].InfantryProfile == TEXT("berserker_dual_axes"))
                 Unit.equipment.push_back(battle::PairedAxesEquipmentId);
             if (bMagicalMedieval && Roster[Slot].IsTrollCompany())

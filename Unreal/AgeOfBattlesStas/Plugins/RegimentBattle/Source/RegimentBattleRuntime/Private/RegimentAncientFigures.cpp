@@ -1327,15 +1327,19 @@ constexpr FFantasyVariant FantasyVariants[] = {
     {TEXT("orc_artillery_crew"), FantasyFigure::OrcArtilleryCrew, FantasyFigure::OrcSword, FFantasyRole::Sword},
     {TEXT("elf_artillery_crew"), FantasyFigure::ElfArtilleryCrew, FantasyFigure::ElfSword, FFantasyRole::Sword},
     {TEXT("undead_mounted_necromancer"), FantasyFigure::GraveMountedNecromancer, FantasyFigure::GraveSword, FFantasyRole::Rider},
-    {nullptr, FantasyFigure::ElfSwordMail, FantasyFigure::ElfSword, FFantasyRole::Sword}
+    {nullptr, FantasyFigure::ElfSwordMail, FantasyFigure::ElfSword, FFantasyRole::Sword},
+    {TEXT("bansrot_sword"), FantasyFigure::BansrotSword, FantasyFigure::BansrotSword, FFantasyRole::Sword},
+    {TEXT("bansrot_chain"), FantasyFigure::BansrotChain, FantasyFigure::BansrotSword, FFantasyRole::Sword},
+    {TEXT("bansrot_flail"), FantasyFigure::BansrotFlail, FantasyFigure::BansrotSword, FFantasyRole::Sword},
+    {nullptr, FantasyFigure::BansrotMarshal, FantasyFigure::BansrotSword, FFantasyRole::Troll}
 };
 
 constexpr int32 FirstFantasyVariant = int32(FantasyFigure::CrownCrossbow);
-static_assert(UE_ARRAY_COUNT(FantasyVariants) == int32(FantasyFigure::ElfSwordMail) + 1 - FirstFantasyVariant);
+static_assert(UE_ARRAY_COUNT(FantasyVariants) == int32(FantasyFigure::BansrotMarshal) + 1 - FirstFantasyVariant);
 
 bool IsFantasyFigure(FantasyFigure Style)
 {
-    return Style >= FantasyFigure::CrownSword && Style <= FantasyFigure::ElfSwordMail;
+    return Style >= FantasyFigure::CrownSword && Style <= FantasyFigure::BansrotMarshal;
 }
 
 bool IsMercenaryOrCrew(FantasyFigure Style)
@@ -1382,11 +1386,14 @@ FantasyFigure FantasyArmy(FStringView Faction)
     if (Faction == TEXT("undead")) return FantasyFigure::GraveSword;
     if (Faction == TEXT("orcs")) return FantasyFigure::OrcSword;
     if (Faction == TEXT("elves")) return FantasyFigure::ElfSword;
+    if (Faction == TEXT("bansrot")) return FantasyFigure::BansrotSword;
     return FantasyFigure::None;
 }
 
 FantasyFigure FantasyStyle(FantasyFigure Army, FFantasyRole Role)
 {
+    if (Army == FantasyFigure::BansrotSword)
+        return Role == FFantasyRole::Rider ? FantasyFigure::None : Army;
     return Army == FantasyFigure::None ? Army : FantasyFigure(uint8(Army) + uint8(Role));
 }
 
@@ -1408,6 +1415,16 @@ FantasyFigure FantasyProfile(FStringView Profile)
     if (Profile.EndsWith(TEXT("_swords"))) return Army;
     return FantasyFigure::None;
 }
+}
+
+FVector RegimentBansrotProxyGrip(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    if (Style == S::BansrotMarshal)
+        return FVector(26, 44, 99);
+    if (Style == S::BansrotFlail)
+        return FVector(30, 43, 102);
+    return FVector(22, 38, Style == S::BansrotChain ? 84. : 90.);
 }
 
 ERegimentHistoricalFigure RegimentFantasyMageStyle(FStringView Faction, battle::MagicSchool School)
@@ -1512,6 +1529,14 @@ ERegimentHistoricalFigure RegimentHistoricalStyle(ERegimentHistoricalFigure Prof
     const bool bNapoleonic = Era == TEXT("napoleonic");
     if (Era == TEXT("magical_medieval"))
     {
+        switch (Unit.bansrot)
+        {
+        case battle::BansrotProfile::Sword: return S::BansrotSword;
+        case battle::BansrotProfile::Chain: return S::BansrotChain;
+        case battle::BansrotProfile::Flail: return S::BansrotFlail;
+        case battle::BansrotProfile::Marshal: return S::BansrotMarshal;
+        default: break;
+        }
         // A hired fighter keeps the selected kit in any army.
         if (!bMounted && Profile >= S::BerserkerDualSwords && Profile <= S::BerserkerGreatsword)
             return Profile;
@@ -1687,7 +1712,7 @@ TOptional<ERegimentAncientShield> RegimentHistoricalShield(ERegimentHistoricalFi
 {
     using S = ERegimentHistoricalFigure;
     using H = ERegimentAncientShield;
-    if (IsMercenaryOrCrew(Style) || Style == S::GraveMountedNecromancer) return {}; // Their equipment follows the forearm.
+    if (IsMercenaryOrCrew(Style) || Style == S::GraveMountedNecromancer || RegimentBansrotFigure(Style)) return {};
     if (IsFantasyFigure(Style))
     {
         const auto Role = FantasyRole(Style);
@@ -2549,9 +2574,12 @@ FRegimentAncientFigure MercenaryOrCrewDress(FantasyFigure Style, bool bProxy)
     return Model;
 }
 
+#include "RegimentBansrotFigures.inl"
+
 FRegimentAncientFigure FantasyDress(FantasyFigure Style, bool bProxy)
 {
     if (IsMercenaryOrCrew(Style)) return MercenaryOrCrewDress(Style, bProxy);
+    if (RegimentBansrotFigure(Style)) return BansrotDress(Style, bProxy);
     const auto Role = FantasyRole(Style);
     switch (FantasyFigureArmy(Style))
     {
@@ -2900,7 +2928,8 @@ bool RegimentHistoricalHasCustomFace(ERegimentHistoricalFigure Dress)
     if (!IsFantasyFigure(Dress))
         return false;
     const auto Army = FantasyFigureArmy(Dress);
-    return Army == S::GraveSword || Army == S::OrcSword || Dress == S::ElfSorceress || IsMercenaryOrCrew(Dress);
+    return Army == S::GraveSword || Army == S::OrcSword || Dress == S::ElfSorceress ||
+        IsMercenaryOrCrew(Dress) || RegimentBansrotFigure(Dress);
 }
 
 bool RegimentOrcSkinFigure(ERegimentHistoricalFigure Style)
@@ -3127,7 +3156,8 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     if (Model.Parts.IsEmpty() && !Hold)
         return Model;
     Model.bSimplified = true;
-    if (RegimentCrawlingZombie(Style) || Style == S::ElfSorceress || Style == S::OrcTroll || IsMercenaryOrCrew(Style))
+    if (RegimentCrawlingZombie(Style) || Style == S::ElfSorceress || Style == S::OrcTroll ||
+        IsMercenaryOrCrew(Style) || RegimentBansrotFigure(Style))
         return Model;
     const bool bElf = bFantasy && FantasyFigureArmy(Style) == S::ElfSword;
     const bool bMounted = !bDismounted && IsHistoricalRider(Style);
@@ -3303,7 +3333,7 @@ FRegimentAncientFigure BuildRegimentAncientMusicianProxy(ERegimentHistoricalFigu
 
 bool RegimentUsesStyledFallen(ERegimentHistoricalFigure Style)
 {
-    return RegimentFantasyMageFigure(Style) || (IsFantasyFigure(Style) &&
+    return RegimentBansrotFigure(Style) || RegimentFantasyMageFigure(Style) || (IsFantasyFigure(Style) &&
         FantasyFigureArmy(Style) == FantasyFigure::GraveSword);
 }
 
@@ -3535,6 +3565,8 @@ FRegimentAncientFigure BuildRegimentFantasyWeapon(ERegimentHistoricalFigure Styl
 {
     using S = ERegimentHistoricalFigure;
     FRegimentAncientFigure Model;
+    if (RegimentBansrotFigure(Style))
+        return BansrotWeapon(Style);
     if (!IsFantasyFigure(Style))
         return Model;
     if (IsMercenaryOrCrew(Style))
@@ -3796,6 +3828,8 @@ FRegimentAncientFigure BuildRegimentLooseWeapon(battle::RangedWeapon Weapon)
 
 double RegimentHistoricalFigureStature(ERegimentHistoricalFigure Style)
 {
+    if (Style == ERegimentHistoricalFigure::BansrotMarshal)
+        return 2.1;
     if (Style == ERegimentHistoricalFigure::OrcChief)
         return 1.22;
     if (Style != ERegimentHistoricalFigure::OrcTroll)
@@ -4039,7 +4073,9 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
         FColor(37, 51, 95), FColor(44, 77, 78), FColor(119, 53, 42), FColor(189, 121, 56),
         FColor(109, 106, 98), FColor(177, 130, 72), FColor(110, 62, 34), FColor(143, 72, 38),
         FColor(162, 153, 138), FColor(159, 130, 84), FColor(116, 145, 78), FColor(174, 169, 174), FColor(34, 111, 173), FColor(122, 66, 156), FColor(103, 180, 174), FColor(248, 204, 37),
-        FColor(207, 165, 92), FColor(141, 139, 131), FColor(175, 93, 52), FColor(201, 203, 208)};
+        FColor(207, 165, 92), FColor(141, 139, 131), FColor(175, 93, 52), FColor(201, 203, 208),
+        FColor(179, 177, 152), FColor(100, 105, 88), FColor(55, 53, 51), FColor(156, 118, 63),
+        FColor(98, 36, 44), FColor(255, 164, 41)};
     static_assert(UE_ARRAY_COUNT(Colors) == int32(M::Count));
     const auto BuildDescription = [&](FMeshDescription& Description, bool bSimplified, bool bCreateMaterials)
     {
@@ -4078,7 +4114,8 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
                         if (Palette)
                         {
                             Palette->SetVectorParameterValue(TEXT("Color"), Figure.bFaded ? Color.Desaturate(.38f) * .78f : Color);
-                            Palette->SetScalarParameterValue(TEXT("Roughness"), .88f);
+                            const bool bDemonMetal = Part.Material == M::DemonIron || Part.Material == M::DemonTrim;
+                            Palette->SetScalarParameterValue(TEXT("Roughness"), bDemonMetal ? .54f : .88f);
                         }
                         Material = Palette;
                     }

@@ -37,6 +37,7 @@ enum class HeroEra : uint8_t {
     None, Ancient, HighMedieval, LateMedieval, Renaissance, Sengoku, NorthernWar, Napoleonic, Magic
 };
 enum class MonsterKind : uint8_t { None, Troll, SiegeLizard, Dragon };
+enum class BansrotProfile : uint8_t { None, Sword, Chain, Flail, Marshal };
 enum class FieldGunClass : uint8_t { Heavy, Light };
 constexpr bool IsSiegeEngine(BattlePlatform platform) {
     return platform == BattlePlatform::Catapult || platform == BattlePlatform::Ballista ||
@@ -83,6 +84,8 @@ struct UnitSpec {
     uint8_t dragon_body_wound_limit{}; // Zero means ordinary health without a dragon wound table.
     MonsterKind monster_kind{};
     bool orc_chief{}, orc{}, pikeman{};
+    BansrotProfile bansrot{};
+    bool royal_heavy_knight{};
 };
 constexpr MonsterKind EffectiveMonsterKind(const UnitSpec &unit) {
     // Scenarios saved before monster kinds identified dragons through their wound table.

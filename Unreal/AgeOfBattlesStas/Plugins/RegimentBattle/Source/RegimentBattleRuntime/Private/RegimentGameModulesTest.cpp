@@ -41,7 +41,7 @@ bool FRegimentGameModuleCatalogTest::RunTest(const FString& Parameters)
         TEXT("ancient"), TEXT("high_medieval"), TEXT("late_medieval"), TEXT("renaissance"),
         TEXT("sengoku"), TEXT("great_northern_war"), TEXT("napoleonic"), TEXT("magical_medieval"),
     };
-    constexpr int32 FactionCounts[] = {13, 14, 11, 10, 8, 5, 9, 4};
+    constexpr int32 FactionCounts[] = {13, 14, 11, 10, 8, 5, 9, 5};
     TestEqual(TEXT("The seven historical modules and the magic module appear"), Modules.Num(), int32(UE_ARRAY_COUNT(Ids)));
     for (int32 Index = 0; Index < FMath::Min(Modules.Num(), int32(UE_ARRAY_COUNT(Ids))); ++Index)
     {
@@ -527,6 +527,7 @@ bool FRegimentMagicMissionsTest::RunTest(const FString&)
     const auto* Era = RegimentEraCatalog::Find(EraId);
     if (!TestNotNull(TEXT("The magical medieval catalog loads"), Era))
         return false;
+    TestNotNull(TEXT("Bansrot is selectable"), RegimentEraCatalog::FindFaction(*Era, TEXT("bansrot")));
     struct FRosterSize
     {
         const TCHAR* FactionId;

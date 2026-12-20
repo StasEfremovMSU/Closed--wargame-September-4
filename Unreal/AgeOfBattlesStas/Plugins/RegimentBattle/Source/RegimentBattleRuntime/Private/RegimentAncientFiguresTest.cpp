@@ -1476,4 +1476,59 @@ bool FRegimentElvenKitTest::RunTest(const FString&)
     TestTrue(TEXT("Leaf shield builds with no team-paint overlay"), Mesh && PaintSlot == INDEX_NONE);
     return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBansrotKitTest, "RegimentBattle.Presentation.BansrotKit",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentBansrotKitTest::RunTest(const FString&)
+{
+    using S = ERegimentHistoricalFigure;
+    using F = ERegimentAncientFeature;
+    using A = ERegimentFigureAnchor;
+    constexpr auto Era = TEXT("magical_medieval");
+    constexpr auto Faction = TEXT("bansrot");
+    battle::UnitSpec Soldier;
+    TestTrue(TEXT("A Bansrot officer uses the demon sword outfit"),
+        RegimentHistoricalOfficerStyle(Faction, Soldier, Era, true) == S::BansrotSword);
+    TestTrue(TEXT("A Bansrot recruit defaults to the demon sword outfit"),
+        RegimentHistoricalStyle(S::None, Faction, Soldier, Era) == S::BansrotSword);
+    TestTrue(TEXT("Sword roster style resolves to its Bansrot outfit"),
+        RegimentHistoricalProfile(TEXT("bansrot_sword")) == S::BansrotSword);
+    TestTrue(TEXT("Chain roster style resolves to its Bansrot outfit"),
+        RegimentHistoricalProfile(TEXT("bansrot_chain")) == S::BansrotChain);
+    TestTrue(TEXT("Flail roster style resolves to its Bansrot outfit"),
+        RegimentHistoricalProfile(TEXT("bansrot_flail")) == S::BansrotFlail);
+    Soldier.bansrot = battle::BansrotProfile::Marshal;
+    TestTrue(TEXT("The marshal resolves from its independent unit profile"),
+        RegimentHistoricalStyle(S::None, Faction, Soldier, Era) == S::BansrotMarshal);
+
+    const S Styles[] = {S::BansrotSword, S::BansrotChain, S::BansrotFlail, S::BansrotMarshal};
+    const int32 Heads[] = {1, 3, 2, 3};
+    const int32 Eyes[] = {6, 6, 4, 13};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Styles); ++Index)
+    {
+        const auto Style = Styles[Index];
+        const auto Outfit = BuildRegimentHistoricalDress(Style);
+        const auto Proxy = BuildRegimentHistoricalProxy(Style);
+        const auto Weapon = BuildRegimentFantasyWeapon(Style);
+        TestEqual(TEXT("The rich figure has the portrait's head arrangement"), Outfit.Count(F::DemonHead), Heads[Index]);
+        TestEqual(TEXT("The proxy retains all heads"), Proxy.Count(F::DemonHead), Heads[Index]);
+        TestEqual(TEXT("The proxy retains the amber eyes"), Proxy.Count(F::DemonEye), Eyes[Index]);
+        TestTrue(TEXT("The left animated forearm carries the buckler"),
+            RegimentHistoricalDressSegment(Outfit, A::LeftForearm).Count(F::OffhandEquipment) > 0);
+        TestTrue(TEXT("The right hand has a corresponding weapon model"), Weapon.Bounds.IsValid != 0);
+        TestTrue(TEXT("The demon head replaces the stock face"), RegimentHistoricalHasCustomFace(Style));
+        TestTrue(TEXT("The distant figure includes feet at ground level"), FMath::Abs(Proxy.Bounds.Min.Z) < 3.);
+    }
+    const auto Marshal = BuildRegimentHistoricalProxy(S::BansrotMarshal);
+    TestTrue(TEXT("The marshal has a crown, cape and commanding height"),
+        Marshal.Count(F::DemonCape) > 0 && Marshal.Count(F::DemonCrown) > 0 &&
+        Marshal.Bounds.Max.Z * RegimentHistoricalFigureStature(S::BansrotMarshal) > 350.);
+    TestTrue(TEXT("The hooked chain hangs farther than the flail chain"),
+        BuildRegimentFantasyWeapon(S::BansrotChain).Count(F::DemonChain) >
+        BuildRegimentFantasyWeapon(S::BansrotFlail).Count(F::DemonChain));
+    TestTrue(TEXT("The marshal carries the longest sword"),
+        BuildRegimentFantasyWeapon(S::BansrotMarshal).Bounds.GetSize().Z >
+        BuildRegimentFantasyWeapon(S::BansrotSword).Bounds.GetSize().Z);
+    return !HasAnyErrors();
+}
 #endif

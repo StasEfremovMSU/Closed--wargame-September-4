@@ -11,6 +11,10 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
+THIRD_PARTY_INCLUDES_START
+#include "battle/Combat.h"
+THIRD_PARTY_INCLUDES_END
+
 #include <type_traits>
 
 DEFINE_LOG_CATEGORY_STATIC(LogRegimentEraCatalog, Log, All);
@@ -690,6 +694,37 @@ bool ReadFactions(const FManifestObject& Root, const TMap<FString, FRegimentEraT
     return true;
 }
 
+void AddBansrotFaction(FRegimentEraDefinition& Era)
+{
+    if (Era.Id != MagicalMedievalEraId || FindFaction(Era, BansrotFactionId))
+        return;
+
+    using Profile = battle::BansrotProfile;
+    FRegimentEraFaction Faction;
+    Faction.Id = BansrotFactionId;
+    Faction.Name = TEXT("Демоны Бансрота Проклятого");
+    Faction.Heraldry = FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("82292A")));
+    const auto AddInfantry = [&Faction](const TCHAR* Id, const TCHAR* Name, const TCHAR* Description, Profile Kind)
+    {
+        battle::UnitSpec Unit;
+        battle::ApplyBansrotTraits(Unit, Kind);
+        auto& Troop = Faction.InfantryProfiles.Add(Id).Troop;
+        Troop.ArchetypeId = FName(Id);
+        Troop.Name = Name;
+        Troop.Description = Description;
+        Troop.Health = Unit.health;
+        Troop.Speed = Unit.speed;
+        Troop.Armour = Unit.armour;
+        Troop.Weapon = Unit.weapon;
+        Troop.D20 = Unit.d20;
+    };
+    AddInfantry(TEXT("bansrot_sword"), TEXT("Многоглазые"), TEXT("Мечники атакуют широким строем."), Profile::Sword);
+    AddInfantry(TEXT("bansrot_chain"), TEXT("Сросшиеся"), TEXT("Бойцы с боевыми цепями."), Profile::Chain);
+    AddInfantry(TEXT("bansrot_flail"), TEXT("Двуликие"), TEXT("Бойцы с двуручными цепами."), Profile::Flail);
+    Faction.Troops[int32(ERegimentEraRole::Swords)] = Faction.InfantryProfiles.FindChecked(TEXT("bansrot_sword")).Troop;
+    Era.Factions.Add(MoveTemp(Faction));
+}
+
 bool ReadMissionSide(const FManifestObject& Mission, const TCHAR* Key, int32 FirstSlot,
     const FRegimentEraFaction& Faction, FMissionRoster& Roster, TArray<FVector2f>& Positions)
 {
@@ -759,6 +794,8 @@ bool ReadMissionSide(const FManifestObject& Mission, const TCHAR* Key, int32 Fir
         Entry.StartX = Position.X;
         Entry.StartY = Position.Y;
         Entry.bCavalry = Entry.Mounted > 0;
+        if (Faction.Id == BansrotFactionId && Entry.bCavalry)
+            return Data.Invalid(TEXT("mounted"), TEXT("this faction only fields melee infantry"));
         if (Data.Json.HasField(TEXT("mounted_profile")))
         {
             if (!Data.Id(TEXT("mounted_profile"), Entry.MountedProfile))
@@ -890,6 +927,8 @@ const FRegimentEraFaction* RegimentEraCatalog::FindFaction(const FRegimentEraDef
 const FRegimentEraTroop* RegimentEraCatalog::MountedTroop(const FRegimentEraFaction& Faction, ERegimentMountClass Class,
     const FString& Profile)
 {
+    if (Faction.Id == BansrotFactionId)
+        return nullptr;
     if (!Profile.IsEmpty())
         return Faction.MountedProfiles.Find(Profile);
     const auto& Default = Faction.Troops[int32(ERegimentEraRole::Mounted)];
@@ -904,6 +943,8 @@ const FRegimentEraTroop* RegimentEraCatalog::MountedTroop(const FRegimentEraFact
 
 const FRegimentEraTroop* RegimentEraCatalog::RangedTroop(const FRegimentEraFaction& Faction, ERegimentRangedClass Class)
 {
+    if (Faction.Id == BansrotFactionId)
+        return nullptr;
     const auto& Default = Faction.Troops[int32(ERegimentEraRole::Archers)];
     if (Class == ERegimentRangedClass::FactionDefault)
         return &Default;
@@ -964,8 +1005,11 @@ bool RegimentEraCatalog::Parse(FStringView Json, FRegimentEraDefinition& Out, FT
         !Root.Integer(TEXT("version"), 1, MAX_int32, Era.Version) ||
         !ReadRules(Root, Era) ||
         !ReadArchetypes(Root, Archetypes) ||
-        !ReadFactions(Root, Archetypes, Era) ||
-        !ReadMission(Root, Era))
+        !ReadFactions(Root, Archetypes, Era))
+        return false;
+
+    AddBansrotFaction(Era);
+    if (!ReadMission(Root, Era))
         return false;
 
     Out = MoveTemp(Era);
