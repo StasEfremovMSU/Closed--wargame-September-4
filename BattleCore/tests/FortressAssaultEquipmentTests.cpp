@@ -619,6 +619,22 @@ TEST_CASE("fortress.equipment_reinforcements a distant company advances when bot
     CHECK(order->point.x >= rear.x + 15.f);
     CHECK(order->point.x <= rear.x + 24.f);
     CHECK(std::abs(order->point.y - rear.y) <= 5.f);
+
+    // At the last feeder post, the full primary queue should leave the
+    // company in place until a shoulder opens.
+    auto &rear_company = *FindRegiment(world, {3});
+    rear_company.order = *order;
+    rear_company.pose.position.x = ram_point.x - 26.f - .5f * size.depth_m;
+    rear_company.order->point = rear_company.pose.position;
+    rear_company.order->status = OrderStatus::Completed;
+    std::erase_if(world.pending_orders, [&](const Order &pending) {
+        return pending.recipient == rear_company.id;
+    });
+    world.tick = 14;
+    PlanFortressAssault(world, nav);
+    CHECK(std::ranges::none_of(world.pending_orders, [&](const Order &pending) {
+        return pending.recipient == rear_company.id;
+    }));
 }
 
 TEST_CASE("fortress.equipment_reinforcements a rear file advances from its old post to a busy breach") {
