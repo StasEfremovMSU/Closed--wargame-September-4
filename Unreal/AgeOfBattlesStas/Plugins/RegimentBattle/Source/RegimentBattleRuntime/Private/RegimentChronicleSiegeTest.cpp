@@ -449,6 +449,189 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         for (size_t Seat = 0; Seat < 4; ++Seat)
             Tracks[Index].FirstPassengers.Add(World.siege_towers[Index].passengers[Seat].value);
 
+    const auto GroundDistance = [](Vec3 A, Vec3 B)
+    {
+        const auto Delta = A - B;
+        return FMath::Sqrt(Delta.x * Delta.x + Delta.y * Delta.y);
+    };
+    const auto InsideOuterCurtain = [&](Vec3 Point) { return InDaykanOuterCurtain(Fort, Point, 0.2f); };
+    const auto Foot = [](const UnitState& Unit)
+    {
+        return Unit.alive && Unit.speed > 0.f && Unit.troop != UnitTroop::Mounted &&
+            Unit.platform == BattlePlatform::None && EffectiveMonsterKind(Unit) == MonsterKind::None;
+    };
+    std::vector<Vec3> Gates;
+    for (uint32 Id = 1; Id <= World.siege_segments.size(); ++Id)
+        if (World.scenario.siege_segments[Id - 1].kind != SiegeSegmentKind::Wall)
+            Gates.push_back(SiegeSegmentAimPoint(World, Id));
+
+    std::vector<Vec3> Equipment;
+    for (const auto& Device : World.siege_equipment)
+        Equipment.push_back(Device.pose.position);
+    for (const auto& Tower : World.siege_towers)
+        Equipment.push_back(Tower.pose.position);
+
+    struct FStartingFootman
+    {
+        UnitId Id;
+        Vec3 Start;
+    };
+    struct FRearCompany
+    {
+        Vec3 Equipment;
+        Vec3 Gate;
+        std::vector<FStartingFootman> Footmen;
+        bool Entered = false;
+        bool Moved = false;
+        bool ApproachedEquipment = false;
+        bool ApproachedGate = false;
+        bool ApproachedBreach = false;
+    };
+    TSet<uint64> Officers;
+    for (const auto& Officer : World.officers)
+        Officers.Add(Officer.unit.value);
+    std::vector<FRearCompany> RearCompanies;
+    for (const auto& Regiment : World.regiments)
+    {
+        if (!IsSiegeAttacker(World, Regiment.team) || Regiment.speed <= 0.f || Equipment.empty() || Gates.empty())
+            continue;
+        const auto Start = Regiment.pose.position;
+        const auto NearestEquipment = *std::ranges::min_element(Equipment, {}, [&](Vec3 Point)
+        {
+            return GroundDistance(Start, Point);
+        });
+        const auto NearestGate = *std::ranges::min_element(Gates, {}, [&](Vec3 Point)
+        {
+            return GroundDistance(Start, Point);
+        });
+        if (InsideOuterCurtain(Start) ||
+            FMath::Min(GroundDistance(Start, NearestEquipment), GroundDistance(Start, NearestGate)) < 25.f)
+            continue;
+        FRearCompany Company{NearestEquipment, NearestGate, {}};
+        for (const auto Id : Regiment.units)
+        {
+            const auto* Unit = FindUnit(World, Id);
+            if (Unit && Foot(*Unit) && !Officers.Contains(Id.value) && !InsideOuterCurtain(Unit->pose.position))
+                Company.Footmen.push_back({Id, Unit->pose.position});
+        }
+        if (Company.Footmen.size() > Regiment.units.size() / 2)
+            RearCompanies.push_back(std::move(Company));
+    }
+
+    std::vector<FStartingFootman> DeckGarrison;
+    for (const auto& Unit : World.units)
+        if (Unit.pose.position.z > Fort.center.z + 1.f && Foot(Unit) && !Officers.Contains(Unit.id.value) &&
+            UnitTeam(World, Unit) == Fort.defending_team && CanStandOnFortressDeck(World, Unit.pose.position))
+            DeckGarrison.push_back({Unit.id, Unit.pose.position});
+
+    enum class EThreat { Gate, Ladder, Tower };
+    struct FDeckThreat
+    {
+        Vec3 Point;
+        EThreat Kind;
+    };
+    TSet<uint64> RelievedGarrison;
+    TSet<uint64> GateRelief;
+    TSet<uint64> LadderRelief;
+    TSet<uint64> TowerRelief;
+    const auto SampleMovement = [&]()
+    {
+        std::vector<Vec3> Breaches;
+        for (uint32 Id = 1; Id <= World.siege_segments.size(); ++Id)
+            if (!SiegeSegmentIntact(World, Id))
+                Breaches.push_back(SiegeSegmentAimPoint(World, Id));
+
+        for (auto& Company : RearCompanies)
+        {
+            if (Company.Entered)
+                continue;
+            size_t Moved = 0, EquipmentApproaches = 0, GateApproaches = 0;
+            std::vector<size_t> BreachApproaches(Breaches.size());
+            for (const auto& Footman : Company.Footmen)
+            {
+                const auto* Unit = FindUnit(World, Footman.Id);
+                if (!Unit || !Unit->alive)
+                    continue;
+                const auto Point = Unit->pose.position;
+                if (InsideOuterCurtain(Point) ||
+                    (Point.z > Fort.center.z + 1.f && CanStandOnFortressDeck(World, Point)))
+                {
+                    Company.Entered = true;
+                    break;
+                }
+                Moved += GroundDistance(Footman.Start, Point) >= 10.f;
+                const auto Approached = [&](Vec3 Target)
+                {
+                    return GroundDistance(Footman.Start, Target) - GroundDistance(Point, Target) >= 10.f;
+                };
+                EquipmentApproaches += Approached(Company.Equipment);
+                GateApproaches += Approached(Company.Gate);
+                for (size_t Index = 0; Index < Breaches.size(); ++Index)
+                    BreachApproaches[Index] += Approached(Breaches[Index]);
+            }
+            if (Company.Entered)
+                continue;
+            const auto HalfCompany = Company.Footmen.size() / 2;
+            Company.Moved |= Moved > HalfCompany;
+            Company.ApproachedEquipment |= EquipmentApproaches > HalfCompany;
+            Company.ApproachedGate |= GateApproaches > HalfCompany;
+            Company.ApproachedBreach |= std::ranges::any_of(BreachApproaches, [&](size_t Count) { return Count > HalfCompany; });
+        }
+
+        std::vector<FDeckThreat> Threats;
+        for (const auto& Gate : Gates)
+        {
+            const bool UnderAttack = std::ranges::any_of(World.units, [&](const UnitState& Unit)
+            {
+                return Unit.alive && GroundDistance(Unit.pose.position, Gate) <= 10.f &&
+                    IsSiegeAttacker(World, UnitTeam(World, Unit));
+            });
+            if (UnderAttack)
+            {
+                auto Point = Gate;
+                Point.z = Fort.center.z + MarchFortressGateWalkHeight(Fort);
+                Threats.push_back({Point, EThreat::Gate});
+            }
+        }
+        for (const auto& Device : World.siege_equipment)
+            if (Device.kind == SiegeEquipmentKind::Ladder && Device.phase == SiegeEquipmentPhase::Emplaced &&
+                (Device.outer_landing || SiegeSegmentIntact(World, Device.siege_segment)))
+            {
+                const auto Top = Device.pose.position + Forward(Device.pose.yaw) * SiegeExteriorLadderRunM +
+                    Vec3{0.f, 0.f, Fort.walk_height};
+                Threats.push_back({Device.outer_landing.value_or(Top), EThreat::Ladder});
+            }
+        for (const auto& Tower : World.siege_towers)
+            if (Tower.phase == SiegeTowerPhase::Deployed)
+                Threats.push_back({Tower.landing, EThreat::Tower});
+
+        for (const auto& Guard : DeckGarrison)
+        {
+            const auto* Unit = FindUnit(World, Guard.Id);
+            if (!Unit || !Foot(*Unit) || Unit->fortress_descending || Unit->jump_started_tick)
+                continue;
+            const auto Point = Unit->pose.position;
+            if (Point.z <= Fort.center.z + 1.f || GroundDistance(Guard.Start, Point) < 5.f ||
+                !CanStandOnFortressDeck(World, Point))
+                continue;
+            for (const auto& Threat : Threats)
+            {
+                const float InitialDistance = GroundDistance(Guard.Start, Threat.Point);
+                const float CurrentDistance = GroundDistance(Point, Threat.Point);
+                if (InitialDistance < 12.f || CurrentDistance > 7.f || InitialDistance - CurrentDistance < 5.f ||
+                    FMath::Abs(Point.z - Threat.Point.z) > 2.f)
+                    continue;
+                RelievedGarrison.Add(Guard.Id.value);
+                switch (Threat.Kind)
+                {
+                case EThreat::Gate: GateRelief.Add(Guard.Id.value); break;
+                case EThreat::Ladder: LadderRelief.Add(Guard.Id.value); break;
+                case EThreat::Tower: TowerRelief.Add(Guard.Id.value); break;
+                }
+            }
+        }
+    };
+
     FRegimentMissionProgress Mission(Preset, World);
     auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
     for (constexpr Tick Deadline = 1800; World.tick < Deadline && World.outcome == BattleOutcome::Running;)
@@ -465,6 +648,8 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         if (ObstacleCount != World.scenario.obstacles.size() ||
             std::ranges::any_of(World.events, [](const auto& Event) { return Event.kind == EventKind::SiegeBreached; }))
             Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        if (World.tick % 20 == 0 || World.tick == Deadline || World.outcome != BattleOutcome::Running)
+            SampleMovement();
 
         for (size_t Index = 0; Index < Tracks.size(); ++Index)
         {
@@ -507,6 +692,16 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             }
         }
     }
+
+    AddInfo(FString::Printf(
+        TEXT("Daykan rear foot companies at tick %llu (20-tick samples, start >=25 m from equipment and gates, living majority of original footmen before sampled entry): %d/%d moved >=10 m, %d approached fixed nearest starting equipment, %d approached fixed nearest gate, %d approached an open breach (each >=10 m)"),
+        World.tick, int32(std::ranges::count(RearCompanies, true, &FRearCompany::Moved)), int32(RearCompanies.size()),
+        int32(std::ranges::count(RearCompanies, true, &FRearCompany::ApproachedEquipment)),
+        int32(std::ranges::count(RearCompanies, true, &FRearCompany::ApproachedGate)),
+        int32(std::ranges::count(RearCompanies, true, &FRearCompany::ApproachedBreach))));
+    AddInfo(FString::Printf(
+        TEXT("Daykan deck garrison at tick %llu (20-tick samples, >=5 m moved and approached from >=12 m to <=7 m while alive on a deck): %d/%d foot defenders reached threatened sectors, %d gate with attackers within 10 m, %d emplaced ladder, %d deployed tower"),
+        World.tick, RelievedGarrison.Num(), int32(DeckGarrison.size()), GateRelief.Num(), LadderRelief.Num(), TowerRelief.Num()));
 
     bool bLandingCouldOperate = false;
     int32 ReserveLandings = 0;
