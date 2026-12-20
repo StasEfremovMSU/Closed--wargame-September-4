@@ -671,6 +671,79 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
     TSet<uint64> Officers;
     for (const auto& Officer : World.officers)
         Officers.Add(Officer.unit.value);
+    TMap<uint64, Vec3> PreviousWestMouth;
+    const auto TraceWestMouth = [&]()
+    {
+        const auto Gate = std::ranges::find(GateProgress, FortressOuterGateSegment(World), &FGateProgress::Segment);
+        if (Gate == GateProgress.end() || !Gate->Opened)
+            return;
+        const bool bReport = World.tick > 1401;
+        const auto& Bounds = World.scenario.siege_segments[Gate->Segment - 1].bounds;
+        TMap<uint64, Vec3> Current;
+        int32 Queue = 0;
+        for (const auto& Unit : World.units)
+        {
+            const auto Point = Unit.pose.position;
+            const float Depth = Gate->Depth(Point);
+            const float Lane = FMath::Abs(Gate->Lateral(Point));
+            if (!Unit.alive || FMath::Abs(Point.z - Fort.center.z) > 1.f ||
+                Lane > Gate->HalfWidth + 1.5f)
+                continue;
+            const int32 Team = UnitTeam(World, Unit);
+            Queue += Depth < 0.f && Depth >= -Gate->HalfDepth - 6.f && IsSiegeAttacker(World, Team);
+            if (FMath::Abs(Depth) > Gate->HalfDepth + 2.5f)
+                continue;
+            Current.Add(Unit.id.value, Point);
+            const auto* Previous = PreviousWestMouth.Find(Unit.id.value);
+            const float Moved = Previous ? GroundDistance(*Previous, Point) : -1.f;
+            if (!bReport || Moved < 0.f || Moved >= .18f)
+                continue;
+            const auto* Regiment = FindRegiment(World, Unit.regiment);
+            const auto* Order = Regiment && Regiment->order ? &*Regiment->order : nullptr;
+            const auto Jam = std::ranges::find_if(World.gate_jams, [&](const auto& Entry)
+            {
+                return Entry.segment == Gate->Segment && Entry.unit == Unit.id;
+            });
+            float Enemy = TNumericLimits<float>::Max();
+            for (const auto& Other : World.units)
+                if (Other.alive && FMath::Abs(Other.pose.position.z - Point.z) < .5f &&
+                    UnitTeam(World, Other) != Team)
+                    Enemy = FMath::Min(Enemy, GroundDistance(Point, Other.pose.position));
+            AddInfo(FString::Printf(
+                TEXT("West mouth @%llu unit=%llu team=%d regiment=%llu xyz=(%.2f,%.2f,%.2f) moved40=%.3f transit=%u order=%llu/%d/%d officer=%d crew=%d control=%d selected=%d threat=%llu/%llu melee=%d enemy=%.2f observed=%llu slot=(%.2f,%.2f)"),
+                World.tick, Unit.id.value, Team, Unit.regiment.value, Point.x, Point.y, Point.z, Moved,
+                Regiment && Regiment->fortress_transit ? Regiment->fortress_transit->segment : 0,
+                Order ? Order->id.value : 0ull, Order ? int32(Order->type) : -1, Order ? int32(Order->status) : -1,
+                Officers.Contains(Unit.id.value), IsSiegeEquipmentCrew(World, Unit.id), int32(Unit.control),
+                World.controlled == Unit.id, Unit.melee_threat.value, Unit.melee_threat_until,
+                Regiment && Regiment->melee_engaged, Enemy < TNumericLimits<float>::Max() ? Enemy : -1.f,
+                Jam == World.gate_jams.end() ? 0ull : Jam->observed_tick, Unit.slot.position.x, Unit.slot.position.y));
+        }
+        PreviousWestMouth = MoveTemp(Current);
+        if (!bReport)
+            return;
+        AddInfo(FString::Printf(
+            TEXT("West channel @%llu gate=%u bounds=(%.2f,%.2f)-(%.2f,%.2f) queue=%d lastCross=%llu mouthBodies=%d"),
+            World.tick, Gate->Segment, Bounds.min_x, Bounds.min_y, Bounds.max_x, Bounds.max_y,
+            Queue, Gate->LastCrossing, PreviousWestMouth.Num()));
+        for (const auto& Regiment : World.regiments)
+        {
+            if (!Regiment.fortress_transit || Regiment.fortress_transit->segment != Gate->Segment)
+                continue;
+            const auto& Transit = *Regiment.fortress_transit;
+            AddInfo(FString::Printf(
+                TEXT("West transit @%llu regiment=%llu team=%d order=%llu entry=(%.2f,%.2f,%.2f) exit=(%.2f,%.2f,%.2f) progress=%llu melee=%d panic=%d"),
+                World.tick, Regiment.id.value, Regiment.team, Transit.order.value,
+                Transit.entry.x, Transit.entry.y, Transit.entry.z, Transit.exit.x, Transit.exit.y, Transit.exit.z,
+                Transit.progress_tick, Regiment.melee_engaged, Regiment.panic));
+        }
+        for (const auto& Jam : World.gate_jams)
+            if (Jam.segment == Gate->Segment)
+                AddInfo(FString::Printf(
+                    TEXT("West observation @%llu unit=%llu waiting=%llu first=%llu observed=%llu marked=%llu cleared=%llu"),
+                    World.tick, Jam.unit.value, Jam.waiting.value, Jam.stalled_since, Jam.observed_tick,
+                    Jam.marked_tick, Jam.cleared_tick));
+    };
     std::vector<FRearCompany> RearCompanies;
     for (const auto& Regiment : World.regiments)
     {
@@ -1036,6 +1109,8 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         if (bGateOpened || World.tick % GateSamplePeriod == 0 || World.tick == Deadline ||
             World.outcome != BattleOutcome::Running)
             SampleGates();
+        if (World.tick >= 1401 && World.tick <= 1601 && (World.tick - 1401) % 40 == 0)
+            TraceWestMouth();
         for (const auto& Jam : World.gate_jams)
         {
             const bool bMarked = Jam.marked_tick == World.tick;
