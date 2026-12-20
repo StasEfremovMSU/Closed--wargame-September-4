@@ -506,7 +506,12 @@ TEST_CASE("fortress.equipment_reinforcements a rear company stages behind a crew
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
     AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
     AddCompany(scenario, {2}, 1, {-69.f, -10.f, 0.f});
-    AddCompany(scenario, {3}, 1, {-101.f, -8.f, 0.f});
+    float rear_x = -101.f;
+    SUBCASE("first reserve line") {}
+    SUBCASE("Daykan rear line") {
+        rear_x = -155.f;
+    }
+    AddCompany(scenario, {3}, 1, {rear_x, -8.f, 0.f});
     auto created = CreateWorld(scenario, 23);
     REQUIRE(created);
     auto &world = created.value;
@@ -529,6 +534,10 @@ TEST_CASE("fortress.equipment_reinforcements a rear company stages behind a crew
     CHECK(std::ranges::any_of(points, [&](const auto &point) {
         return point.kind == SiegePotentialKind::Terrain && point.enclosure == 0 && point.value >= 25.f &&
             Distance(point.position, ram.pose.position) >= 30.f;
+    }));
+    CHECK(std::ranges::any_of(points, [&](const auto &point) {
+        return point.kind == SiegePotentialKind::Terrain && point.enclosure == 0 && point.value > 0.f &&
+            Distance(point.position, Vec3{rear_x, -8.f, 0.f}) < 3.f;
     }));
 
     const FlatNavigationService nav;
