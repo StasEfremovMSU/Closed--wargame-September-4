@@ -1115,10 +1115,12 @@ TEST_CASE("fortress.Palaepaphos stages four assault ladders across distinct appr
 TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate") {
     bool active_transit = false;
     bool ordinary_gate = false;
+    bool own_file = false;
     bool protected_blocker = false;
     bool nearby_enemy = false;
     SUBCASE("a company cannot start its passage") {}
     SUBCASE("a company stops during its passage") { active_transit = true; }
+    SUBCASE("a stalled company lead has a file waiting behind it") { active_transit = own_file = true; }
     SUBCASE("an ordinary gate is also watched during transit") { active_transit = ordinary_gate = true; }
     SUBCASE("a player-controlled blocker keeps their position") {
         active_transit = protected_blocker = true;
@@ -1158,11 +1160,12 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     halted.team = 1;
     halted.pose.position = {-80.f, -34.f, 0.f};
     halted.speed = 0.f;
-    scenario.regiments.push_back(halted);
+    if (!own_file)
+        scenario.regiments.push_back(halted);
     UnitSpec blocker;
     blocker.id = {3};
-    blocker.regiment = halted.id;
-    blocker.pose.position = door;
+    blocker.regiment = own_file ? RegimentId{2} : halted.id;
+    blocker.pose.position = own_file ? door + Vec3{-3.75f, .9f, 0.f} : door;
     blocker.speed = 0.f;
     blocker.weapon.damage = 0.f;
     scenario.units.push_back(blocker);
@@ -1192,7 +1195,7 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     if (!active_transit)
         CHECK_FALSE(company.fortress_transit);
     std::optional<World> replay;
-    if (active_transit && !protected_blocker && !nearby_enemy) {
+    if (active_transit && !protected_blocker && !nearby_enemy && !own_file) {
         REQUIRE(std::ranges::any_of(world.gate_jams, [&](const GateJam &jam) {
             return jam.segment == gate && jam.unit == blocker.id && !jam.marked_tick;
         }));
