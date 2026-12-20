@@ -648,6 +648,15 @@ bool LiveOrder(const RegimentState &regiment, int priority) {
            (regiment.order->status == OrderStatus::Active || regiment.order->status == OrderStatus::Pending);
 }
 
+bool StalledSiegeStage(const RegimentState &regiment) {
+    const auto &order = regiment.order;
+    const auto &lane = regiment.march_lane;
+    return order && order->priority == SiegeStagePriority && order->status == OrderStatus::Active &&
+        order->type == OrderType::MoveTo && lane && lane->order == order->id &&
+        lane->detour.empty() && lane->stalled_seconds >= MarchLane::StallSeconds &&
+        lane->recovery_attempts == MarchLane::MaxAttempts;
+}
+
 bool ImmuneToSiegeAI(const World &world, const RegimentState &regiment) {
     return regiment.units.empty() || regiment.panic || regiment.wall_detachment ||
            regiment.following_officer || IsDeploying(world, regiment) ||
@@ -1725,9 +1734,10 @@ bool StageForSiegeEquipment(World &world, const NavigationService &nav, const Re
     }
     std::ranges::stable_sort(peaks, {}, &std::pair<float, const EquipmentRelief *>::first);
 
+    const bool stalled = StalledSiegeStage(regiment);
     EquipmentApproachNavigation limited(nav);
     for (const auto &[cost, relief] : peaks) {
-        if (regiment.order && AttractedToEquipment(regiment, *regiment.order, *relief))
+        if (!stalled && regiment.order && AttractedToEquipment(regiment, *regiment.order, *relief))
             return true;
         if (!plan_tick)
             continue;
@@ -1748,7 +1758,8 @@ bool StageForSiegeEquipment(World &world, const NavigationService &nav, const Re
         const auto posts = EquipmentRecruitPosts(regiment, relief->peak);
         const auto queue = relief->owner ? std::span(posts).subspan(1) : std::span(posts).first(3);
         for (const auto post : queue) {
-            if (GroundDefenseCourt(fort, post.position) != GroundDefenseCourt(fort, position) ||
+            if ((stalled && post.position == regiment.order->point) ||
+                GroundDefenseCourt(fort, post.position) != GroundDefenseCourt(fort, position) ||
                 !SiegePostFree(world, regiment, post) ||
                 UnitTerrainLimit(world, post.position, relief->peak.position, regiment.formation.body_radius_m) < 1.f)
                 continue;
@@ -1776,12 +1787,18 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
         return false;
     const bool feeder = regiment.order && regiment.order->priority == SiegeStagePriority &&
         regiment.order->type == OrderType::MoveTo && regiment.order->pace == MovementPace::March;
-    if (feeder && LiveOrder(regiment, SiegeStagePriority))
+    const bool marching = feeder && LiveOrder(regiment, SiegeStagePriority);
+    const bool stalled = StalledSiegeStage(regiment);
+    if (marching && !stalled)
         return true;
     const bool staged = feeder && regiment.order->status == OrderStatus::Completed &&
         Distance(start, regiment.order->point) <= 2.f;
     if (world.tick > 1 && world.tick % 10 != regiment.id.value % 10)
-        return staged;
+        return staged || marching;
+    if (std::ranges::any_of(world.pending_orders, [&](const Order &order) {
+            return order.recipient == regiment.id && order.priority >= SiegeStagePriority;
+        }))
+        return true;
 
     std::optional<Pose> objective;
     float best = std::numeric_limits<float>::max();
@@ -1806,23 +1823,19 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     const auto axis = Forward(objective->yaw);
     const auto lateral = Right(objective->yaw);
     const auto size = Footprint(regiment);
-    const auto gap = Dot(objective->position - start, axis);
-    // Keep the feeder on its current lane and leave the last approach to
-    // the breach and equipment controllers.
-    const auto advance = std::min(24.f, gap - 26.f - .5f * size.depth_m);
-    if (advance < 4.f)
-        return staged;
-    for (const auto shift : {0.f, -5.f, 5.f}) {
-        const Pose post{start + axis * advance + lateral * shift, objective->yaw};
-        if (InDaykanOuterCurtain(fort, post.position) || !SiegePostFree(world, regiment, post))
-            continue;
-        if (FindFormationRoute(FlatNavigationService{}, world, regiment, post).status != Status::Ok) {
-            if (!route_probes)
-                continue;
-            --route_probes;
-            if (FindFormationRoute(EquipmentApproachNavigation(nav), world, regiment, post).status != Status::Ok)
-                continue;
-        }
+    const auto offset = objective->position - start;
+    // Leave the last approach to the entrance controllers. A flank company at
+    // that depth can still march along the curtain toward the objective.
+    const float advance = std::max(0.f, Dot(offset, axis) - 26.f - .5f * size.depth_m);
+    const float flank = Dot(offset, lateral);
+    const float shoulder = std::max(5.f, .5f * size.width_m + 1.f);
+    const auto lead = axis * advance + lateral * (std::abs(flank) > shoulder ? flank : 0.f);
+    const float remaining = Length(lead);
+    if (remaining < 4.f)
+        return staged || marching;
+    constexpr float LegLength = 24.f;
+    const auto leg = lead * std::min(1.f, LegLength / remaining);
+    const auto issue = [&](Pose post) {
         Order order;
         order.recipient = regiment.id;
         order.type = OrderType::MoveTo;
@@ -1831,10 +1844,40 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
         order.priority = SiegeStagePriority;
         order.pace = MovementPace::March;
         order.created_tick = order.delivery_tick = world.tick;
-        if (SubmitOrder(world, order) == Status::Ok)
+        return SubmitOrder(world, order) == Status::Ok;
+    };
+
+    // Try shorter or offset legs when the echelons screen the direct route.
+    // Exhaust the direct options before spending any of the grid search budget.
+    std::vector<Pose> blocked_routes;
+    for (const auto fraction : {1.f, .67f, .33f}) {
+        for (const auto shift : {0.f, -shoulder, shoulder, -2.f * shoulder, 2.f * shoulder}) {
+            const auto travel = leg * fraction + lateral * shift;
+            const auto length = Length(travel);
+            if (length < 4.f)
+                continue;
+            const Pose post{start + travel * std::min(1.f, LegLength / length), objective->yaw};
+            if (Distance(post.position, objective->position) > Length(offset) - 1.f ||
+                (stalled && Distance(post.position, regiment.order->point) < 1.f) ||
+                InDaykanOuterCurtain(fort, post.position) || !SiegePostFree(world, regiment, post))
+                continue;
+            if (FindFormationRoute(FlatNavigationService{}, world, regiment, post).status == Status::Ok) {
+                if (issue(post))
+                    return true;
+            } else if (std::ranges::find(blocked_routes, post) == blocked_routes.end()) {
+                blocked_routes.push_back(post);
+            }
+        }
+    }
+    if (route_probes && !blocked_routes.empty()) {
+        --route_probes;
+        const auto retry = world.tick / 10 + regiment.id.value;
+        const auto post = blocked_routes[retry % blocked_routes.size()];
+        if (FindFormationRoute(EquipmentApproachNavigation(nav), world, regiment, post).status == Status::Ok &&
+            issue(post))
             return true;
     }
-    return staged;
+    return staged || marching;
 }
 
 struct EquipmentApproachPost {
