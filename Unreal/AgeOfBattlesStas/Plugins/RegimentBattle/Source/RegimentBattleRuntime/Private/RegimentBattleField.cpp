@@ -474,6 +474,12 @@ bool UsesElvenSword(ERegimentHistoricalFigure Dress)
     return Dress == S::ElfSword || Dress == S::ElfSwordMail || Dress == S::ElfVeteranSword || Dress == S::ElfWarden;
 }
 
+bool UsesBansrotWeapon(ECommandFigure Command, ERegimentHistoricalFigure Dress)
+{
+    return RegimentBansrotFigure(Dress) && Command != ECommandFigure::Standard &&
+        Command != ECommandFigure::Musician && Command != ECommandFigure::Adjutant;
+}
+
 bool UsesCompleteElvenOutfit(ERegimentHistoricalFigure Dress)
 {
     using S = ERegimentHistoricalFigure;
@@ -483,7 +489,7 @@ bool UsesCompleteElvenOutfit(ERegimentHistoricalFigure Dress)
 
 void ConfigureStockFigureRender(UPoseableMeshComponent& Figure, ERegimentHistoricalFigure Dress, bool bHasValidOutfit)
 {
-    if (!bHasValidOutfit || (!UsesCompleteElvenOutfit(Dress) && !RegimentSkeletonArcher(Dress)))
+    if (!bHasValidOutfit || (!UsesCompleteElvenOutfit(Dress) && !RegimentSkeletonArcher(Dress) && !RegimentBansrotFigure(Dress)))
         return;
     // Keep the stock component active to drive the outfit and its attached props.
     Figure.SetRenderInMainPass(false);
@@ -1893,7 +1899,7 @@ struct FAncientMeshBatch
         bool bTint, ERegimentAncientMaterial TintMaterial = ERegimentAncientMaterial::Hide)
     {
         Create(Owner, BuildRegimentHistoricalProxy(Dress, ERegimentSarissaRank::None, bFlying), BaseMaterial, bTint, TintMaterial);
-        bCastShadow = IsPegasusFigure(Dress);
+        bCastShadow = IsPegasusFigure(Dress) || Dress == ERegimentHistoricalFigure::BansrotMarshal;
     }
 
     void Reset()
@@ -3014,12 +3020,7 @@ struct FRegimentBattleSession
         {
             const auto Officer = std::ranges::find(Simulation.officers, Unit.id, &battle::OfficerSpec::unit);
             if (Officer != Simulation.officers.end() && Officer->magic_school == battle::MagicSchool::None)
-            {
-                const auto Slot = Unit.id.value - FirstMissionIndividualId;
-                return Preset &&
-                    Preset->Individuals[Slot / MissionIndividualSlots][Slot % MissionIndividualSlots].Kind ==
-                        EMissionIndividualKind::Troll ? EKind::Monster : EKind::Hero;
-            }
+                return battle::EffectiveMonsterKind(Unit) == battle::MonsterKind::Troll ? EKind::Monster : EKind::Hero;
         }
         if (EraId == TEXT("magical_medieval") && CommandFigure(Unit.id) == ECommandFigure::General &&
             Unit.troop != battle::UnitTroop::Mounted)
@@ -4027,6 +4028,8 @@ struct FRegimentBattleSession
                         const auto Dress = HistoricalFigures.IsValidIndex(FigureIndex) ? HistoricalFigures[FigureIndex]
                             : ERegimentHistoricalFigure::None;
                         if (RegimentFantasyMageFigure(Dress) || Dress == ERegimentHistoricalFigure::OrcTroll ||
+                            Dress == ERegimentHistoricalFigure::BansrotMarshal ||
+                            Dress == ERegimentHistoricalFigure::BansrotChain || Dress == ERegimentHistoricalFigure::BansrotFlail ||
                             HistoricalHandProp(bAncient, Dress, Target) != battle::RangedWeapon::None)
                             return;
                         const auto Bounds = Blade->GetBoundingBox();
@@ -5441,9 +5444,10 @@ struct FRegimentBattleSession
                 else
                     Drop(E::Standard, Grip);
             }
-            else if (Former.bLastDaggerDrawn && !RegimentZombieFigure(Dress))
+            else if (Former.bLastDaggerDrawn && !RegimentZombieFigure(Dress) && !RegimentBansrotFigure(Dress))
                 Drop(E::Dagger, Grip);
-            else if ((Command == ECommandFigure::None || UsesWardenBlade(Command, Dress) || RegimentFantasyMageFigure(Dress)) &&
+            else if ((Command == ECommandFigure::None || UsesWardenBlade(Command, Dress) ||
+                UsesBansrotWeapon(Command, Dress) || RegimentFantasyMageFigure(Dress)) &&
                 RiggedWeapon && RiggedWeapon->Mesh)
             {
                 const double Pitch = Dress == ERegimentHistoricalFigure::SengokuArquebusier ? 0.0 : -89.0;
@@ -8700,7 +8704,9 @@ bool ARegimentBattleField::StartBattle()
             const bool bZombieNecromancer = Mage != Officers.end() && Mage->role == 2 &&
                 Faction->Id == TEXT("undead") && (Profile == ERegimentHistoricalFigure::GraveZombie ||
                     Profile == ERegimentHistoricalFigure::GravePlagueZombie);
-            if (bTroll)
+            if (bFantasy && (Unit.bansrot == battle::BansrotProfile::Marshal || (bTroll && Faction->Id == TEXT("bansrot"))))
+                Dress = ERegimentHistoricalFigure::BansrotMarshal;
+            else if (bTroll)
                 Dress = ERegimentHistoricalFigure::OrcTroll;
             else if (bMounted && Mage != Officers.end() && Faction->Id == TEXT("undead") && Mage->magic_school != battle::MagicSchool::None)
                 Dress = ERegimentHistoricalFigure::GraveMountedNecromancer;
@@ -8748,8 +8754,12 @@ bool ARegimentBattleField::StartBattle()
                     bOrcSkin ? ERegimentAncientMaterial::OrcSkin : ERegimentAncientMaterial::Hide;
                 auto& Outfit = Session->HistoricalDress.Add(Dress);
                 for (int32 Index = 0; Index < int32(ERegimentFigureAnchor::Count); ++Index)
-                    Outfit.Segments[Index].Create(*this,
+                {
+                    auto& Segment = Outfit.Segments[Index];
+                    Segment.Create(*this,
                         RegimentHistoricalDressSegment(Model, ERegimentFigureAnchor(Index)), BaseMaterial, bTintSkin, TintMaterial);
+                    Segment.bCastShadow = Dress == ERegimentHistoricalFigure::BansrotMarshal;
+                }
                 const auto Mount = bMounted ? BuildRegimentHistoricalMount(Dress) : FRegimentAncientFigure{};
                 const bool bHasHistoricalMount = !Mount.Parts.IsEmpty();
                 Session->HistoricalProxies.Add(Dress).CreateHistoricalProxy(*this, Dress, false, BaseMaterial,
@@ -14038,7 +14048,7 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
         Session->ParryContact.Deflection(Officer->id, FPlatformTime::Seconds())) : FVector::ZeroVector;
     if (Officer)
         UpdateOfficerViewShield(Camera, *Officer, Deflection);
-    const bool bDagger = Officer && Officer->dagger_drawn;
+    bool bDagger = Officer && Officer->dagger_drawn;
     const FAncientMeshBatch* Authored = nullptr;
     bool bStaff = false;
     bool bDualAxes = false;
@@ -14048,10 +14058,13 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
         if (Session->HistoricalFigures.IsValidIndex(Index))
         {
             const auto Dress = Session->HistoricalFigures[Index];
+            const bool bBansrotWeapon = UsesBansrotWeapon(Session->CommandFigure(Officer->id), Dress);
+            if (bBansrotWeapon)
+                bDagger = false;
             bDualAxes = !bDagger && Dress == ERegimentHistoricalFigure::BerserkerDualAxes;
             bStaff = (Session->ZombieNecromancers.Contains(Officer->id.value) || OfficerHudState.bMage) &&
                 RegimentFantasyMageFigure(Dress);
-            if (bDualAxes || bStaff || (!bDagger && UsesWardenBlade(Session->CommandFigure(Officer->id), Dress)))
+            if (bDualAxes || bStaff || bBansrotWeapon || (!bDagger && UsesWardenBlade(Session->CommandFigure(Officer->id), Dress)))
                 Authored = Session->RiggedWeapons.Find(Dress);
         }
     }
@@ -16680,6 +16693,8 @@ bool ARegimentBattleField::PresentFrame()
         const double EraScale = RegimentEraFigureScale(Visual);
         const auto Dress = Session->HistoricalFigures[Index];
         const bool bBareHands = RegimentZombieFigure(Dress);
+        const bool bBansrot = RegimentBansrotFigure(Dress);
+        const bool bBansrotMarshal = Dress == ERegimentHistoricalFigure::BansrotMarshal;
         const bool bCompleteElvenOutfit = UsesCompleteElvenOutfit(Dress);
         const bool bTintSkin = bBareHands || RegimentOrcSkinFigure(Dress);
         const bool bOrcChief = Dress == ERegimentHistoricalFigure::OrcChief;
@@ -16750,10 +16765,12 @@ bool ARegimentBattleField::PresentFrame()
         const bool bHasJavelinReserve = !bPrimaryJavelin || Unit.ranged_weapon != battle::RangedWeapon::Javelin ||
             battle::HasProjectileAmmunition(Simulation, Unit);
         const bool bOrcTroll = Dress == ERegimentHistoricalFigure::OrcTroll;
+        const bool bTrollMotion = bOrcTroll || bBansrotMarshal;
         const bool bWardenBlade = UsesWardenBlade(CommandFigure, Dress);
         const bool bElvenSword = UsesElvenSword(Dress);
         const bool bRiggedWeapon = !bFantasyBow && (CommandFigure == ECommandFigure::None || bOrcChief || bOrcTroll ||
-            bWardenBlade || RegimentFantasyMageFigure(Dress)) && RiggedWeapon && RiggedWeapon->Mesh;
+            bWardenBlade || UsesBansrotWeapon(CommandFigure, Dress) || RegimentFantasyMageFigure(Dress)) &&
+            RiggedWeapon && RiggedWeapon->Mesh;
         const bool bSengokuYumi = bRiggedWeapon && Dress == ERegimentHistoricalFigure::SengokuArcher;
         const bool bSengokuGun = bRiggedWeapon && Dress == ERegimentHistoricalFigure::SengokuArquebusier;
         auto* Sashimono = CommandFigure == ECommandFigure::None &&
@@ -16811,7 +16828,7 @@ bool ARegimentBattleField::PresentFrame()
             FTransform ProxyPose = Unit.time_skiff ? Transform : RegimentStandingFigurePose(Transform, ProxyBreath(), bMounted ? .012 : .017);
             double TrollWindup = 0.;
             double TrollImpact = 0.;
-            if (bOrcTroll)
+            if (bTrollMotion)
             {
                 if (FigureAttack && FigureAttack->MeleeImpactTick > FigureAttack->StartTick && DisplayTick >= FigureAttack->StartTick)
                 {
@@ -16826,7 +16843,7 @@ bool ARegimentBattleField::PresentFrame()
                     -3. * TrollWindup + 6. * TrollImpact, WalkShift).Quaternion());
             }
             const auto Stretch = ProxyPose.GetScale3D();
-            const FQuat ProxyRotation = bOrcTroll ? ProxyPose.GetRotation() : Rotation;
+            const FQuat ProxyRotation = bTrollMotion ? ProxyPose.GetRotation() : Rotation;
             const FVector ElvenRiderOffset = bMounted
                 ? FVector(MountedTack.Seat.X, 0, RegimentHistoricalSeatOffset(Dress)) : FVector::ZeroVector;
             auto* HistoricalProxy = SarissaRank == ERegimentSarissaRank::None
@@ -16853,7 +16870,7 @@ bool ARegimentBattleField::PresentFrame()
             const bool bShowHandProp = bHandProp && !Unit.dagger_drawn &&
                 (!(bPilum || bMountedArchery) || Unit.ammunition_remaining > 0) && ShowsHeldJavelin(bHasJavelinReserve);
             const bool bEmptyJavelinHand = bPrimaryJavelin && !Unit.dagger_drawn && !bHasJavelinReserve;
-            const bool bShowRiggedWeapon = bRiggedWeapon && (!Unit.dagger_drawn || bBareHands);
+            const bool bShowRiggedWeapon = bRiggedWeapon && (!Unit.dagger_drawn || bBareHands || bBansrot);
             const int32 FirstPart = Session->ProxyBatches[Side].Transforms.Num();
             AddProxyFigure(Session->ProxyBatches[Side], ProxyPose, Unit, CommandFigure,
                 bBakedBody, bShowProxyFace || (ProxyHat && ProxyFaceStyle == ERegimentCostumeFace::Covered),
@@ -16933,6 +16950,7 @@ bool ARegimentBattleField::PresentFrame()
                 const FVector Grip = ProxyPose.TransformPosition(
                     bOrcChief ? RegimentOrcProxyAxeGrip * (EraScale * Stature) :
                     bOrcTroll ? FVector(19, 38, 82) * (EraScale * Stature) :
+                    bBansrot ? RegimentBansrotProxyGrip(Dress) * (EraScale * Stature) :
                     Dress == ERegimentHistoricalFigure::ElfSorceress ? FVector(21, 28, 93) * (EraScale * Stature) :
                     bCompleteElvenOutfit ? (RegimentElvenProxyGrip(false) + ElvenRiderOffset) * (EraScale * Stature) :
                     bDualAxes ? FVector(21, 28, 93) * (EraScale * Stature) :
@@ -16941,8 +16959,10 @@ bool ARegimentBattleField::PresentFrame()
                     ? FQuat::FindBetweenNormals(FVector::UpVector, RegimentHourglassCarryAxis())
                     : bElvenSword ? FQuat::FindBetweenNormals(FVector::UpVector, ElvenSwordCarryAxis.GetSafeNormal())
                     : Dress == ERegimentHistoricalFigure::ElfSpear ? FRotator(15, 0, 0).Quaternion()
-                    : bOrcTroll ? FRotator(-27. + 59. * TrollWindup - 111. * TrollImpact,
+                    : bTrollMotion ? FRotator((bBansrotMarshal ? 15. : -27.) + 59. * TrollWindup - 111. * TrollImpact,
                         0., -9. - 19. * TrollWindup + 30. * TrollImpact).Quaternion()
+                    : bBansrot ? FRotator(Dress == ERegimentHistoricalFigure::BansrotSword ? -131. : -9.,
+                        0., -9.).Quaternion()
                     : bDualAxes ? RegimentDualAxePose(0., false).GetRotation()
                     : FRotator(bSengokuGun ? 8.0 : bSengokuYumi ? -12.0 : -35.0, 0, 0).Quaternion();
                 RiggedWeapon->Batches[Side].Transforms.Emplace(ProxyRotation * Pitch, Grip, FVector(EraScale * Stature) * Stretch);
@@ -16976,7 +16996,7 @@ bool ARegimentBattleField::PresentFrame()
             continue;
         }
         const ERegimentFigureRole UnitRole = Session->FigureRole(Unit);
-        const bool bDagger = !bBareHands && Unit.dagger_drawn && CommandFigure != ECommandFigure::Standard &&
+        const bool bDagger = !bBareHands && !bBansrot && Unit.dagger_drawn && CommandFigure != ECommandFigure::Standard &&
             CommandFigure != ECommandFigure::Musician && !bAdjutant;
         const bool bGunpowder = bMusket || (CommandFigure == ECommandFigure::None && Unit.archer &&
             battle::UsesGunpowder(Unit.ranged_weapon));
@@ -17228,7 +17248,7 @@ bool ARegimentBattleField::PresentFrame()
                 (bLightInfantry || Unit.skirmisher || Unit.skirmisher_returning);
             const bool bKneelingShot = bKneelingCarry && Attack && Attack->bProjectile;
             constexpr double KneelingShotTicks = RegimentKneelingMusketDurationSeconds / FRegimentBattlePlayback::StepSeconds;
-            const bool bClub = bOrcTroll;
+            const bool bClub = bTrollMotion || Dress == ERegimentHistoricalFigure::BansrotFlail;
             const bool bPersonalStrike = Attack && battle::IsPersonalStrike(Attack->PersonalResult);
             const bool bTimedMelee = (bPersonalStrike || bPolearm || bClub || bOrcChief || (bDualAxes && !bDagger)) &&
                 Attack && Attack->MeleeImpactTick != 0;
@@ -17528,7 +17548,7 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.IdleBreath = Idle.Breath;
                 Pose.RisingKneel = RiseWeight;
                 Pose.bCourier = bAdjutant;
-                Pose.bOrcGait = Visual == ERegimentEraVisual::Orcish;
+                Pose.bOrcGait = Visual == ERegimentEraVisual::Orcish || bBansrotMarshal;
                 Pose.bHideStockHead = bCustomFace || (CostumeFace && CostumeFace->Mesh);
                 Pose.SarissaRank = SarissaRank;
                 Pose.StrikeWeapon = bClub && StrikeWeapon == ERegimentStrikeWeapon::None
