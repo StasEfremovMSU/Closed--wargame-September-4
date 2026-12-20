@@ -415,6 +415,9 @@ struct FRegimentOfficerHudState
     FText AdjutantStatus;
     FText AdjutantDonor;
     bool bCanRequestAdjutant = false;
+    FText StaffLink;
+    FText StaffLinkDetails;
+    bool bStaffLinkLimited = false;
     FText SignalStatus;
     FText SignalWarning;
     FText SignalSupport;
@@ -452,6 +455,7 @@ struct FRegimentDecisionHudEntry
     bool bPreferOrderState = false;
     bool bCanDetach = false;
     bool bCanRally = false;
+    bool bIndividualMage = false;
     bool bSkirmishersEnabled = false;
     bool bSkirmisherOrderQueued = false;
     FText Name;

@@ -14,13 +14,18 @@ public:
     static constexpr double StepSeconds = 0.05;
     static constexpr uint64 StepsPerSecond = 20;
 
+    // Keep simulation ticks, scenario time limits and replays unchanged.
+    static constexpr double BattleSeconds(double WallSeconds) { return WallSeconds * .65; }
+    double SpeedMultiplier() const
+    {
+        return Speed == ERegimentBattleSpeed::Half ? .5 : Speed == ERegimentBattleSpeed::Double ? 2. : 1.;
+    }
+
     void AddTime(double DeltaSeconds, int32 MaxBacklogSteps = 0)
     {
         if (IsPaused())
             return;
-        const double Rate = Speed == ERegimentBattleSpeed::Half ? 0.5
-                          : Speed == ERegimentBattleSpeed::Double ? 2.0 : 1.0;
-        Accumulator += Rate * DeltaSeconds;
+        Accumulator += SpeedMultiplier() * DeltaSeconds;
         const double MaxBacklog = MaxBacklogSteps * StepSeconds;
         if (MaxBacklogSteps > 0 && Accumulator > MaxBacklog)
             Accumulator = MaxBacklog;
@@ -28,9 +33,9 @@ public:
 
     bool TakeStep()
     {
-        if (IsPaused() || Accumulator < StepSeconds)
+        if (IsPaused() || Accumulator + 1.e-10 < StepSeconds)
             return false;
-        Accumulator -= StepSeconds;
+        Accumulator = FMath::Max(0., Accumulator - StepSeconds);
         return true;
     }
 

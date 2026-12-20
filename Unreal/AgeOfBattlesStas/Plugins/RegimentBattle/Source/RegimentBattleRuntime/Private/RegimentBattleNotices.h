@@ -29,6 +29,8 @@ struct FRegimentBattleNotice
 
 FText RegimentName(const battle::RegimentState& Regiment);
 
+FText CompactFieldName(const FText& Name);
+
 class FRegimentBattleNotices
 {
 public:

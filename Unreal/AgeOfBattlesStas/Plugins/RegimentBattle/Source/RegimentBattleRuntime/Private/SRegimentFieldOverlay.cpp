@@ -8,6 +8,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Input/Events.h"
 #include "RegimentSpellStatuses.h"
+#include "RegimentBattleNotices.h"
 #include "RegimentBattleCrisisPresentation.h"
 #include "SRegimentOfficerDisplay.h"
 #include "Rendering/DrawElements.h"
@@ -22,9 +23,9 @@ const FSlateRoundedBoxBrush MarkerFlag(FLinearColor(.018f, .024f, .022f, .92f), 
     FLinearColor(.35f, .38f, .34f), 1.f);
 const FSlateRoundedBoxBrush SelectedFlag(FLinearColor(FColor(22, 25, 29, 249)), 1.f,
     RegimentCommandStyle::Gold, 1.5f);
-const FSlateRoundedBoxBrush SpellStatusBox(FLinearColor(FColor::FromHex(TEXT("211A2DF8"))), 4.f,
-    FLinearColor(FColor::FromHex(TEXT("816993"))), 1.f);
-const FLinearColor SpellStatusInk(FColor::FromHex(TEXT("E9C9FF")));
+const FSlateRoundedBoxBrush SpellStatusBox(FLinearColor(FColor::FromHex(TEXT("211A2D91"))), 4.f,
+    FLinearColor(FColor::FromHex(TEXT("9F82B670"))), 1.f);
+const FLinearColor SpellStatusInk(FColor::FromHex(TEXT("F4DEFFDB")));
 
 FLinearColor LineColor(ERegimentFieldLineKind Kind)
 {
@@ -344,7 +345,7 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
     if (SpellStatuses.IsEmpty())
         return Layer + 3;
 
-    const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 13);
+    const auto Font = FCoreStyle::GetDefaultFontStyle("Regular", 11);
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     constexpr double Top = 78.0;
     const double Bottom = Size.Y - (Field->OfficerCommandsOpen() ? 230.0 :
@@ -364,7 +365,7 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
         {
             const FVector2D TextSize = Measure->Measure(Name, Font);
             TextSizes.Add(TextSize);
-            PanelSize.X = FMath::Max(PanelSize.X, TextSize.X + 16.0);
+            PanelSize.X = FMath::Max(PanelSize.X, TextSize.X + 10.0);
             PanelSize.Y += TextSize.Y + 1.0;
         }
         FBox2D Bounds;
@@ -405,8 +406,33 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
     TArray<FBox2D, TInlineAllocator<12>> Used;
     const auto* Battle = Cast<ARegimentBattleField>(Owner.Get());
     const auto Mode = RegimentOfficerDisplay::GetMode(Battle);
+    const int32 Tier = Battle ? Battle->GetOfficerControlState().CommandTier : 0;
+    const auto OwnGroup = [Tier](const FRegimentFieldCard& Card)
+    {
+        return RegimentOfficerLayout::OwnGroup(Tier, Card.bInCommand, Card.bTemporaryCommand);
+    };
+    const FLinearColor GroupInk(FColor(91, 253, 217));
+    const auto Pennant = [&](FVector2D Point)
+    {
+        if (Point.X < 12 || Point.X > Size.X-20 || Point.Y < 104 || Point.Y > Size.Y-182) return;
+        const FVector2D Tip = Point - FVector2D(0, 29);
+        FSlateDrawElement::MakeLines(Elements, Layer+2, Geometry.ToPaintGeometry(),
+            TArray<FVector2D>{Point, Tip, Tip+FVector2D(14,4), Tip+FVector2D(0,9)}, ESlateDrawEffect::None,
+            FLinearColor(FColor(8,41,43)), true, 4.f);
+        FSlateDrawElement::MakeLines(Elements, Layer+3, Geometry.ToPaintGeometry(),
+            TArray<FVector2D>{Point, Tip, Tip+FVector2D(14,4), Tip+FVector2D(0,9)}, ESlateDrawEffect::None,
+            GroupInk, true, 2.f);
+    };
     if (Mode == RegimentOfficerLayout::Mode::Headquarters)
+    {
+        for (const auto& Card : Units)
+        {
+            FVector2D Point;
+            if (Card.Living > 0 && OwnGroup(Card) && Project(Card.Location,Point) && !Point.ContainsNaN())
+                Pennant(Point);
+        }
         return Used;
+    }
     if (Mode == RegimentOfficerLayout::Mode::Field)
     {
         const auto Crisis = Battle->GetActiveCrisisRegiment();
@@ -444,32 +470,45 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
             FSlateDrawElement::MakeText(Elements, Layer+3, Geometry.ToPaintGeometry(FVector2D(Space,23.),FSlateLayoutTransform(At)),
                 Text, Style, ESlateDrawEffect::None, Color);
         };
-        for (int32 Priority=0; Priority<3 && !Layout.Full(); ++Priority)
+        for (int32 Priority=0; Priority<4; ++Priority)
             for (const auto& Card : Units)
             {
-                if (Layout.Full()) break;
-                if (Card.Living<=0 || RegimentOfficerLayout::Priority(Card.Id,Focus,Crisis)!=Priority) continue;
+                const bool bGroup = OwnGroup(Card);
+                const int32 Rank = RegimentOfficerLayout::Priority(Card.Id,Focus,Crisis);
+                if (Card.Living<=0 || (Card.bMagic && Card.Id != Focus) ||
+                    (Rank < 2 ? Rank : bGroup ? 2 : 3) != Priority) continue;
+                if (Layout.Full() && !bGroup) continue;
                 FVector2D Anchor;
                 if (!Project(Card.Location,Anchor) || Anchor.ContainsNaN()) continue;
                 const double Top = Incident && Anchor.X > Size.X-340.-Width*.5 ? 280. : 108.;
                 RegimentOfficerLayout::Rect Rect;
-                if (!Layout.Place(Anchor.X,Anchor.Y,Width,58.,Size.X,Top,Size.Y-216.,Rect)) continue;
+                if (!Layout.Place(Anchor.X,Anchor.Y,Width,58.,Size.X,Top,Size.Y-216.,Rect))
+                {
+                    if (bGroup) Pennant(Anchor);
+                    continue;
+                }
                 const FVector2D At(Rect.x,Rect.y), Extent(Rect.w,Rect.h);
                 Used.Add(FBox2D(At,At+Extent));
-                const auto Accent = Priority==0 ? Alarm : Gold;
+                const auto Accent = Priority==0 ? Alarm : bGroup ? GroupInk : Gold;
                 const double Tail = Anchor.Y < At.Y ? At.Y : At.Y+Rect.h;
                 Stroke({{FMath::Clamp(Anchor.X,At.X+5,At.X+Width-5),Tail},Anchor},Accent,1.f);
                 Stroke({Anchor+FVector2D(0,-3),Anchor+FVector2D(3,0),Anchor+FVector2D(0,3),
                     Anchor+FVector2D(-3,0),Anchor+FVector2D(0,-3)},Accent,1.3f);
-                Box(At,Extent,FLinearColor(FColor(22,25,29,235)));
-                Box(At,{Width,Priority==1 ? 2. : 1.},Accent);
-                Box(At+FVector2D(4,4),{19,31},Priority==0 ? FLinearColor(FColor(133,65,41)) : FLinearColor(FColor(56,83,109)));
+                Box(At,Extent,bGroup ? FLinearColor(FColor(9,53,55,248)) : FLinearColor(FColor(22,25,29,235)));
+                Box(At,{Width,Priority==1 || bGroup ? 2. : 1.},Accent);
+                if (bGroup)
+                {
+                    Box(At,{3,58},GroupInk);
+                    Stroke({At+FVector2D(7,42),At+FVector2D(14,47),At+FVector2D(21,42)},GroupInk,2.f);
+                }
+                Box(At+FVector2D(4,4),{19,31},bGroup ? FLinearColor(FColor(6,123,111)) :
+                    Priority==0 ? FLinearColor(FColor(133,65,41)) : FLinearColor(FColor(56,83,109)));
                 Stroke({At+FVector2D(4,39),At+FVector2D(4,4),At+FVector2D(23,4)},Accent,1.5f);
                 Stroke({At+FVector2D(7,32),At+FVector2D(14,29),At+FVector2D(21,32)},Accent,1.1f);
                 if (Priority==1)
                     Stroke({At+FVector2D(1,2),At+FVector2D(-3,-3),At+FVector2D(1,-8),At+FVector2D(5,-3),At+FVector2D(1,2)},Ivory,1.7f);
                 Stroke({At+FVector2D(10,18),At+FVector2D(14,13),At+FVector2D(18,18),At+FVector2D(14,23),At+FVector2D(10,18)},Ivory,1.f);
-                FString Name = Card.Name.ToString();
+                FString Name = Card.bMagic ? TEXT("Маг") : CompactFieldName(Card.Name).ToString();
                 const auto& Faction = Battle->GetHudState().BlueFaction;
                 if (!Faction.IsEmpty()) Name.RemoveFromStart(Faction.ToString()+TEXT(" · "));
                 const FString Count = FString::Printf(TEXT("%d/%d"),Card.Living,Card.Starting);
@@ -491,7 +530,7 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                         Name = Name.Mid(Space+1)+TEXT(" · ")+Name.Left(Space);
                 }
                 Name = FText::FromString(Name.Left(1)).ToUpper().ToString() + Name.Mid(1);
-                Label(At+FVector2D(30,2),NameWidth,Name,Heading,Ivory);
+                Label(At+FVector2D(30,2),NameWidth,Name,Heading,bGroup ? GroupInk : Ivory);
                 Label(At+FVector2D(Width-CountWidth-6,28),CountWidth,Count,Small,Ivory);
                 const FText Status = Priority==0 && Incident ? Incident->Title : !Card.FlagState.IsEmpty() ? Card.FlagState :
                     Card.bDisordered ? LOCTEXT("FlagBroken","Строй нарушен") : Card.bContact ? LOCTEXT("FlagContact","Контакт") :
@@ -502,7 +541,7 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                     const double Meter = Width-39.;
                     Box(At+FVector2D(30,50),{Meter,3},FLinearColor(FColor(84,84,78)));
                     Box(At+FVector2D(30,50),{Meter*FMath::Clamp(double(Card.Living)/Card.Starting,0.,1.),3},
-                        Priority==0 ? Alarm : FLinearColor(FColor(134,180,158)));
+                        Priority==0 ? Alarm : bGroup ? GroupInk : FLinearColor(FColor(134,180,158)));
                 }
             }
         return Used;
@@ -524,9 +563,10 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
             : Card.bDisordered ? LOCTEXT("FlagBroken", "Строй нарушен")
             : Card.bContact ? LOCTEXT("FlagContact", "Контакт") : LOCTEXT("FlagReady", "В строю");
         const bool bFocused = Card.Id == Focus;
-        const auto Symbol = bFocused || Card.bMagic ? Card.Name
+        // Preserve the single-caster pick target without a permanent nameplate.
+        const auto Symbol = Card.bMagic ? LOCTEXT("CasterGlyph", "✦") : bFocused ? CompactFieldName(Card.Name)
             : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
-        const FText Detail = !Card.Activity.IsEmpty() ? Card.Activity : State;
+        const FText Detail = Card.bMagic ? LOCTEXT("ActiveMage", "Маг") : State;
         const FVector2D TextSize = Measure->Measure(Symbol, Font);
         const FVector2D DetailSize = bFocused ? Measure->Measure(Detail, StatusFont) : FVector2D::ZeroVector;
         const FVector2D FlagSize(FMath::Max(TextSize.X, DetailSize.X) + (bFocused ? 32 : 16), TextSize.Y + DetailSize.Y + (bFocused ? 11 : 8));

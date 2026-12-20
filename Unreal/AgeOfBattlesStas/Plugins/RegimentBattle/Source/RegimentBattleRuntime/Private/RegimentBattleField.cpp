@@ -2888,7 +2888,7 @@ struct FRegimentBattleSession
     TMap<ERegimentHistoricalFigure, FHistoricalOutfitBatch> HistoricalDress;
     FAncientMeshBatch AdjutantKit;
     FAncientMeshBatch CommandKits[2];
-    FAncientMeshBatch CostumeFaces[2];
+    FAncientMeshBatch CostumeFaces[int32(ERegimentCostumeFace::Count)];
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> HistoricalProxies;
     TMap<TPair<ERegimentHistoricalFigure, ERegimentInstrument>, FAncientMeshBatch> MusicianProxies;
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FlyingProxies;
@@ -7175,6 +7175,23 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     CaptainHud->SlatePrepass();
     TestTrue(TEXT("The captain sees his own movement order"),
         Locate(Locate, FArrangedWidget(CaptainHud, View), TEXT("Переместить полк")).IsSet());
+    const auto CaptainPage = [&](const TCHAR* Caption)
+    {
+        CaptainHud->SlatePrepass();
+        return Locate(Locate, FArrangedWidget(CaptainHud, View), Caption).IsSet();
+    };
+    TestTrue(TEXT("The primary page explains targeting without expanding the seven voice commands"),
+        CaptainPage(TEXT("ЛКМ по врагу")) && !CaptainPage(TEXT("Голосовые приказы")));
+    TestTrue(TEXT("Voice orders open in one click and never displace movement"),
+        Click(CaptainHud, TEXT("RegimentVoicePage")) && CaptainPage(TEXT("Голосовые приказы")) &&
+        !CaptainPage(TEXT("Переместить полк")));
+    TestTrue(TEXT("The tactics page exposes formations"),
+        Click(CaptainHud, TEXT("RegimentTacticsPage")) && CaptainPage(TEXT("Развернуть в линию")));
+    TestTrue(TEXT("The officer page groups possession and keys"),
+        Click(CaptainHud, TEXT("RegimentOfficerPage")) && CaptainPage(TEXT("Сменить офицера")) &&
+        CaptainPage(TEXT("Ctrl + цифра")));
+    TestTrue(TEXT("Returning to the main page restores movement"),
+        Click(CaptainHud, TEXT("RegimentOrdersPage")) && CaptainPage(TEXT("Переместить полк")));
     TestFalse(TEXT("A regimental officer has no army-wide attack control"), OnDesk(TEXT("Назначить главный удар")));
     Field->IssueOfficerOrder(ERegimentPlayerOrder::GeneralMainAttack);
     TestFalse(TEXT("A stale staff click cannot enter army targeting after a tier change"), Session.PlotOrder.IsSet());
@@ -8720,8 +8737,8 @@ bool ARegimentBattleField::StartBattle()
             Session->JavelinVisuals = AddProjectile(Javelin.Mesh.Get());
     }
     if (!Session->HistoricalDress.IsEmpty() || !Session->EraHeadgear.IsEmpty())
-        for (int32 Covered = 0; Covered < 2; ++Covered)
-            Session->CostumeFaces[Covered].Create(*this, BuildRegimentCostumeFace(Covered != 0), BaseMaterial, true);
+        for (int32 Index = 0; Index < int32(ERegimentCostumeFace::Count); ++Index)
+            Session->CostumeFaces[Index].Create(*this, BuildRegimentCostumeFace(ERegimentCostumeFace(Index)), BaseMaterial, true);
     if (ProjectileSphere && bArcane)
         Session->ArcaneVisuals = AddProjectile(ProjectileSphere, FColor(89, 183, 254));
     if (bBowProjectiles)
@@ -9221,6 +9238,8 @@ void ARegimentBattleField::RefreshDecisionEntries()
         if (Commander && Commander->alive)
         {
             Entry.Commander = Commander->id.value;
+            Entry.bIndividualMage = !Entry.bGeneral && !Officer->magic_circle &&
+                Officer->magic_school != battle::MagicSchool::None;
             if (Officer->magic_circle)
             {
                 const auto Roster = battle::MagicCircleRoster(Battle, Commander->id);
@@ -9443,6 +9462,7 @@ void ARegimentBattleField::RefreshDecisionEntries()
             continue;
         auto& Entry = Entries.AddDefaulted_GetRef();
         Entry.Node = RegimentOfficerOrders::MagicPickerNode(Officer.unit);
+        Entry.bIndividualMage = bCaster && !bCircle;
         Entry.Commander = Officer.unit.value;
         Entry.Regiment = Member->regiment.value;
         Entry.Team = 0;
@@ -14762,6 +14782,11 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             RefreshArmyGroups();
         const battle::RegimentId StaffMember{StaffSelection()};
         const auto Excluded = Session->ProtectedReserves();
+        const auto Link = RegimentStaffOrders::DescribeLink(World, bArmy ? OfficerHudState.SelectedArmyGroup :
+            Entry && Entry->CommandTier == 2 ? Entry->Node : 0);
+        OfficerHudState.StaffLink = Link.Summary;
+        OfficerHudState.StaffLinkDetails = Link.Details;
+        OfficerHudState.bStaffLinkLimited = Link.bLimited;
         OfficerHudState.StaffOrderStatus = OfficerHudState.CommandTier >= 2
             ? RegimentStaffOrders::Latest(World, StaffMember, Session->PendingCommands) : FText::GetEmpty();
         // A destination changes which reserve is closest. Availability only needs the planner's preview.
@@ -15370,13 +15395,11 @@ bool ARegimentBattleField::AdvanceBattleSimulation(float DeltaSeconds)
         !(Mission && Mission->bSmoke) && FPlatformProcess::SupportsMultithreading())
         Session->Worker = MakeUnique<FRegimentStepWorker>();
     auto* Worker = Session->Worker.Get();
-    const double PlaybackSeconds = Session->ParryFocus.ScaleDelta(FPlatformTime::Seconds(), DeltaSeconds);
+    const double PlaybackSeconds = FRegimentBattlePlayback::BattleSeconds(
+        Session->ParryFocus.ScaleDelta(FPlatformTime::Seconds(), DeltaSeconds));
     if (Worker)
-    {
-        const double Rate = GetBattleSpeed() == ERegimentBattleSpeed::Half ? .5
-            : GetBattleSpeed() == ERegimentBattleSpeed::Double ? 2. : 1.;
-        Session->VisualClock.Advance(PlaybackSeconds * Rate, FRegimentBattlePlayback::StepSeconds, IsBattlePaused());
-    }
+        Session->VisualClock.Advance(PlaybackSeconds * Session->Playback.SpeedMultiplier(),
+            FRegimentBattlePlayback::StepSeconds, IsBattlePaused());
     // In async mode one pass can publish the previous result, another can start the next step.
     const int32 StepsPerFrame = Worker && Worker->Busy() ? 2 : bLargeBattle ? 1 : 8;
     if (Simulation.outcome == battle::BattleOutcome::Running && HudState.Status != ERegimentBattleStatus::Failed)
@@ -15938,10 +15961,9 @@ void ARegimentBattleField::PresentBattleSimulation(float DeltaSeconds, bool bTic
         Session->HeroResponse.NeedsTimeAt(BeforeHeroTick, Session->bAncient) ||
         !Session->DragonBreaths.IsEmpty() || bRecoveringDragon) && !IsBattlePaused())
     {
-        const auto Speed = GetBattleSpeed();
-        const double Rate = Speed == ERegimentBattleSpeed::Half ? 0.5 : Speed == ERegimentBattleSpeed::Double ? 2.0 : 1.0;
+        const double Rate = Session->Playback.SpeedMultiplier();
         const double PreviousTicks = Session->PostBattleTicks;
-        Session->PostBattleTicks += Rate * DeltaSeconds / FRegimentBattlePlayback::StepSeconds;
+        Session->PostBattleTicks += Rate * FRegimentBattlePlayback::BattleSeconds(DeltaSeconds) / FRegimentBattlePlayback::StepSeconds;
         Session->SampleMagicRingPhase();
         Session->UpdateMagicRingFeedback(*GetWorld());
         Session->PresentMagicRing();
@@ -16603,7 +16625,7 @@ bool ARegimentBattleField::PresentFrame()
         const auto Costume = bHistoricalHeadgear ? Dress : ERegimentHistoricalFigure::None;
         const bool bCustomFace = RegimentHistoricalHasCustomFace(Costume);
         auto* CostumeFace = bAuthoredHeadgear && !bCustomFace
-            ? &Session->CostumeFaces[RegimentHeadgearCoversFace(Costume, Visual)] : nullptr;
+            ? &Session->CostumeFaces[int32(RegimentCostumeFaceStyle(Costume, Visual))] : nullptr;
         auto* Tack = bMounted ? Session->HistoricalTack.Find(Dress) : nullptr;
         const auto HandWeapon = HistoricalHandProp(Session->bAncient, Dress, Unit);
         auto* RiggedWeapon = Session->RiggedWeapons.Find(Dress);
@@ -16644,6 +16666,7 @@ bool ARegimentBattleField::PresentFrame()
         const bool bUsesShield = !bBareHands && !Unit.archer && !bMusket && !bMountedArchery &&
             (ShieldStyle.IsSet() || (CommandFigure == ECommandFigure::None && bFallbackShield));
         const bool bOfficerGrip = Session->bAncient && bUsesShield && ShieldStyle && WearsOfficerShield(CommandFigure, Unit);
+        const bool bHandGrip = bOfficerGrip || ShieldStyle == ERegimentAncientShield::RoundMedieval;
         auto* PaintedShield = bUsesShield && ShieldStyle
             ? (bOfficerGrip ? Session->OfficerShields : Session->AncientShields).Find(*ShieldStyle) : nullptr;
         const FVector ShieldAt = bMounted ? FVector(17, -30, 106 + RiderHeight)
@@ -16707,8 +16730,8 @@ bool ARegimentBattleField::PresentFrame()
                 HistoricalProxy = MusicianProxy;
             const bool bBakedBody = HistoricalProxy && HistoricalProxy->Mesh;
             auto* ProxyHat = !bBakedBody && EraHat && EraHat->Mesh ? EraHat : nullptr;
-            const bool bCoveredProxy = RegimentHeadgearCoversFace(ERegimentHistoricalFigure::None, Visual);
-            auto* ProxyFace = ProxyHat ? &Session->CostumeFaces[bCoveredProxy] : nullptr;
+            const auto ProxyFaceStyle = RegimentCostumeFaceStyle(ERegimentHistoricalFigure::None, Visual);
+            auto* ProxyFace = ProxyHat ? &Session->CostumeFaces[int32(ProxyFaceStyle)] : nullptr;
             const bool bShowProxyFace = ProxyFace && ProxyFace->Mesh;
             if (bBakedBody)
             {
@@ -16765,10 +16788,12 @@ bool ARegimentBattleField::PresentFrame()
                 AddOutfitPart(InstrumentModel, FTransform(Rotation * Carry.GetRotation(),
                     ProxyPose.TransformPosition(Feet + Carry.GetLocation() * Scale), FVector(Scale) * Stretch));
             }
-            if (PaintedShield && PaintedShield->Mesh && bOfficerGrip && !bRoofShield)
+            if (PaintedShield && PaintedShield->Mesh && bHandGrip && !bRoofShield)
             {
                 const double Scale = EraScale * Stature;
-                const FVector Center = FVector(19, -29, 93) * Scale - RegimentOfficerShieldGrip;
+                const FVector Grip = FVector(19, -29, 93) + (bMounted
+                    ? FVector(MountedTack.Seat.X, 0, RegimentHistoricalSeatOffset(Dress)) : FVector::ZeroVector);
+                const FVector Center = Grip * Scale - RegimentShieldGrip;
                 AddOutfitPart(PaintedShield, FTransform(ProxyRotation, ProxyPose.TransformPosition(Center), Stretch));
             }
             else if (PaintedShield && PaintedShield->Mesh)
@@ -17558,8 +17583,8 @@ bool ARegimentBattleField::PresentFrame()
             }
             if (auto* Shield = View.Shield.Get(); Shield && View.Anchors && !View.bRoofShield)
             {
-                const FTransform ShieldPose = bOfficerGrip
-                    ? Rig->OfficerShieldPose(*View.Anchors, 1. / View.MeshScale)
+                const FTransform ShieldPose = bHandGrip
+                    ? Rig->HandShieldPose(*View.Anchors, 1. / View.MeshScale)
                     : View.ShieldRestPose * Rig->LeftShieldDelta(*View.Anchors);
                 if (!ShieldPose.Equals(Shield->GetRelativeTransform()))
                     Shield->SetRelativeTransform(ShieldPose);

@@ -38,6 +38,39 @@ FText RegimentName(const battle::RegimentState& Regiment)
         : FText::AsCultureInvariant(UTF8_TO_TCHAR(Regiment.name.c_str()));
 }
 
+FText CompactFieldName(const FText& Name)
+{
+    const FString Full = Name.ToString();
+    if (Full.StartsWith(TEXT("Командующий · ")))
+        return NSLOCTEXT("RegimentBattle", "FieldGeneral", "Главком");
+    const int32 Cut = Full.Find(TEXT(" · "), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+    // Default armies put a mounted suffix after the numbered name instead of a faction before it.
+    FString Unit = Cut <= 0 ? Full : FChar::IsDigit(Full[Cut-1]) ? Full.Left(Cut) : Full.Mid(Cut + 3).TrimStartAndEnd();
+    if (Unit.Len() > 19)
+    {
+        int32 Space;
+        if (Unit.FindLastChar(TEXT(' '), Space))
+        {
+            const FString Number = Unit.Mid(Space + 1);
+            if (Number.IsNumeric())
+            {
+                const FString Type = Unit.Left(Space);
+                const int32 FirstSpace = Type.Find(TEXT(" "));
+                if (FirstSpace > 0)
+                {
+                    const FString First = Type.Left(FirstSpace);
+                    // E.g. French cuirassiers keep "cuirassiers", not just their nationality.
+                    const bool Adjective = First.EndsWith(TEXT("ие")) || First.EndsWith(TEXT("ые")) ||
+                        First.EndsWith(TEXT("ая")) || First.EndsWith(TEXT("ий")) || First.EndsWith(TEXT("ый"));
+                    Unit = (Adjective ? Type.Mid(FirstSpace+1) : First) + TEXT(" ") + Number;
+                    Unit = Unit.Left(1).ToUpper() + Unit.Mid(1);
+                }
+            }
+        }
+    }
+    return Unit.IsEmpty() || Unit == Full ? Name : FText::AsCultureInvariant(MoveTemp(Unit));
+}
+
 void FRegimentBattleNotices::ObserveHit(const battle::World& World, const battle::BattleEvent& Hit,
     const battle::UnitState& Target, const FVector& Location)
 {

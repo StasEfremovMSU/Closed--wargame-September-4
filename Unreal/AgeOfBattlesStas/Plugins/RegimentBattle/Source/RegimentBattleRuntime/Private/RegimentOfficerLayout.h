@@ -21,6 +21,11 @@ constexpr Mode ModeFor(bool active, bool sheetOpen, bool specialized)
     return sheetOpen ? Mode::Headquarters : Mode::Field;
 }
 
+constexpr bool OwnGroup(int tier, bool inCommand, bool temporary)
+{
+    return tier == 2 && inCommand && !temporary;
+}
+
 constexpr int Priority(std::uint64_t id, std::uint64_t selected, std::uint64_t crisis)
 {
     return id == crisis && crisis ? 0 : id == selected ? 1 : 2;

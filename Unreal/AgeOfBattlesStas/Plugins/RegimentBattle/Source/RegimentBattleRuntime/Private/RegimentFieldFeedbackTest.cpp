@@ -2,6 +2,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentFieldFeedback.h"
+#include "RegimentBattleNotices.h"
+#include "RegimentOfficerLayout.h"
 #include "RegimentMissionPreset.h"
 #include "RegimentMissionScenario.h"
 #include "battle/Control.h"
@@ -12,6 +14,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldFeedbackTest, "RegimentBattle.Pre
 
 bool FRegimentFieldFeedbackTest::RunTest(const FString&)
 {
+    TestEqual(TEXT("Strip faction and retain regiment ordinal"),
+        CompactFieldName(FText::FromString(TEXT("Королевская армия Медного Двора · Алебарды Красной башни 12"))).ToString(),
+        FString(TEXT("Алебарды 12")));
+    TestEqual(TEXT("Keep the unit type after a nationality"),
+        CompactFieldName(FText::FromString(TEXT("Франция · Французские кирасиры 5"))).ToString(),
+        FString(TEXT("Кирасиры 5")));
+    TestEqual(TEXT("Mounted suffix preserves the ordinal"),
+        CompactFieldName(FText::FromString(TEXT("Синий 1 · конный"))).ToString(), FString(TEXT("Синий 1")));
+    TestEqual(TEXT("Short names survive intact"), CompactFieldName(FText::FromString(TEXT("Гренадеры 4"))).ToString(),
+        FString(TEXT("Гренадеры 4")));
+    TestTrue(TEXT("Direct group highlighted"), RegimentOfficerLayout::OwnGroup(2, true, false));
+    TestFalse(TEXT("Borrowed troops do not belong to group"), RegimentOfficerLayout::OwnGroup(2, true, true));
+    TestFalse(TEXT("No false group for the general"), RegimentOfficerLayout::OwnGroup(3, true, false));
+    TestFalse(TEXT("Unaffiliated troops are neutral"), RegimentOfficerLayout::OwnGroup(2, false, false));
     FRegimentFieldFeedback Feedback;
     battle::RegimentState Regiment;
     Regiment.id = {1};

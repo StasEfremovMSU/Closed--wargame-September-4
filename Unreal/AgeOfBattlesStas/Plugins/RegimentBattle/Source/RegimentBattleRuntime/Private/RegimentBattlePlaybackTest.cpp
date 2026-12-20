@@ -8,6 +8,21 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattlePlaybackTest, "RegimentBattle.Pl
 
 bool FRegimentBattlePlaybackTest::RunTest(const FString& Parameters)
 {
+    // Wall time, including frame rates seen in a light skirmish and a full siege.
+    for (const int32 Fps : {30, 60, 144})
+        for (auto Speed : {ERegimentBattleSpeed::Half, ERegimentBattleSpeed::Normal, ERegimentBattleSpeed::Double})
+        {
+            FRegimentBattlePlayback Clock;
+            Clock.SetSpeed(Speed);
+            int32 Steps = 0;
+            for (int32 Frame = 0; Frame < 4 * Fps; ++Frame)
+            {
+                Clock.AddTime(Clock.BattleSeconds(1.0 / Fps), 2);
+                while (Clock.TakeStep()) ++Steps;
+            }
+            TestEqual(TEXT("Battle tempo independent of rendering frequency"), Steps,
+                Speed == ERegimentBattleSpeed::Half ? 26 : Speed == ERegimentBattleSpeed::Double ? 104 : 52);
+        }
     FRegimentBattlePlayback Playback;
     Playback.AddTime(0.025);
     TestFalse(TEXT("Half of a tick waits for the next frame"), Playback.TakeStep());
