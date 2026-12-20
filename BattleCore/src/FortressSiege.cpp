@@ -106,7 +106,10 @@ bool DamageSiegeSegment(World &world, uint32_t id, UnitId source, unsigned hits,
         return false;
     const auto &spec = world.scenario.siege_segments[id - 1];
     const auto &fort = *world.scenario.fortress;
-    if (spec.kind != SiegeSegmentKind::OuterGate && FortressOuterGateSegment(world) &&
+    // High-arc stones can clear the outer rampart. Gate assaults still need access to the ward.
+    const bool plunging_fire = fort.castle_town && spec.kind == SiegeSegmentKind::Wall &&
+        cause && actor->platform == BattlePlatform::Catapult;
+    if (!plunging_fire && spec.kind != SiegeSegmentKind::OuterGate && FortressOuterGateSegment(world) &&
         !FortressOuterLineBreached(world) &&
         (fort.castle_town ? !InDaykanOuterCurtain(fort, actor->pose.position, fort.wall_half_thickness)
                           : spec.kind == SiegeSegmentKind::Gate))

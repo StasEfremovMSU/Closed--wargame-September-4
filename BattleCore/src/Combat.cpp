@@ -329,12 +329,11 @@ uint32_t SelectSiegeTarget(const World &world, const UnitState &unit, const Regi
     uint32_t best = 0;
     float nearest = MaxProjectileRange(world, unit, regiment.fire_discipline);
     bool best_reserved = true;
-    const bool two_gate_court = world.scenario.fortress && !world.scenario.fortress->castle_town &&
-        FortressOuterGateSegment(world);
+    const bool leave_gates_to_rams = FortressOuterGateSegment(world) != 0;
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         if (!SiegeSegmentIntact(world, id) || !CanReachSiegeSegment(world, unit, id, regiment.fire_discipline))
             continue;
-        if (two_gate_court && world.scenario.siege_segments[id - 1].kind != SiegeSegmentKind::Wall)
+        if (leave_gates_to_rams && world.scenario.siege_segments[id - 1].kind != SiegeSegmentKind::Wall)
             continue; // Leave both sets of doors to the ram crews. Explicit fire orders are handled above.
         const float gap = ProjectileDistance(unit.pose.position, SiegeSegmentAimPoint(world, id));
         const bool reserved = std::ranges::any_of(world.siege_equipment, [&](const SiegeEquipmentState &equipment) {

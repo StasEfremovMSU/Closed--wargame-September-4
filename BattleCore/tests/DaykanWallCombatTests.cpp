@@ -44,6 +44,48 @@ bool Launched(const World &world, UnitId source, UnitId target, bool projectile)
 }
 }
 
+TEST_CASE("fortress.Daykan high-arc batteries breach the citadel before the ram opens the outer gate") {
+    auto scenario = DaykanWall({10.f, -20.f, 0.f});
+    auto &gun = scenario.units.back();
+    gun.platform = BattlePlatform::Catapult;
+    gun.archer = true;
+    gun.weapon = {.damage = 8.f, .range = 40.f, .cooldown_ticks = 90, .projectile_speed_mps = 17.f,
+                  .base_accuracy = .5f};
+    gun.ammunition = 12;
+    scenario.regiments.back().pose.position = gun.pose.position = {-61.f, -35.f, 0.f};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto outer = FortressOuterGateSegment(world);
+    const auto inner = FortressGateSegment(world);
+    unsigned launches = 0;
+    uint32_t breach = 0;
+    for (; world.tick < 1400; ++world.tick) {
+        std::vector<BattleEvent> events;
+        BuildCombatEvents(world, events);
+        for (const auto &event : events)
+            if (event.kind == EventKind::AttackLaunched && event.source == gun.id) {
+                ++launches;
+                CHECK(event.high_arc);
+                CHECK(event.siege_segment != outer);
+                CHECK(event.siege_segment != inner);
+            }
+        world.events.clear();
+        CommitCombatEvents(world, events);
+        for (const auto &event : world.events)
+            if (event.kind == EventKind::SiegeBreached && event.source == gun.id)
+                breach = event.siege_segment;
+    }
+    REQUIRE(breach);
+    CHECK(SiegeWallSectionCollapsed(world, breach));
+    CHECK(SiegeSegmentIntact(world, outer));
+    CHECK(SiegeSegmentIntact(world, inner));
+    CHECK(launches == gun.ammunition);
+    CHECK_FALSE(HasProjectileAmmunition(world, *FindUnit(world, gun.id)));
+    CHECK(std::ranges::find(world.scenario.obstacles, scenario.siege_segments[breach - 1].bounds) ==
+          world.scenario.obstacles.end());
+}
+
 TEST_CASE("fortress.Daykan automatic infantry waits for an occupied stair landing to clear") {
     auto scenario = DaykanWall({-50.f, -35.f, 4.8f});
     const Vec3 foot{-39.4f, -40.f, 0.f};
