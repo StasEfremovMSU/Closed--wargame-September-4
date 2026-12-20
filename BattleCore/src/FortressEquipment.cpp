@@ -36,6 +36,7 @@ constexpr float CarryOffset = 3.2f;
 constexpr float StationTolerance = .6f;
 constexpr Tick PickupTimeout = 2400;
 constexpr Tick RamRetryTicks = 80;
+constexpr Tick CourtRamRecruitTicks = 40;
 constexpr size_t DaykanRamPickupProbesPerRetry = 4;
 constexpr float EquipmentRecruitRange = 35.f;
 constexpr float LadderAssaultRange = 18.f;
@@ -330,9 +331,15 @@ void AdvancePickup(World &w, SiegeEquipmentState &equipment) {
         fail(FortressPickupFailed);
         return;
     }
-    if (Distance(regiment->pose.position, equipment.pose.position) > CrewRange)
+    // Keep the court planner's detached pickup available while the rest of the company
+    // marches. Probe on its recruitment cadence, using the same individual path checks.
+    const auto distance = Distance(regiment->pose.position, equipment.pose.position);
+    const bool detached = w.tick % CourtRamRecruitTicks == 0 && distance <= EquipmentRecruitRange &&
+        AutonomousRam(equipment) && !order->player_direct && order->priority == EquipmentOrderPriority &&
+        order->type == OrderType::MoveTo && TwoGateCourt(w);
+    if (!detached && distance > CrewRange)
         return;
-    const auto crew = FindCrew(w, *regiment, equipment);
+    const auto crew = FindCrew(w, *regiment, equipment, detached ? DaykanReserveRamCrewRange : CrewRange);
     if (!AssignedCount(crew))
         return;
 
@@ -1697,7 +1704,7 @@ void PlanPalaepaphosRam(World &world, const NavigationService &nav, const std::s
         return;
     }
     if ((ram.phase != SiegeEquipmentPhase::Parked && !clear_stranded_ram) ||
-        (world.tick > 1 && world.tick % 40 != 0))
+        (world.tick > 1 && world.tick % CourtRamRecruitTicks != 0))
         return;
     std::vector<std::pair<float, RegimentId>> candidates;
     for (const auto &company : world.regiments) {

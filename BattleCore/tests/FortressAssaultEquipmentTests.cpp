@@ -125,6 +125,89 @@ TEST_CASE("fortress.equipment_ram replacement marches to an abandoned ram before
     CHECK(world.siege_segments[gate - 1].remaining_hits < initial_hits);
 }
 
+TEST_CASE("fortress.equipment_ram a relief detail can reach the court ram ahead of its company") {
+    auto scenario = EquipmentTerrain(MarchTerrain::Palaepaphos, {200, 122});
+    AddCompany(scenario, {1}, 0, {90.f, -50.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-9.f, 7.f, 0.f});
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const Pose abandoned{{17.85f, 7.f, 0.f}, 0.f};
+    world.siege_equipment = {{SiegeEquipmentKind::Ram, SiegeEquipmentPhase::Parked, abandoned}};
+    const GridNavigationService nav(scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
+    PlanFortressRam(world, nav, {});
+    REQUIRE(Step(world, {}, {}, nav));
+    auto &company = *FindRegiment(world, {2});
+    auto &ram = world.siege_equipment.front();
+    REQUIRE(ram.phase == SiegeEquipmentPhase::Approaching);
+    REQUIRE(ram.siege_segment == FortressOuterGateSegment(world));
+    REQUIRE(company.order);
+    REQUIRE(company.order->id == ram.approach_order);
+    REQUIRE(company.order->status == OrderStatus::Active);
+    REQUIRE(Distance(company.pose.position, abandoned.position) > 22.f);
+    for (size_t i = 0; i < 4; ++i)
+        FindUnit(world, company.units[i])->pose.position = {-3.f, 5.5f + float(i), 0.f};
+    world.tick = 40;
+    auto expected = SiegeEquipmentPhase::Approaching;
+    auto expected_order = OrderStatus::Active;
+    SUBCASE("four reachable infantry claim the ram without moving it or teleporting") {
+        expected = SiegeEquipmentPhase::Carrying;
+        expected_order = OrderStatus::Completed;
+    }
+    SUBCASE("the fourth soldier is outside the detached crew radius") {
+        FindUnit(world, company.units[3])->pose.position.x = -5.f;
+    }
+    SUBCASE("only three infantry are available in the company") {
+        for (size_t i = 3; i < company.units.size(); ++i)
+            FindUnit(world, company.units[i])->speed = 0.f;
+        expected = SiegeEquipmentPhase::Parked;
+        expected_order = OrderStatus::Cancelled;
+    }
+    SUBCASE("a barrier cuts off the detail") {
+        world.scenario.obstacles.push_back({5.f, 2.f, 6.f, 12.f});
+    }
+    SUBCASE("enemy ranks block the detached crew") {
+        FindRegiment(world, {1})->pose.position = {8.f, 7.f, 0.f};
+    }
+    SUBCASE("the company panics") {
+        company.panic = true;
+        expected = SiegeEquipmentPhase::Parked;
+        expected_order = OrderStatus::Cancelled;
+    }
+    SUBCASE("the approach failed") {
+        company.order->status = OrderStatus::Failed;
+        expected = SiegeEquipmentPhase::Parked;
+        expected_order = OrderStatus::Failed;
+    }
+    SUBCASE("the approach timed out") {
+        world.tick = 2440;
+        expected = SiegeEquipmentPhase::Parked;
+        expected_order = OrderStatus::Cancelled;
+    }
+    SUBCASE("a replacement order remains in force") {
+        company.order->id = {world.next_order_id++};
+        expected = SiegeEquipmentPhase::Parked;
+    }
+    SUBCASE("a manual pickup waits for the company") {
+        ram.siege_segment = 0;
+        company.order->player_direct = true;
+        company.order->priority = PlayerOrderPriority;
+    }
+    AdvanceFortressEquipment(world);
+    CHECK(company.order->status == expected_order);
+    CHECK(ram.pose == abandoned);
+    REQUIRE(ram.phase == expected);
+    if (expected == SiegeEquipmentPhase::Carrying) {
+        CHECK(company.route.empty());
+        for (size_t i = 0; i < 4; ++i) {
+            CHECK(std::ranges::count(ram.crew, company.units[i]) == 1);
+            CHECK(FindUnit(world, company.units[i])->pose.position == Vec3{-3.f, 5.5f + float(i), 0.f});
+        }
+    } else {
+        CHECK(std::ranges::count(ram.crew, UnitId{}) == 4);
+    }
+}
+
 TEST_CASE("fortress.Daykan a ram crew resumes the assault through a road too narrow for its regiment") {
     constexpr MarchField field{360, 260};
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
