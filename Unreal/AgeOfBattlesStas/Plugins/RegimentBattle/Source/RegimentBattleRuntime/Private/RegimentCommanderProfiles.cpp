@@ -9,6 +9,7 @@
 #include "Internationalization/Internationalization.h"
 #include "Misc/Crc.h"
 #include "Misc/Paths.h"
+#include "RegimentMergon.h"
 #include "RegimentMissionScenario.h"
 #include "Styling/CoreStyle.h"
 #include "UObject/StrongObjectPtr.h"
@@ -539,6 +540,7 @@ void Apply(battle::Scenario& Scenario, const FMissionPreset& Preset)
 
     auto& Hierarchy = Scenario.command_setup->hierarchy;
     const auto Historic = std::ranges::find(HistoricalBattles, Preset.HistoricalIdentity, &FHistoricalBattle::Mission);
+    const auto* Episode = RegimentMergon::FindEpisode(Preset.Id);
     battle::command::NodeId HistoricalGroup;
     if (Historic != std::end(HistoricalBattles) && Historic->BlueGroup != NoCommander)
     {
@@ -555,7 +557,7 @@ void Apply(battle::Scenario& Scenario, const FMissionPreset& Preset)
         Units.Add(Unit.id.value, &Unit);
     const FString* Factions[] = {&Preset.Era.BlueFaction, &Preset.Era.OrangeFaction};
     const FNamePool* Pools[] = {FindPool(Preset.Era.Id, *Factions[0]), FindPool(Preset.Era.Id, *Factions[1])};
-    for (const auto& Node : Hierarchy.nodes)
+    for (auto& Node : Hierarchy.nodes)
     {
         const auto Officer = std::ranges::find(Scenario.officers, Node.commander, &battle::OfficerSpec::id);
         const auto Profile = std::ranges::find(Hierarchy.officers, Node.commander, &battle::command::OfficerProfile::officer);
@@ -577,8 +579,13 @@ void Apply(battle::Scenario& Scenario, const FMissionPreset& Preset)
         const uint64 Seed = ProfileSeed(Preset, *Factions[Team], Node);
         const auto Style = Node.level == Level::Army && Preset.Era.IsSet() && !Preset.IsReadOnly()
             ? Preset.Era.ArmyCommanderStyles[Team] : EMissionCommanderStyle::Generated;
-        const FString Name = Named ? FString(Named->Name) : ArmyCandidateName(Pools[Team], Seed, Style);
+        const FText StoryName = Episode && Node.level == Level::Army
+            ? (Team == 0 ? Episode->BlueCommander : Episode->OrangeCommander) : FText::GetEmpty();
+        const FString Name = !StoryName.IsEmpty() ? StoryName.ToString()
+            : Named ? FString(Named->Name) : ArmyCandidateName(Pools[Team], Seed, Style);
         Unit->name = TCHAR_TO_UTF8(*Name);
+        if (!StoryName.IsEmpty())
+            Node.name = Unit->name;
 
         uint8 Personal = Named ? Named->Personal : uint8(Seed % 10);
         uint8 General = Named ? Named->General : uint8((Seed >> 16) % 10);

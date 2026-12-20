@@ -83,7 +83,9 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
     FMissionAuthoringPreview Preview;
     Preview.Field = Preset.Field;
     Preview.bTactical = Preset.StartsInBattle();
-    Preview.bPositiveYDown = RegimentMergon::FindFortress(Preset.Id) != nullptr;
+    if (const auto* Layout = RegimentMergon::FindLayout(Preset.Id))
+        Preview.bPositiveYDown = Layout->Fortress.IsSet();
+    const bool bStoryOpening = Preset.IsReadOnly() && RegimentMergon::FindEpisode(Preset.Id);
     const auto Opening = MakeMissionOpening(Preset);
     const auto AddIndividuals = [&](const battle::World* World)
     {
@@ -122,7 +124,7 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
                 continue;
             const int32 Slot = int32(Company.id.value - 1);
             const auto& Entry = Preset.Roster[Slot];
-            if (RegimentMergon::IsHiddenAmbushArrival(Preset.Id, Company.team, Entry.ArrivalSeconds))
+            if (bStoryOpening && Entry.ArrivalSeconds > 0)
                 continue;
             const auto& Name = std::ranges::find(World.scenario.regiments, Company.id, &battle::RegimentSpec::id)->name;
             Preview.Spawns.Add({Slot, MissionGroup(Slot, Entry), UTF8_TO_TCHAR(Name.c_str()),

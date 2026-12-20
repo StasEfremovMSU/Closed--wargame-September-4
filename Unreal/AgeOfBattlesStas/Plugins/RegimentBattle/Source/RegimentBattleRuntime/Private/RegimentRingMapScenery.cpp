@@ -1,5 +1,6 @@
 #include "RegimentRingMapScenery.h"
 #include "RegimentMissionPreset.h"
+#include "RegimentSinenaLayout.h"
 #include "Engine/StaticMesh.h"
 
 namespace
@@ -57,6 +58,92 @@ void PlaceSettlement(FRegimentFieldScenery& Layout, FRegimentFieldScenery::FHeig
     if (!bFarm)
         Place(Stall, {-170., -255.}, 178., 1.07, 12.);
 }
+
+void PlaceElagon(FRegimentFieldScenery& Layout, FVector2D HalfExtent, FRegimentFieldScenery::FHeight Height)
+{
+    const FVector2D Origin(-HalfExtent.X, RegimentSinena::ElagonCenterYCm);
+    const auto Footing = [&](FVector2D Center, FVector2D HalfSize)
+    {
+        FVector2D Range(Height(Center));
+        for (const double X : {-HalfSize.X, HalfSize.X})
+            for (const double Y : {-HalfSize.Y, HalfSize.Y})
+            {
+                const double Z = Height(Center + FVector2D(X, Y));
+                Range.X = FMath::Min(Range.X, Z);
+                Range.Y = FMath::Max(Range.Y, Z);
+            }
+        return Range;
+    };
+
+    // The first tier is the city wall. A second curtain rises behind the roof line.
+    for (const FVector2D Tier : {FVector2D(RegimentSinena::ElagonGateSetbackCm, 3700.), FVector2D(6370., 2670.)})
+    {
+        const FVector2D Center = Origin - FVector2D(Tier.X, 0.);
+        const double Crest = Footing(Center, FVector2D(95., Tier.Y)).Y + 520.;
+        const auto Curtain = [&](double From, double To)
+        {
+            const int32 Bays = FMath::CeilToInt((To - From) / 640.);
+            const double Bay = (To - From) / Bays;
+            for (int32 Index = 0; Index < Bays; ++Index)
+            {
+                const FVector2D P(Center.X, From + (Index + .5) * Bay);
+                const double Base = Footing(P, FVector2D(115., Bay * .5)).X - 115.;
+                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"), FVector(P, Base), 90.,
+                    {(Bay + 12.) / 500., 1.44, (Crest - Base) / 480.});
+            }
+        };
+        if (Tier.X == RegimentSinena::ElagonGateSetbackCm)
+        {
+            const FVector2D Gate(Center.X, RegimentSinena::ElagonGateYCm);
+            constexpr double GateHalfWidth = 580.;
+            Curtain(Center.Y - Tier.Y, Gate.Y - GateHalfWidth);
+            Curtain(Gate.Y + GateHalfWidth, Center.Y + Tier.Y);
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortGateBent"),
+                FVector(Gate, Height(Gate + FVector2D(590., 0.)) - 12.), -90., {.80, .80, 1.03});
+        }
+        else
+            Curtain(Center.Y - Tier.Y, Center.Y + Tier.Y);
+        for (const double Side : {-1., 1.})
+        {
+            const FVector2D P = Center + FVector2D(-90., Side * Tier.Y);
+            const double Base = Footing(P, FVector2D(407., 407.)).X - 44.;
+            PlaceCopperBeacon(Layout, FVector(P, Base), {1.38, 1.38, 1.18});
+        }
+    }
+
+    struct FHouseRow { double Setback; int32 Count; double Scale; };
+    constexpr FHouseRow Rows[] = {{4300., 8, 1.18}, {5310., 7, 1.08}, {7180., 6, 1.11}, {8140., 5, 1.02}};
+    for (const auto& Row : Rows)
+        for (int32 Index = 0; Index < Row.Count; ++Index)
+        {
+            const FVector2D P = Origin + FVector2D(-Row.Setback - 155. * (Index % 2),
+                (Index - (Row.Count - 1) * .5) * 855. + 55. * FMath::Sin(Index * 2.));
+            if (Row.Setback < 5500. && FMath::Abs(P.Y - RegimentSinena::ElagonGateYCm) < 510.)
+                continue;
+            const double Scale = Row.Scale * (1. + .11 * (Index % 3));
+            const FVector2D Level = Footing(P, FVector2D(340., 265.) * Scale);
+            const double LevelTop = Level.Y + 13.;
+            const double Yaw = Index == Row.Count - 1 ? 12. : 90. + (Index % 3 - 1) * 13.;
+            Layout.PlaceDecoration(TEXT("FarmPlinth"), FVector(P, LevelTop), Yaw,
+                {Scale * 1.10, Scale * 1.22, (LevelTop - Level.X + 22.) / 100.});
+            Layout.PlaceDecoration(TEXT("Farmhouse"), FVector(P, LevelTop), Yaw, FVector(Scale));
+            const FName Roof = Index == 0 ? TEXT("RoofHipped") : Index % 3 == 1 ? TEXT("RoofSlate") : TEXT("RoofTile");
+            Layout.PlaceDecoration(Roof,
+                FVector(P, LevelTop + 365. * Scale), Yaw, {Scale * 620. / 800., Scale * 445. / 470., Scale});
+        }
+
+    const FVector2D Keep = Origin + FVector2D(-9620., 520.);
+    const FVector2D Level = Footing(Keep, FVector2D(1350., 920.));
+    Layout.PlaceDecoration(TEXT("RoyalCastle/KeepGabled"), FVector(Keep, Level.X - 95.), 0., {1.8, 1.8, 1.85});
+    for (const FVector2D Offset : {FVector2D(-750., -1650.), FVector2D(460., 1730.)})
+    {
+        const FVector2D P = Keep + Offset;
+        const double Base = Footing(P, FVector2D(440., 440.)).X - 55.;
+        const FVector Scale(1.48, 1.48, Offset.Y < 0. ? 1.54 : 1.43);
+        Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRoundHigh"), FVector(P, Base), 0., Scale);
+        Layout.PlaceDecoration(TEXT("RoyalCastle/RoofTurret"), FVector(P, Base + 1240. * Scale.Z), 0., Scale);
+    }
+}
 }
 
 ERegimentRingMapScenery RegimentRingMapSceneryFor(const FGuid& MissionId, battle::MarchTerrain Terrain)
@@ -76,7 +163,7 @@ ERegimentRingMapScenery RegimentRingMapSceneryFor(const FGuid& MissionId, battle
     if (Terrain == T::StoneWalls && MissionId == MissionLargeStoneWallsEncounterId)
         return S::RuinedEstate;
     if (Terrain == T::SinenaBridge)
-        return S::SinenaBridge;
+        return MissionId == MissionSinenaBridgeId ? S::PairedSinenaBridge : S::SinenaBridge;
     return S::None;
 }
 
@@ -85,25 +172,25 @@ void AddRegimentRingFieldScenery(FRegimentFieldScenery& Layout, ERegimentRingMap
 {
     using S = ERegimentRingMapScenery;
     constexpr double Bank = 100. * battle::MarchRiverHalfWidth;
-    if (Site == S::SinenaBridge)
+    if (Site == S::SinenaBridge || Site == S::PairedSinenaBridge)
     {
-        for (const auto& Tower : battle::SinenaWatchtowers)
-        {
-            const FVector Base(100. * Tower.center.x, 100. * Tower.center.y, 0.);
-            const bool bSouth = Tower.center.x > 0.f;
-            const double Width = Tower.radius_m / 2.5;
-            if (bSouth)
+        if (Site == S::SinenaBridge)
+            for (const auto& Tower : battle::SinenaWatchtowers)
             {
-                // Match the open fighting deck to the native station elevation (the kit's deck is 7.58 m).
-                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerCorner"), Base,
-                    Tower.center.y < 0.f ? 0. : -90., {Width, Width, Tower.deck_m / 7.58});
-                continue;
+                const FVector Base(100. * Tower.center.x, 100. * Tower.center.y, 0.);
+                const double Width = Tower.radius_m / 2.5;
+                if (Tower.center.x > 0.f)
+                {
+                    // The original fighting platform is 7.58 m above the kit pivot.
+                    Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerCorner"), Base,
+                        Tower.center.y < 0.f ? 0. : -90., {Width, Width, Tower.deck_m / 7.58});
+                    continue;
+                }
+                const FVector Scale(Width, Width, Tower.deck_m / 12.4);
+                Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRoundHigh"), Base, 180., Scale);
+                Layout.PlaceDecoration(TEXT("RoyalCastle/RoofTurret"),
+                    Base + FVector(0., 0., 100. * Tower.deck_m), 180., Scale);
             }
-            const FVector Scale(Width, Width, Tower.deck_m / 12.4);
-            Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRoundHigh"), Base, 180., Scale);
-            Layout.PlaceDecoration(TEXT("RoyalCastle/RoofTurret"),
-                Base + FVector(0., 0., 100. * Tower.deck_m), 180., Scale);
-        }
         // Fit the textured rubble walls to the navigation shoulders, leaving both openings clear.
         if (const auto* Rubble = LoadObject<UStaticMesh>(nullptr, TEXT("/BattleScenery/Meshes/WallBreach.WallBreach")))
         {
@@ -169,6 +256,9 @@ void AddRegimentRingExteriorScenery(FRegimentFieldScenery& Layout, ERegimentRing
     };
     switch (Site)
     {
+    case S::PairedSinenaBridge:
+        PlaceElagon(Layout, HalfExtent, Height);
+        break;
     case S::CopperRoad:
     {
         // Paired customs beacons cap the line of stone processional markers.
@@ -268,6 +358,7 @@ void AddRegimentRingExteriorScenery(FRegimentFieldScenery& Layout, ERegimentRing
         Place(TEXT("WoodEdgeOpening"), {X + 2030., Y - 722.}, -33., {1.40, 1.38, 1.29}, 51.);
         break;
     }
+    case S::SinenaBridge:
     case S::None:
         break;
     }

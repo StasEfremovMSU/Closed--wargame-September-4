@@ -17,6 +17,7 @@
 #include "RegimentBattleGround.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentGameModules.h"
+#include "RegimentMergon.h"
 #include "RegimentMissionTutorial.h"
 #include "RegimentOnlineSession.h"
 #include "SRegimentBattleResults.h"
@@ -835,11 +836,18 @@ void FRegimentMissionRuntime::BeginTactical()
         const auto& Bounds = MergonFortress->Bounds;
         const FVector2f Size = Bounds.GetSize();
         const FVector2f Center = Bounds.GetCenter();
-        // Frame the battlefield approach and the three courtyards together.
+        // Keep the battlefield approach and the entire three-court outline in the opening view.
         Focus = Origin + FVector(100. * (Center.X - .24f * Size.X), 100. * (Center.Y - .1f * Size.Y),
             .45 * FMergonFortress::UpperCourtCm);
         const double Span = 100. * FMath::Max(Size.X, Size.Y);
         CameraOffset = FVector(-.67, 1.04, 2.45) * Span;
+        CameraScale = 1.0;
+        Rotation = (-CameraOffset).Rotation();
+    }
+    else if (Preset.Id == MissionFirstEncounterId)
+    {
+        Focus = PointOnBoard({-9.f, 0.f, 0.f});
+        CameraOffset = FVector(-4600., -5200., 4400.);
         CameraScale = 1.0;
         Rotation = (-CameraOffset).Rotation();
     }

@@ -1,4 +1,5 @@
 #include "RegimentFieldScenery.h"
+#include "RegimentMergon.h"
 #include "RegimentHillPresentation.h"
 #include "RegimentMergon.h"
 #include "RegimentSceneryKit.h"
@@ -370,10 +371,93 @@ void FRegimentFieldScenery::AddCover(const FVector& Position, double RadiusCm)
     ScreenCover.push_back({{float(Position.X / 100.), float(Position.Y / 100.), 0.f}, float(RadiusCm / 100.)});
 }
 
-void FRegimentFieldScenery::Umbrelstadt(const FMergonFortress& Fort, FHeight Height)
+void FRegimentFieldScenery::Mergon(const FMergonLayout& Layout, Map Terrain,
+    std::span<const battle::Obstacle> Areas, FHeight Height)
 {
-    DressUmbrelstadt(*this, Fort, Height);
-    DressUmbrelstadtRavines(*this, Fort, Height);
+    const auto Floor = [&](const FVector2D& At) { return FVector(At, Height(At)); };
+    for (const auto& Piece : Layout.Pieces)
+    {
+        const auto& Area = Piece.Area;
+        const FVector2D Min(100. * Area.min_x, 100. * Area.min_y);
+        const FVector2D Max(100. * Area.max_x, 100. * Area.max_y);
+        const FVector2D Center = (Min + Max) * .5;
+        const FVector2D Size = Max - Min;
+        const bool bAlongX = Size.X >= Size.Y;
+        switch (Piece.Structure)
+        {
+        case EMergonStructure::CampPalisade:
+        {
+            constexpr double ModuleLength = 400.;
+            const double CountAlong = bAlongX ? Size.X : Size.Y;
+            const double Width = bAlongX ? Size.Y : Size.X;
+            const int32 Count = FMath::Max(1, FMath::RoundToInt(CountAlong / ModuleLength));
+            const double Step = CountAlong / Count;
+            const double Yaw = bAlongX ? 0. : 90.;
+            const FVector Scale(Step / ModuleLength, Width / 100., 1.65);
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                FVector2D At = Center;
+                (bAlongX ? At.X : At.Y) = (bAlongX ? Min.X : Min.Y) + (Index + .5) * Step;
+                PlaceDecoration(TEXT("TimberRail"), Floor(At), Yaw, Scale);
+            }
+            break;
+        }
+        case EMergonStructure::None:
+            if (Area.feature == Feature::Forest)
+            {
+                const int32 Columns = FMath::Max(1, FMath::RoundToInt(Size.X / 780.));
+                const int32 Rows = FMath::Max(1, FMath::RoundToInt(Size.Y / 780.));
+                const FVector2D Cell(Size.X / Columns, Size.Y / Rows);
+                FRandomStream Random(GetTypeHash(Center));
+                for (int32 Row = 0; Row < Rows; ++Row)
+                    for (int32 Column = 0; Column < Columns; ++Column)
+                    {
+                        const FVector2D At = Min + Cell * FVector2D(Column + Random.FRandRange(.34f, .66f),
+                            Row + Random.FRandRange(.34f, .66f));
+                        const FName Mesh = (Column + 2 * Row) % 5 == 4 ? TEXT("WoodEdgeSparse") : TEXT("WoodEdgeDense");
+                        const double Yaw = Random.FRandRange(-165.f, 165.f);
+                        const double Scale = Random.FRandRange(.68f, .96f);
+                        PlaceDecoration(Mesh, Floor(At), Yaw, FVector(Scale));
+                    }
+            }
+            else if (const auto Shared = std::ranges::find(Areas, Area); Shared != Areas.end())
+                TerrainArea(Terrain, *Shared, Areas, Height);
+            break;
+        }
+    }
+
+    if (Layout.Fortress)
+    {
+        DressUmbrelstadt(*this, *Layout.Fortress, Height);
+        DressUmbrelstadtRavines(*this, *Layout.Fortress, Height);
+    }
+    if (!Layout.Landmark)
+        return;
+    const FVector2D At(100. * Layout.Landmark->x, 100. * Layout.Landmark->y);
+    switch (Layout.LandmarkKind)
+    {
+    case EMergonLandmark::Relic:
+    {
+        // Move south of the road while keeping the relic in reach of the objective circle.
+        const FVector2D Site = At + FVector2D(0., -920.);
+        RelicPlinthTop = Floor(Site) + FVector(0., 0., 55.);
+        PlaceDecoration(TEXT("FarmPlinth"), *RelicPlinthTop, 0., {.38, .48, .55});
+        for (const FVector2D& Edge : {FVector2D(-285., 20.), FVector2D(200., -115.), FVector2D(325., 10.)})
+            PlaceDecoration(TEXT("FieldBoulder"), Floor(Site + Edge), Edge.X * .2, {.72, .72, 1.2});
+        break;
+    }
+    case EMergonLandmark::Relief:
+        // The refuge is behind the rally point, clear of the relief column and the cut-off crossbows.
+        Farm(*this, At + FVector2D(400., 2150.), {620., 445.}, Height, false, TEXT("RoofHipped"));
+        break;
+    case EMergonLandmark::Camp:
+        PlaceDecoration(TEXT("Watchtower"), Floor(At + FVector2D(1300., 1100.)), 14., FVector(.92));
+        Farm(*this, At + FVector2D(1500., -1780.), {800., 470.}, Height, true, TEXT("RoofSlate"));
+        Farm(*this, At + FVector2D(2570., -1230.), {800., 470.}, Height, true, TEXT("RoofSlate"));
+        break;
+    case EMergonLandmark::None:
+        break;
+    }
 }
 
 void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)

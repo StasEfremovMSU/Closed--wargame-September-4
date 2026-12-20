@@ -52,7 +52,7 @@ FString LargeMapTestDirectory()
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLargeRingMapMenuTest, "RegimentBattle.LargeRingMaps.Menu",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentLargeRingMapMenuTest::RunTest(const FString&)
 {
@@ -315,7 +315,7 @@ void CheckOutpost(FAutomationTestBase& Test, const FMissionPreset& Preset,
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLargeRingMapStartTest, "RegimentBattle.LargeRingMaps.TacticalStart",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
 {
@@ -365,8 +365,9 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
         }
         const auto BaseOfficers = OfficerUnits(Base.value);
         const auto LargeOfficers = OfficerUnits(World);
-        if (Map.Source == MissionSoLeylId)
-            TestTrue(TEXT("Each additional ford company has its own command"), LargeOfficers.Num() > BaseOfficers.Num());
+        const bool bExpandedFord = Map.Source == MissionSoLeylId;
+        if (bExpandedFord)
+            TestTrue(Label + TEXT(" has command figures for the additional companies"), LargeOfficers.Num() > BaseOfficers.Num());
         else
             TestEqual(Label + TEXT(" retains the number of command figures"), LargeOfficers.Num(), BaseOfficers.Num());
 
@@ -375,17 +376,21 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
         for (int32 Slot = 0; Slot < MissionRosterCapacity; ++Slot)
         {
             constexpr int32 FordWaves[] = {0, 0, 55, 55, 110, 110};
-            // Decker's second line repeats the original five tribesmen and six Legion companies.
-            const int32 OriginalSlot = Map.Source == MissionSoLeylId && MissionTeamSlot(Slot) < (MissionTeam(Slot) ? 12 : 10)
-                ? MissionRosterIndex(MissionTeam(Slot), MissionTeamSlot(Slot) % (MissionTeam(Slot) ? 6 : 5)) : Slot;
-            const auto& BeforeEntry = Original.Roster[OriginalSlot];
+            const auto& BeforeEntry = Original.Roster[Slot];
             const auto& AfterEntry = Preset.Roster[Slot];
             const FString Company = FString::Printf(TEXT("%s team %d slot %d"),
                 *Label, MissionTeam(Slot), MissionTeamSlot(Slot) + 1);
-            TestEqual(Company + TEXT(" retains eligibility"), AfterEntry.bEnabled, BeforeEntry.bEnabled);
-            if (!BeforeEntry.bEnabled)
+            if (!bExpandedFord || BeforeEntry.bEnabled)
+                TestEqual(Company + TEXT(" retains eligibility"), AfterEntry.bEnabled, BeforeEntry.bEnabled);
+            if (!AfterEntry.bEnabled)
                 continue;
-            const int32 SlotOnSide = MissionTeamSlot(OriginalSlot);
+            const RegimentId Id{uint64(Slot + 1)};
+            const auto After = CountRegiment(World, Id, LargeOfficers, LargeCompanies);
+            TestTrue(Company + TEXT(" has its full live starting complement"),
+                After.Foot() + After.Mounted + After.Platforms + After.Staff == AfterEntry.Total());
+            if (bExpandedFord && !BeforeEntry.bEnabled)
+                continue; // Mergon.ArmyScale and FordWaves verify the new companies and their arrivals.
+            const int32 SlotOnSide = MissionTeamSlot(Slot);
             const int32 Arrival = Map.Source == MissionSoLeylId && MissionTeam(Slot) == 1 &&
                 SlotOnSide < UE_ARRAY_COUNT(FordWaves) ? FordWaves[SlotOnSide] : BeforeEntry.ArrivalSeconds;
             TestTrue(Company + TEXT(" keeps its role and deploys in its authored wave"),
@@ -394,10 +399,8 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
                 AfterEntry.InfantryProfile == BeforeEntry.InfantryProfile &&
                 AfterEntry.FactionOverride == BeforeEntry.FactionOverride &&
                 AfterEntry.ArrivalSeconds == Arrival &&
-                MissionGroup(Slot, AfterEntry) == MissionGroup(OriginalSlot, BeforeEntry));
-            const RegimentId Id{uint64(Slot + 1)};
-            const auto Before = CountRegiment(Base.value, RegimentId{uint64(OriginalSlot + 1)}, BaseOfficers, BaseCompanies);
-            const auto After = CountRegiment(World, Id, LargeOfficers, LargeCompanies);
+                MissionGroup(Slot, AfterEntry) == MissionGroup(Slot, BeforeEntry));
+            const auto Before = CountRegiment(Base.value, Id, BaseOfficers, BaseCompanies);
             if (Map.Source == MissionThirdOutpostId && MissionTeam(Slot) == 0 &&
                 AfterEntry.Platform == BattlePlatform::Catapult)
             {
@@ -405,8 +408,6 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
                 TestEqual(Company + TEXT(" deploys exactly one siege lizard"), After.Platforms, 1);
                 TestEqual(Company + TEXT(" deploys without command staff"), After.Staff, 0);
             }
-            TestTrue(Company + TEXT(" has its full live starting complement"),
-                After.Foot() + After.Mounted + After.Platforms + After.Staff == AfterEntry.Total());
             TestTrue(Company + TEXT(" retains the mounts, platforms and command staff"),
                 After.Mounted == Before.Mounted && After.Platforms == Before.Platforms && After.Staff == Before.Staff);
             if (BeforeEntry.InfantryProfile.Contains(TEXT("troll")))
@@ -414,8 +415,7 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
                 TestEqual(Company + TEXT(" retains its monster complement"), After.Foot(), Before.Foot());
                 continue;
             }
-            if (OriginalSlot == Slot)
-                OriginalFoot += Before.Foot();
+            OriginalFoot += Before.Foot();
             LargeFoot += After.Foot();
             const TPair<int32, int32> Ranks[] = {
                 {Before.Swords, After.Swords}, {Before.Spears, After.Spears}, {Before.Ranged, After.Ranged},

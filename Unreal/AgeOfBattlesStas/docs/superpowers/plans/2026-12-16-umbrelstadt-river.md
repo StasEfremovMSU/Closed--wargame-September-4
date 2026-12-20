@@ -1,0 +1,19 @@
+# River beneath Umbrelstadt
+
+**Goal** Carry a single north-to-east channel through the actual fort on existing stone arches following the user drawing.
+**Architecture** Canonical river course in Mergon, derived bed, clipped water, crossing openings and planar navigation masks. Reuse cooked FortWalkBridge underpasses.
+**Tech stack** UE 5.8 C++, offline Windows.
+**Spec** Unreal/AgeOfBattlesStas/docs/superpowers/specs/2026-12-16-umbrelstadt-river-design.md
+
+## Global Constraints
+- Game E:/CodexBuild/aob-mergon-20261215/source only for tracked edits. Isolated codex/mergon-chapters-20261215 base b29ea61. No master, push, unrelated edits, BattleCore changes, credentials, GUI Editor, networking, overwriting releases or worker spawning. QA alone runs builds/test executables on known guarded scripts and isolated snapshots.
+- Golden Lion scenario 18627BCD68974E3CA25685F0263244F1 only. Inspect reference E:/CodexBuild/aob-mergon-20261215/references/umbrelstadt-river.png and prior E:/CodexBuild/aob-umbrelstadt-masonry-20261216/previews-b29ea61. Flow from north edge into current west bridge gorge, gentle round bend south of west composite tower, under right wing west wall (X~38.75), stair bridge, east wall (X51) near Y20 m between towers, then bend southeast and out to east map edge. No isolated puddles or ends within field. Real open channel under all three using existing kit arches, no blocking solid foundations, pier/slab across channel, or protrusions through decks. Ensure portals readable and visible from both sides with dressed banks, no rocks/trees obscuring openings. Preserve layout, both upper pedestrian arches, +11.4 m upper, +7.5 m west, stair grades, clean masonry, west wooden bridge, gates, moat away from crossings, roster and goals. No unintended ground access through water nor river blocker across either approach or walkable stair bridge. Keep existing tests with adapted superseded assumptions.
+- Retain 15 prior test paths and prior guards. Scratch work reports in assigned SDD files. Release Windows under fresh E:/CodexBuild/aob-umbrelstadt-river-20261216.
+
+### Task 1: Game revision
+- [ ] Inspect RegimentMergon.cpp/.h BuildRiver/BuildGround/BuildMasonry/BlockRavines, RegimentFieldScenery.cpp and presentation/scenarios tests, cooked stock arches. Test-first RED for actual water along route, openings and arch alignment, new banks blocking and continuous traversal over crossings. Commit test pin, send to QA.
+- [ ] Implement matching curved river and legitimate through arches, banking/planting, impassable off-bridge strips respecting playable routes. Reuse existing water and stone, show downstream motion where feasible. Update docs/mergon-chapters.md. Commit GREEN, coordinate exact tests and inspect final game frames for continuity and clearance. Self-review, diff-check and report.
+
+### Task 2: Isolated validation
+- [ ] Adapt QA tooling from E:/CodexBuild/aob-umbrelstadt-masonry-20261216 into fresh E:/CodexBuild/aob-umbrelstadt-river-20261216. Preflight previous exact b29ea61 DLL/EXE and cached inputs/objects, native hashes, immediate prior 109-file package only. No old package writes, reserve C 1.1 GiB, D and E 1 GiB. Keep offline guards. Reuse supported isolated NoHotReload flags under prior checks for unrelated Hive project only as needed.
+- [ ] Coordinate test-only RED then GREEN. Exact 15 UE scoped Mergon, Sinena, Hill.SurfacePicking, Presentation.CursorZoom, native comparisons, exact cooked exports. Capture matching main 02, west bridge and most importantly north-up full river route comparable to drawing and low oblique views of both exposed river portals plus water through the arches under the stairs. Verify actual images. Compile Shipping on green. Stage full independent Windows copy with controller signoff, smoke 30s+, verify previous and new manifest. Keep result.json, QA-report.md, verified previews-<sha7> and task report.

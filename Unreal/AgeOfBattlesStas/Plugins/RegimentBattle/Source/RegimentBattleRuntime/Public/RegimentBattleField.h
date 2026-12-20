@@ -652,6 +652,7 @@ private:
     friend class FRegimentTutorialSkillsTest;
     friend class FRegimentVoluntaryDefeatTest;
     friend class FRegimentOfficerShieldViewTest;
+    friend class FRegimentMergonAmbushOrderTest;
     friend struct FRegimentCrisisAutomationFixture;
 #endif
     void AttachHud();
