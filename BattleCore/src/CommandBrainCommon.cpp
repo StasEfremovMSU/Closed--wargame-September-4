@@ -468,6 +468,25 @@ void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<con
             break;
         }
     }
+    if (siege_bounds) {
+        // A failed approach reserves the current post. Each advance it blocks
+        // becomes another hold, so check that post against the remaining moves.
+        std::vector<const AdvanceStation *> holds;
+        for (const auto &station : stations)
+            if (!station.fitted)
+                holds.push_back(&station);
+        while (!holds.empty()) {
+            const auto *held = holds.back();
+            holds.pop_back();
+            for (auto &station : stations) {
+                if (!station.fitted || !RectanglesOverlap({*station.fitted, station.ordered.yaw}, station.footprint,
+                                                          {held->current, held->ordered.yaw}, held->footprint))
+                    continue;
+                station.fitted.reset();
+                holds.push_back(&station);
+            }
+        }
+    }
     for (const auto &station : stations) {
         station.task->intent.objective_position = station.fitted.value_or(station.current);
         if (!station.fitted)

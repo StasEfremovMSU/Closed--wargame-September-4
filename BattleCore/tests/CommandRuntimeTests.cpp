@@ -1,6 +1,7 @@
 #include "battle/command/CommandAudit.h"
 #include "battle/command/GroupPolicy.h"
 #include "CommandSupport.h"
+#include "../src/CommandBrainCommon.h"
 #include "ReplayIo.h"
 #include "battle/Snapshot.h"
 #include "battle/Officers.h"
@@ -262,6 +263,10 @@ TEST_CASE("runtime.siege_advance_fits_the_gate_approach_at_each_command_level") 
     SUBCASE("a crowded approach cannot displace the lead or exceed the assignment") {
         mission.intent.objective_position.y = 114.f;
     }
+    SUBCASE("a wing forced to hold already occupies the lead's gate approach") {
+        mission.intent.objective_position.y = 114.f;
+        scenario.regiments[2].pose.position = mission.intent.objective_position;
+    }
     SUBCASE("a fortress defense keeps its assigned sector") {
         mission.action = c::TaskKind::Defend;
         mission.intent.objective_position.y = 93.f;
@@ -292,6 +297,14 @@ TEST_CASE("runtime.siege_advance_fits_the_gate_approach_at_each_command_level") 
     CHECK(parent->memory.goal == goal);
     const auto a = orders[0].intent.objective_position;
     const auto b = orders[1].intent.objective_position;
+    if (scenario.regiments[2].pose.position == goal) {
+        CHECK(orders[0].action == c::TaskKind::HoldArea);
+        CHECK(a == scenario.regiments[0].pose.position);
+        CHECK(orders[1].action == c::TaskKind::HoldArea);
+        CHECK(b == goal);
+        CHECK_FALSE(RectanglesOverlap({a, 0.f}, {30.6f, .6f}, {b, 0.f}, {30.6f, .6f}));
+        return;
+    }
     CHECK(orders[0].action == mission.action);
     if (mission.recipient == c::NodeId{1}) {
         CHECK(orders[1].action == c::TaskKind::MoveToArea);
@@ -316,6 +329,29 @@ TEST_CASE("runtime.siege_advance_fits_the_gate_approach_at_each_command_level") 
             CHECK(Distance(b, goal) <= 32.61f);
             CHECK_FALSE(RectanglesOverlap({a, 0.f}, {30.6f, .6f}, {b, 0.f}, {30.6f, .6f}));
         }
+    }
+}
+
+TEST_CASE("runtime.siege_hold_blocks_advances_into_each_newly_occupied_post") {
+    std::array<c::CommandTask, 3> tasks{};
+    std::array<c::ChildStatus, 3> statuses{};
+    const TerrainFieldBounds bounds{180.f, 130.f};
+    const Pose gate{{-53.85f, 114.f, 0.f}, 0.f};
+    const Vec3 start[]{{-120.f, 81.4f, 0.f}, {-53.85f, 81.4f, 0.f}, gate.position};
+    // The last regiment must hold at the gate. That blocks the second,
+    // whose current position in turn blocks the first.
+    for (unsigned i = 0; i < tasks.size(); ++i) {
+        statuses[i].node = {i + 1};
+        statuses[i].pose.position = start[i];
+        tasks[i].recipient = statuses[i].node;
+        tasks[i].action = c::TaskKind::MoveToArea;
+        tasks[i].intent.objective_position = {-53.85f, 81.4f + 32.6f * float(i), 0.f};
+    }
+    const auto footprint = [](c::NodeId) { return FormationFootprint{30.6f, .6f}; };
+    c::detail::FitAdvanceStations(tasks, gate, statuses, {}, footprint, &bounds, c::Level::Group);
+    for (unsigned i = 0; i < tasks.size(); ++i) {
+        CHECK(tasks[i].action == c::TaskKind::HoldArea);
+        CHECK(tasks[i].intent.objective_position == start[i]);
     }
 }
 
