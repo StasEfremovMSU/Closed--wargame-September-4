@@ -308,7 +308,7 @@ Result<World> Restore(const Snapshot &s) {
             expected.independent_team = FindRegiment(w, origin)->team;
         }
         const auto *wall = FindRegiment(w, u.regiment);
-        bool grounded_wall_corpse = false;
+        bool grounded_wall_corpse = false, on_relief_route = false;
         if (wall && wall->wall_detachment) {
             const auto *origin = FindRegiment(w, initial->regiment);
             const auto &posts = wall_posts[wall->id];
@@ -326,7 +326,6 @@ Result<World> Restore(const Snapshot &s) {
             }
             const bool at_post = occupied == u.slot || (daykan_post &&
                 WithinDaykanWallPost(w, u.slot.position, occupied.position));
-            bool on_relief_route = false;
             if (!at_post && !grounded_wall_corpse && daykan_post && u.speed > 0.f && !u.time_skiff) {
                 const auto home = u.slot.position;
                 const auto point = occupied.position;
@@ -368,7 +367,7 @@ Result<World> Restore(const Snapshot &s) {
             spec.pose.position.z = initial->pose.position.z;
         if (!u.alive)
             spec.health = 1;
-        if (grounded_wall_corpse)
+        if (grounded_wall_corpse || on_relief_route)
             spec.pose = u.slot;
         runtime.units.push_back(spec);
     }

@@ -859,6 +859,12 @@ public:
         return guard == guards_.end() ? nullptr : &*guard;
     }
 
+    bool GateGuardSpace(const GatehouseRoof &roof) const {
+        return std::ranges::count_if(guards_, [&](const GateGuard &guard) {
+            return OnGatehouseRoof(roof, guard.point, EndpointTolerance);
+        }) < FortressGateGuardCount;
+    }
+
     const UnitState *BowTarget(const UnitState &unit, Vec3 from, FireDiscipline discipline,
                                const LocalMelee *contact) const {
         if (!HasProjectileAmmunition(world_, unit) || (contact && contact->DaggerDrawn(unit)))
@@ -1294,6 +1300,10 @@ public:
             if (!SiegeSegmentIntact(world_, entry.first))
                 return false;
             const auto &roof = entry.second;
+            if (!GateGuardSpace(roof) && std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
+                    return OnGatehouseRoof(roof, enemy->pose.position, .18f);
+                }))
+                return false;
             const auto &bounds = roof.bounds;
             const float approach = std::max(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
             return SameDeck(from, roof.center) || std::ranges::any_of(links_, [&](const DeckLink &link) {
@@ -1329,14 +1339,9 @@ public:
                 const auto gate = std::ranges::find(topology_->gates, goal.point,
                     [](const auto &entry) { return entry.second.center; });
                 if (gate != topology_->gates.end() && SameDeck(from, goal.point)) {
-                    const auto reserved = std::ranges::count_if(guards_, [&](const GateGuard &guard) {
-                        return OnGatehouseRoof(gate->second, guard.point, EndpointTolerance);
-                    });
                     // Gate occupation awards guard posts in arrival order.
                     // An unassigned arrival waits for that allocator on the roof.
-                    if (reserved < FortressGateGuardCount)
-                        return {from, 0.f, false};
-                    return goal;
+                    return {from, 0.f, false};
                 }
                 if (!goal.climbing) {
                     const auto end = std::ranges::find(ends_, goal.point);
@@ -1630,7 +1635,7 @@ private:
         std::array<DeckAdvance, 5> tiers;
         auto &[gatehouses, ballista_towers, bow_towers, wall_bows, defended_walls] = tiers;
         for (const auto &[id, roof] : topology_->gates) {
-            if (SiegeSegmentIntact(world_, id) && std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
+            if (SiegeSegmentIntact(world_, id) && GateGuardSpace(roof) && std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
                     return OnGatehouseRoof(roof, enemy->pose.position, .18f);
                 }))
                 gatehouses.posts.push_back(roof.center);
@@ -2100,7 +2105,11 @@ void MoveCourtyardFile(World &world, FortressBodies &bodies, UnitState &unit, De
 void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBodies &bodies,
                             DeckRoutes &routes, std::vector<LandingClaim> &claims,
                             float dt, const LocalMelee *contact) {
-    if (post.flight_altitude != FlightAltitude::Ground || FortressAssaultOrdersOverride(world, post))
+    const auto &order = post.order;
+    const bool player_hold = order && IsHolding(order->type) && order->status == OrderStatus::Completed &&
+        (order->player_direct || order->priority >= PlayerOrderPriority) &&
+        (!order->expiry_tick || world.tick < order->expiry_tick);
+    if (post.flight_altitude != FlightAltitude::Ground || player_hold || FortressAssaultOrdersOverride(world, post))
         return;
     for (const auto id : post.units) {
         auto &unit = *FindUnit(world, id);
