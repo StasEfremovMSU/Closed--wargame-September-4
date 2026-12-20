@@ -188,6 +188,89 @@ TEST_CASE("fortress.deploying a ladder commits distinct infantry waves") {
     }));
 }
 
+TEST_CASE("fortress.a parked ladder draws a reachable company while manual orders retain control") {
+    auto scenario = FortressTactics(false);
+    const auto &fort = *scenario.fortress;
+    const float west = fort.center.x - fort.half_width;
+    const RegimentId autonomous{11}, manual{21};
+    AddCompany(scenario, autonomous.value, 1, {west - 58.f, -4.f, 0.f});
+    AddCompany(scenario, manual.value, 1, {west - 58.f, -16.f, 0.f});
+    const auto manual_goal = Vec3{west - 65.f, -16.f, 0.f};
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const auto start = FindRegiment(world, autonomous)->pose.position;
+    world.siege_equipment.clear();
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.pose = {{west - 20.f, -10.f, 0.f}, 0.f};
+    REQUIRE(SubmitOrder(world, Order{.recipient = manual, .type = OrderType::MoveTo,
+                                    .priority = PlayerOrderPriority, .point = manual_goal,
+                                    .player_direct = true}) == Status::Ok);
+    world.tick = 21;
+
+    bool reachable = true;
+    SUBCASE("the detour is outside the battlefield") {
+        reachable = false;
+        world.scenario.obstacles.push_back({west - 40.f, -130.f, west - 39.f, 130.f});
+    }
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto is_pickup_approach = [&](const Order &order) {
+        return order.recipient == autonomous && order.type == OrderType::MoveTo &&
+            order.point.x < ladder.pose.position.x && Distance(order.point, ladder.pose.position) < 10.f;
+    };
+    const auto approach = std::ranges::find_if(world.pending_orders, is_pickup_approach);
+    CHECK((approach != world.pending_orders.end()) == reachable);
+    if (approach != world.pending_orders.end())
+        CHECK(Distance(approach->point, ladder.pose.position) < Distance(start, ladder.pose.position));
+    REQUIRE(std::ranges::count(world.pending_orders, manual, &Order::recipient) == 1);
+    CHECK(std::ranges::find(world.pending_orders, manual, &Order::recipient)->point == manual_goal);
+    CHECK(ladder.phase == SiegeEquipmentPhase::Parked);
+}
+
+TEST_CASE("fortress.a wide Daykan breach distributes its staging orders across both halves") {
+    auto scenario = FortressTactics(true);
+    const auto &fort = *scenario.fortress;
+    const float west = fort.center.x - fort.half_width;
+    const float sample = fort.center.y - 10.f;
+    const RegimentId south{11}, north{21};
+    AddCompany(scenario, south.value, 1, {west - 36.f, sample - 4.f, 0.f});
+    AddCompany(scenario, north.value, 1, {west - 36.f, sample + 4.f, 0.f});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto wall = SiegeSegmentAt(world, {west, sample, fort.walk_height});
+    REQUIRE(wall);
+    REQUIRE(world.scenario.siege_segments[wall - 1].kind == SiegeSegmentKind::Wall);
+    REQUIRE(DamageSiegeSegment(world, wall, FindRegiment(world, south)->units.front(), 100));
+    const auto center = SiegeSegmentAimPoint(world, wall);
+    auto &opening = world.scenario.siege_segments[wall - 1].bounds;
+    opening.min_y = center.y - 3.f;
+    opening.max_y = center.y + 3.f;
+    // Isolate the open approach from the town's houses.
+    world.scenario.obstacles.clear();
+    for (const auto id : {north, south})
+        FindRegiment(world, id)->siege_assault_release = 0;
+    world.tick = 20;
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto lower = std::ranges::find(world.pending_orders, south, &Order::recipient);
+    const auto upper = std::ranges::find(world.pending_orders, north, &Order::recipient);
+    REQUIRE(lower != world.pending_orders.end());
+    REQUIRE(upper != world.pending_orders.end());
+    CHECK(lower->type == OrderType::MoveTo);
+    CHECK(upper->type == OrderType::MoveTo);
+    CHECK(lower->point.y < center.y);
+    CHECK(upper->point.y > center.y);
+    CHECK(lower->point.x > FindRegiment(world, south)->pose.position.x);
+    CHECK(upper->point.x > FindRegiment(world, north)->pose.position.x);
+}
+
 TEST_CASE("fortress.infantry approaches the only ladder around an exterior corner") {
     auto scenario = FortressTactics(false);
     const auto &fort = *scenario.fortress;

@@ -2977,6 +2977,56 @@ bool AssignedToSiegeTower(const World &w, const RegimentState &regiment) {
     });
 }
 
+bool CanStageForSiegeEquipment(const World &w, const RegimentState &regiment, const SiegeEquipmentState &device,
+                              const std::set<RegimentId> &players) {
+    if (device.phase != SiegeEquipmentPhase::Parked || device.crew_regiment ||
+        !CanRecruitEquipmentCrew(w, regiment, device, players))
+        return false;
+    const bool outer_open = FortressOuterLineBreached(w);
+    if (const auto court = TwoGateCourt(w); court && device.kind == SiegeEquipmentKind::Ram) {
+        const bool light = IsPalaepaphosLightRam(w, device);
+        const auto gate = light ? FortressGateSegment(w) : FortressOuterGateSegment(w);
+        return SiegeSegmentIntact(w, gate) && (!light || outer_open);
+    }
+    if (w.scenario.fortress->castle_town) {
+        if (DaykanReserveEquipment(w, device) && !outer_open)
+            return false;
+        if (device.kind == SiegeEquipmentKind::Ladder && !device.outer_landing &&
+            FortressOuterGateSegment(w) && !outer_open)
+            return false;
+    }
+    if (device.kind == SiegeEquipmentKind::Ladder) {
+        return device.outer_landing ? !outer_open : !LadderTargets(w, device).empty();
+    }
+    const auto gate = DaykanReserveEquipment(w, device) ? FortressGateSegment(w) :
+        DaykanReserveBegin(w) != w.siege_equipment.end() ? FortressOuterGateSegment(w) : FortressAssaultGateSegment(w);
+    return SiegeSegmentIntact(w, gate);
+}
+
+bool CanStageForSiegeTower(const World &w, const RegimentState &regiment, const SiegeTowerState &tower,
+                          const std::set<RegimentId> &players) {
+    if ((tower.phase != SiegeTowerPhase::Advancing && tower.phase != SiegeTowerPhase::Lowering) ||
+        players.contains(regiment.id) || !FootEquipmentCompany(w, regiment) ||
+        !AvailableTowerCompany(w, regiment, tower) || AssignedToSiegeTower(w, regiment) ||
+        !CanStandOnFortressDeck(w, tower.landing))
+        return false;
+    const auto populated = [&](UnitId id) {
+        const auto *unit = FindUnit(w, id);
+        return unit && unit->alive;
+    };
+    if (std::ranges::any_of(tower.passengers, populated) ||
+        std::ranges::any_of(tower.boarders, [&](const auto &boarder) { return populated(boarder.unit); }))
+        return false;
+    const auto supports_tower = [&](const Order &order) {
+        return IsTowerSupportOrder(order) && SupportedTower(w, order) == &tower;
+    };
+    return std::ranges::none_of(w.pending_orders, supports_tower) &&
+        std::ranges::none_of(w.regiments, [&](const RegimentState &company) {
+            const auto *order = TowerSupportOrder(company);
+            return order && supports_tower(*order);
+        });
+}
+
 void PlanFortressTowerSupport(World &w, const NavigationService &nav, const std::set<RegimentId> &players) {
     if (w.siege_towers.empty())
         return;

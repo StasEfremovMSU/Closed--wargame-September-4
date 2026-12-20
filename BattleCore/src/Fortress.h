@@ -62,6 +62,10 @@ unsigned ReinforceWall(World &, RegimentId reserve, unsigned limit = std::numeri
 void ReplenishFortressDefenders(World &, const std::set<RegimentId> &player_regiments);
 bool InFortressCourtyard(const MarchFortress &, Vec3);
 bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
+bool CanStageForSiegeEquipment(const World &, const RegimentState &, const SiegeEquipmentState &,
+                              const std::set<RegimentId> &players);
+bool CanStageForSiegeTower(const World &, const RegimentState &, const SiegeTowerState &,
+                          const std::set<RegimentId> &players);
 std::optional<Pose> FortressGateDefensePost(const World &);
 bool CanGuardFortressGate(const UnitState &);
 bool UsesFortressGateDefense(const World &, const RegimentState &);
