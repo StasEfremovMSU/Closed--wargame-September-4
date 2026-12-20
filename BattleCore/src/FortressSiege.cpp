@@ -731,7 +731,7 @@ void StageFootRegiment(World &world, const NavigationService &nav, const Regimen
     constexpr Tick RetryTicks = 40;
     if (check_bow_route && ((world.tick > 1 && world.tick % RetryTicks != regiment.id.value % RetryTicks) ||
         (LiveOrder(regiment, SiegeStagePriority) && regiment.order->type == OrderType::MoveTo &&
-         regiment.waypoint < regiment.route.size() && !StalledSiegeStage(regiment))))
+         regiment.waypoint < regiment.route.size() && !StalledSiegeStage(regiment, world.tick))))
         return;
     preferred.position = ClearFortressRamApproach(world, nav, regiment, preferred);
     const auto size = Footprint(regiment);
