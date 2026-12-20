@@ -134,7 +134,7 @@ TEST_CASE("fortress.attacker claims a ladder with real soldiers and places it at
     for (Tick tick = 0; tick < SiegeLadderRaiseTicks + 25 && ladder.phase == SiegeEquipmentPhase::Raising; ++tick)
         AdvanceEquipment(world, 1);
     REQUIRE(ladder.phase == SiegeEquipmentPhase::Emplaced);
-    CHECK(std::ranges::count(ladder.crew, UnitId{}) == 3);
+    CHECK(std::ranges::count(ladder.crew, UnitId{}) == 2);
     for (auto id : carriers)
         if (id && !IsSiegeEquipmentCrew(world, id))
             CHECK(FindUnit(world, id)->control == ControlMode::Returning);

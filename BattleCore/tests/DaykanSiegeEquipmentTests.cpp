@@ -315,8 +315,14 @@ TEST_CASE("fortress.Daykan carriers remain separated during the lift and two can
     for (auto id : team)
         if (FindUnit(world, id)->alive)
             CHECK(IsSiegeEquipmentCrew(world, id));
-    for (int tick = 0; tick < 160; ++tick)
+    for (int tick = 0; tick < 160; ++tick) {
         step();
+        const auto climbing = std::ranges::count_if(team, [&](UnitId id) {
+            const auto *soldier = FindUnit(world, id);
+            return soldier->alive && IsSiegeEquipmentCrew(world, id) && soldier->pose.position.z > 0.f;
+        });
+        CHECK(climbing <= 1);
+    }
     for (auto id : team)
         if (FindUnit(world, id)->alive)
             CHECK(FindUnit(world, id)->pose.position.z == ladder.outer_landing->z);
@@ -562,7 +568,7 @@ TEST_CASE("fortress.Daykan siege tower carries three levels, lowers its bridge a
     CHECK(StateHash(restored.value) == StateHash(world));
 }
 
-TEST_CASE("fortress.Daykan an emplaced ladder waits for free space on its occupied wall section") {
+TEST_CASE("fortress.Daykan an emplaced ladder uses a free shoulder even with seven soldiers on the wall") {
     auto created = CreateWorld(DaykanSiege(false), 8513);
     REQUIRE(created);
     auto &world = created.value;
@@ -581,8 +587,8 @@ TEST_CASE("fortress.Daykan an emplaced ladder waits for free space on its occupi
         FindUnit(world, company[i])->pose.position = ladder.pose.position - Vec3{1.f, float(i - 7) * .75f, 0.f};
     const FlatNavigationService nav;
     PlanFortressLadder(world, nav, {});
-    CHECK_FALSE(ladder.crew[0]);
-    CHECK_FALSE(ladder.crew[1]);
+    // Seven nearby allies no longer block a free lateral landing by count.
+    CHECK(bool(ladder.crew[0]) != bool(ladder.crew[1]));
     FindUnit(world, company.front())->pose.position.y -= 3.f;
     PlanFortressLadder(world, nav, {});
     CHECK(bool(ladder.crew[0]) != bool(ladder.crew[1]));

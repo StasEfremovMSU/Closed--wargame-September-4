@@ -984,9 +984,10 @@ void StartClimbing(World &w, SiegeEquipmentState &ladder) {
     std::array<UnitId, 4> climbers{};
     for (size_t i = 0; i < ladder.crew.size(); ++i) {
         if (AtStation(w, ladder, i)) {
-            const size_t slot = i % ClimbingLanes;
-            if (!climbers[0] && !climbers[1]) {
-                climbers[slot] = ladder.crew[i];
+            // Reserve a waiting carrier at the foot. Only the first live
+            // slot advances until that soldier has dismounted.
+            if (!climbers[1]) {
+                climbers[climbers[0] ? 1 : 0] = ladder.crew[i];
                 continue;
             }
         }
@@ -1286,8 +1287,8 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment, FortressBodi
                 }
             }
         }
-        // Saved ladders may still have occupants in both slots. Finish one
-        // climb before advancing the other.
+        // The second carrier waits on the ground until the next tick
+        // after dismount. This also drains old saves with two occupants.
         break;
     }
 }
