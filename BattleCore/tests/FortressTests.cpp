@@ -1116,11 +1116,15 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     bool active_transit = false;
     bool ordinary_gate = false;
     bool own_file = false;
+    bool magically_stopped = false;
     bool protected_blocker = false;
     bool nearby_enemy = false;
     SUBCASE("a company cannot start its passage") {}
     SUBCASE("a company stops during its passage") { active_transit = true; }
     SUBCASE("a stalled company lead has a file waiting behind it") { active_transit = own_file = true; }
+    SUBCASE("a time-suspended file is marked without moving its lead") {
+        active_transit = own_file = magically_stopped = true;
+    }
     SUBCASE("an ordinary gate is also watched during transit") { active_transit = ordinary_gate = true; }
     SUBCASE("a player-controlled blocker keeps their position") {
         active_transit = protected_blocker = true;
@@ -1188,6 +1192,9 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     }
     if (protected_blocker)
         REQUIRE(AcquireControl(world, blocker.id) == Status::Ok);
+    if (magically_stopped)
+        world.magic_effects.push_back({.caster = {1}, .spell = SpellKind::BookTimeStasis, .expires_tick = 500,
+                                      .location = door, .time_length_m = 20.f, .time_width_m = 8.f});
     const GridNavigationService nav(world.scenario.obstacles, .8f, 151, 151, {-100.f, -60.f, 0.f});
     for (unsigned tick = 0; tick < 25; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
@@ -1223,11 +1230,13 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     CAPTURE(FindUnit(world, {2})->pose.position.x);
     CAPTURE(FindUnit(world, blocker.id)->pose.position.x);
     CAPTURE(FindUnit(world, blocker.id)->pose.position.y);
-    if (protected_blocker || nearby_enemy) {
+    if (protected_blocker || nearby_enemy || magically_stopped) {
         CHECK(FindUnit(world, blocker.id)->pose.position == blocker.pose.position);
         CHECK(FindUnit(world, {2})->pose.position.x < door.x);
-        CHECK(marked == nearby_enemy);
+        CHECK(marked == (nearby_enemy || magically_stopped));
         CHECK_FALSE(cleared);
+        if (magically_stopped)
+            CHECK(FindUnit(world, {2})->pose == scenario.units[1].pose);
     } else {
         CHECK(marked);
         CHECK(cleared);
