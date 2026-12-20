@@ -73,6 +73,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
     }
     const bool bTraceRams = FParse::Param(FCommandLine::Get(), TEXT("DaykanRamTrace"));
     const bool bTraceInfantry = FParse::Param(FCommandLine::Get(), TEXT("DaykanInfantryTrace"));
+    const bool bTraceBatteries = FParse::Param(FCommandLine::Get(), TEXT("DaykanBatteryTrace"));
 
     FMissionPreset Preset;
     if (!TestTrue(TEXT("Eastern Daykan loads at its default authored scale"),
@@ -125,6 +126,11 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             Order ? Order->priority : 0, Order ? Order->point.x : 0.f, Order ? Order->point.y : 0.f,
             uint64(Regiment->waypoint), uint64(Regiment->route.size()));
     };
+    TArray<UnitId> Batteries;
+    if (bTraceBatteries)
+        for (const auto& Unit : World.units)
+            if (Unit.platform == BattlePlatform::Catapult && IsSiegeAttacker(World, UnitTeam(World, Unit)))
+                Batteries.Add(Unit.id);
     std::vector<SiegeEquipmentState> LastEquipment;
     if (bTraceRams)
         LastEquipment = World.siege_equipment;
@@ -477,9 +483,28 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
                 AddInfo(UTF8_TO_TCHAR(Diagnostic.message.c_str()));
             return false;
         }
+        if (bTraceBatteries && (World.tick == 1 || World.tick == 25 || World.tick % 50 == 0))
+            for (const auto GunId : Batteries)
+            {
+                const auto* Gun = FindUnit(World, GunId);
+                if (!Gun)
+                    continue;
+                const auto* Company = FindRegiment(World, Gun->regiment);
+                const auto Position = Gun->pose.position;
+                const auto Orders = RegimentStateText(Gun->regiment, Position);
+                UE_LOG(LogDaykanProgression, Display,
+                    TEXT("Daykan battery tick=%llu gun=%llu pos=(%.1f,%.1f) alive=%d hp=%.1f ammo=%u target=%u%s"),
+                    World.tick, GunId.value, Position.x, Position.y, int32(Gun->alive), Gun->health,
+                    Gun->ammunition_remaining, Company ? Company->siege_target : 0u, *Orders);
+            }
         bool bRebuild = ObstacleCount != World.scenario.obstacles.size();
         for (const auto& Event : World.events)
         {
+            if (bTraceBatteries && (Batteries.Contains(Event.source) || Batteries.Contains(Event.target)))
+                UE_LOG(LogDaykanProgression, Display,
+                    TEXT("Daykan battery event tick=%llu source=%llu target=%llu segment=%u kind=%d amount=%.1f reason=%s"),
+                    World.tick, Event.source.value, Event.target.value, Event.siege_segment,
+                    int32(Event.kind), Event.amount, UTF8_TO_TCHAR(Event.reason.c_str()));
             if (bTraceInfantry && Event.reason == "undead: disintegrated without leadership")
                 UE_LOG(LogDaykanProgression, Display, TEXT("Daykan undead disintegration tick=%llu regiment=%llu"),
                     Event.tick, Event.regiment.value);
