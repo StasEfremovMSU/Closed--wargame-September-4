@@ -1451,8 +1451,13 @@ bool NearDaykanEntrance(const MarchFortress &fort, const RegimentState &regiment
         EntranceDistance(regiment, entrance.approach.position) <= range;
 }
 
-constexpr float EquipmentQueueRangeM = 48.f;
 constexpr unsigned LadderQueueCapacity = 3;
+
+float EquipmentQueueRange(const MarchFortress &fort, Vec3 point) {
+    // Daykan deploys several echelons outside its outer curtain. Its enclosed
+    // streets and the smaller fortresses retain local recruitment.
+    return fort.castle_town && !GroundDefenseCourt(fort, point) ? 106.f : 48.f;
+}
 
 std::optional<size_t> EquipmentApproachOrder(const World &world, std::span<const AssaultEntrance> entrances,
                                              const RegimentState &regiment, const Order &order) {
@@ -1472,7 +1477,8 @@ std::optional<size_t> EquipmentApproachOrder(const World &world, std::span<const
     for (size_t index = 0; index < entrances.size(); ++index) {
         const auto &entrance = entrances[index];
         if (entrance.segment || !HasEntrance(fort, regiment, entrance) ||
-            Distance(regiment.pose.position, entrance.approach.position) > EquipmentQueueRangeM)
+            Distance(regiment.pose.position, entrance.approach.position) >
+                EquipmentQueueRange(fort, entrance.approach.position))
             continue;
         const auto axis = Forward(entrance.approach.yaw);
         const auto offset = order.point - entrance.approach.position;
@@ -1657,7 +1663,7 @@ bool CanFollowEquipment(const World &world, const RegimentState &regiment, const
     if (regiment.id == relief.owner || std::abs(point.z - start.z) > .25f ||
         Dot(start - point, Forward(relief.peak.yaw)) > .5f ||
         GroundDefenseCourt(fort, start) != GroundDefenseCourt(fort, point) ||
-        Distance(start, point) > EquipmentQueueRangeM)
+        Distance(start, point) > EquipmentQueueRange(fort, point))
         return false;
     if (relief.owner)
         return true;
@@ -1975,7 +1981,8 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
         };
         if (assign()) {
             leave_queue();
-            if (!segment && Distance(regiment.pose.position, entrance.approach.position) <= EquipmentQueueRangeM)
+            if (!segment && Distance(regiment.pose.position, entrance.approach.position) <=
+                                EquipmentQueueRange(fort, entrance.approach.position))
                 ++equipment_queues[index];
             return true;
         }
@@ -2236,11 +2243,19 @@ float SiegeGroundScore(const MarchFortress &fort, std::span<const SiegePotential
         if ((court || equipment || layer == SiegePotentialLayer::Defense) &&
             GroundDefenseCourt(fort, source.position) != enclosure)
             continue;
+        const auto distance = Distance(point, source.position);
+        if (equipment && fort.castle_town && !enclosure && layer == SiegePotentialLayer::Attack) {
+            constexpr float core = 24.f;
+            const auto reach = EquipmentQueueRange(fort, source.position);
+            const auto tail = 1.f - std::clamp((distance - core) / (reach - core), 0.f, 1.f);
+            score = std::max(score, (source.value - 2.f * std::min(distance, core)) * tail);
+            continue;
+        }
         const bool assault_route = layer == SiegePotentialLayer::Attack &&
             (equipment || source.kind == SiegePotentialKind::Breach);
         const float decay = court ? (source.kind == SiegePotentialKind::CitadelCourt ? 1.7f : .65f) :
             assault_route ? 2.f : 4.f;
-        score = std::max(score, source.value - decay * Distance(point, source.position));
+        score = std::max(score, source.value - decay * distance);
     }
     return score;
 }
