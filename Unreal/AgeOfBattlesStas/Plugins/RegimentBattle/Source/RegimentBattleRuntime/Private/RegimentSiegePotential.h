@@ -30,6 +30,7 @@ struct FSurfaceVertex
 {
     FVector Location;
     FColor Color;
+    uint8 Enclosure;
 };
 
 struct FView
@@ -44,6 +45,44 @@ struct FView
     TOptional<uint64> LastPotentialTick;
     double NextSample = 0.0;
 };
+
+inline void AddTerrainTriangle(FView& View, int32 A, int32 B, int32 C)
+{
+    const FSurfaceVertex Corners[] = {View.SurfaceVertices[A], View.SurfaceVertices[B], View.SurfaceVertices[C]};
+    if (Corners[0].Enclosure == Corners[1].Enclosure && Corners[0].Enclosure == Corners[2].Enclosure)
+    {
+        View.SurfaceTriangles.Add(FIntVector(A, B, C));
+        return;
+    }
+
+    // Give each corner its share of a boundary cell. Coincident edges have their
+    // own colors on either side, leaving no gap and no blended band across a wall.
+    const int32 Indices[] = {A, B, C};
+    const FVector Center = (Corners[0].Location + Corners[1].Location + Corners[2].Location) / 3.;
+    for (int32 Index = 0; Index < 3; ++Index)
+    {
+        const auto& Corner = Corners[Index];
+        const auto& Next = Corners[(Index + 1) % 3];
+        const auto& Previous = Corners[(Index + 2) % 3];
+        const auto Color = FLinearColor(Corner.Color);
+        const auto Edge = [&](const FSurfaceVertex& Other)
+        {
+            const FColor EdgeColor = Corner.Enclosure == Other.Enclosure
+                ? FMath::Lerp(Color, FLinearColor(Other.Color), .5f).ToFColor(true) : Corner.Color;
+            return View.SurfaceVertices.Add({(Corner.Location + Other.Location) * .5, EdgeColor, Corner.Enclosure});
+        };
+        const int32 NextEdge = Edge(Next);
+        const int32 PreviousEdge = Edge(Previous);
+        FColor CenterColor = Corner.Color;
+        if (Corner.Enclosure == Next.Enclosure)
+            CenterColor = FMath::Lerp(Color, FLinearColor(Next.Color), .5f).ToFColor(true);
+        else if (Corner.Enclosure == Previous.Enclosure)
+            CenterColor = FMath::Lerp(Color, FLinearColor(Previous.Color), .5f).ToFColor(true);
+        const int32 Middle = View.SurfaceVertices.Add({Center, CenterColor, Corner.Enclosure});
+        View.SurfaceTriangles.Add(FIntVector(Indices[Index], NextEdge, Middle));
+        View.SurfaceTriangles.Add(FIntVector(Indices[Index], Middle, PreviousEdge));
+    }
+}
 
 inline bool IsMapMode(EMode Mode)
 {

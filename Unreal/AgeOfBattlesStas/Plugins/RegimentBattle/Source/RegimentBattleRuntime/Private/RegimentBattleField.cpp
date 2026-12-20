@@ -13026,7 +13026,8 @@ void ARegimentBattleField::UpdateSiegePotential()
             const FIntPoint GridPoint(FMath::RoundToInt(Point.position.x / Point.spacing),
                 FMath::RoundToInt(Point.position.y / Point.spacing));
             const FColor Tint = Color.CopyWithNewOpacity(FMath::Lerp(.30f, .62f, Intensity)).ToFColor(true);
-            TerrainGrid.Add(GridPoint, View.SurfaceVertices.Add({Session->WorldLocation(Point.position, Origin) + Lift, Tint}));
+            const FVector Location = Session->WorldLocation(Point.position, Origin) + Lift;
+            TerrainGrid.Add(GridPoint, View.SurfaceVertices.Add({Location, Tint, Point.enclosure}));
             continue;
         }
         // The core includes individual targets as sources; the ground surface already includes their contribution.
@@ -13056,13 +13057,13 @@ void ARegimentBattleField::UpdateSiegePotential()
         const int32* North = TerrainGrid.Find(Cell + FIntPoint(0, 1));
         const int32* Diagonal = TerrainGrid.Find(Cell + FIntPoint(1, 1));
         if (East && North)
-            View.SurfaceTriangles.Add(FIntVector(Entry.Value, *East, *North));
+            AddTerrainTriangle(View, Entry.Value, *East, *North);
         else if (Diagonal && East)
-            View.SurfaceTriangles.Add(FIntVector(Entry.Value, *East, *Diagonal));
+            AddTerrainTriangle(View, Entry.Value, *East, *Diagonal);
         else if (Diagonal && North)
-            View.SurfaceTriangles.Add(FIntVector(Entry.Value, *Diagonal, *North));
+            AddTerrainTriangle(View, Entry.Value, *Diagonal, *North);
         if (East && North && Diagonal)
-            View.SurfaceTriangles.Add(FIntVector(*East, *Diagonal, *North));
+            AddTerrainTriangle(View, *East, *Diagonal, *North);
         // With the southwest corner blocked no sample will visit that square.
         const FIntPoint Southwest = Cell - FIntPoint(1, 1);
         if (!TerrainGrid.Contains(Southwest))
@@ -13070,7 +13071,7 @@ void ARegimentBattleField::UpdateSiegePotential()
             const int32* West = TerrainGrid.Find(Cell - FIntPoint(1, 0));
             const int32* South = TerrainGrid.Find(Cell - FIntPoint(0, 1));
             if (West && South)
-                View.SurfaceTriangles.Add(FIntVector(*South, Entry.Value, *West));
+                AddTerrainTriangle(View, *South, Entry.Value, *West);
         }
     }
 }

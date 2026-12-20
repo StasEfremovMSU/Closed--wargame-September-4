@@ -78,6 +78,35 @@ bool FRegimentSiegeCourtLabelTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeTerrainBoundaryTest, "RegimentBattle.Eras.SiegeTerrainBoundary",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegeTerrainBoundaryTest::RunTest(const FString&)
+{
+    using namespace RegimentSiegePotential;
+    FView View;
+    View.SurfaceVertices = {
+        {FVector(0., 0., 0.), FColor::Blue, 0},
+        {FVector(4., 0., 0.), FColor::Red, 1},
+        {FVector(0., 4., 0.), FColor::Blue, 0}
+    };
+    AddTerrainTriangle(View, 0, 1, 2);
+    double TwiceArea = 0.;
+    for (const FIntVector& Face : View.SurfaceTriangles)
+    {
+        const auto& A = View.SurfaceVertices[Face.X];
+        const auto& B = View.SurfaceVertices[Face.Y];
+        const auto& C = View.SurfaceVertices[Face.Z];
+        TestTrue(TEXT("No terrain face crosses an enclosure boundary"), A.Enclosure == B.Enclosure && B.Enclosure == C.Enclosure);
+        TestTrue(TEXT("The wall does not smear attack potential between courts"),
+            A.Color == (A.Enclosure == 0 ? FColor::Blue : FColor::Red) &&
+            B.Color == A.Color && C.Color == A.Color);
+        TwiceArea += FVector::CrossProduct(B.Location - A.Location, C.Location - A.Location).Z;
+    }
+    TestTrue(TEXT("The split covers the original triangle"), FMath::IsNearlyEqual(TwiceArea, 16., .00001));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMovementFieldTest, "RegimentBattle.Eras.MovementField",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

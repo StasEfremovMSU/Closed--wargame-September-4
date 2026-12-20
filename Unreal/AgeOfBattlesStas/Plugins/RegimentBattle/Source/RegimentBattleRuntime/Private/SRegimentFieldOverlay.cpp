@@ -265,7 +265,7 @@ void PaintPotentialSurface(const FGeometry& Geometry, FSlateWindowElementList& E
         if (ViewBounds.Intersect(Bounds))
             Indices.Append({SlateIndex(Triangle.X), SlateIndex(Triangle.Y), SlateIndex(Triangle.Z)});
     }
-    // The core caps the grid below 8,000 vertices, within Slate's 16-bit index range.
+    // The core caps the grid below 8,000 vertices. Only faces on enclosure boundaries add vertices.
     if (!Indices.IsEmpty())
         FSlateDrawElement::MakeCustomVerts(Elements, Layer, Resource, Vertices, Indices, nullptr, 0, 0);
 }
