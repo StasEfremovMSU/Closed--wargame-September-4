@@ -89,6 +89,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
     }
 
     auto& World = Created.value;
+    World.paced_playback = true;
     if (!TestTrue(TEXT("The complete siege deploys under tactical command"),
         World.scenario.fortress && World.command_state && World.units.size() >= 10000))
         return false;

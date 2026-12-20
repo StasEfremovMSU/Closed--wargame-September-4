@@ -1,4 +1,5 @@
 #include "RegimentAudioSettings.h"
+#include "RegimentFigureLod.h"
 #include "RegimentBattleField.h"
 #include "RegimentOfficerSettings.h"
 #include "RegimentFallenArchive.h"
@@ -20,6 +21,23 @@
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "RegimentAudioSettings"
+
+namespace
+{
+int32& DetailPreset()
+{
+    static int32 Value = []
+    {
+        int32 Index = 1;
+        if (GConfig && !GGameUserSettingsIni.IsEmpty())
+            GConfig->GetInt(TEXT("RegimentGraphics"), TEXT("UnitDetailDistance"), Index, GGameUserSettingsIni);
+        return Index >= 0 && Index < 4 ? Index : 1;
+    }();
+    return Value;
+}
+}
+
+int32 RegimentDetailPreset() { return DetailPreset(); }
 
 namespace RegimentAudioSettings
 {
@@ -211,6 +229,31 @@ TSharedRef<SWidget> MakeVolumeMenu(TWeakObjectPtr<UWorld> World, const FButtonSt
                 [
                     SNew(STextBlock).Text(LOCTEXT("ResetVolume", "Сбросить громкость"))
                     .Font(FCoreStyle::GetDefaultFontStyle("Regular", 14)).ColorAndOpacity(Ink)
+                ]
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+            [
+                SNew(SButton).ButtonStyle(Style).ButtonColorAndOpacity(Tint)
+                .ToolTipText(LOCTEXT("UnitRangeHelp", "Дальность детальных моделей бойцов. Нажмите для смены. Чем выше дальность, тем больше нагрузка."))
+                .OnClicked_Lambda([World]()
+                {
+                    int32& Index = DetailPreset();
+                    Index = (Index + 1) % 4;
+                    if (GConfig && !GGameUserSettingsIni.IsEmpty())
+                    {
+                        GConfig->SetInt(TEXT("RegimentGraphics"), TEXT("UnitDetailDistance"), Index, GGameUserSettingsIni);
+                        GConfig->Flush(false, GGameUserSettingsIni);
+                    }
+                    PlayMenuSound(World, EMenuSound::Confirm);
+                    return FReply::Handled();
+                })
+                [
+                    SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13)).ColorAndOpacity(Brass)
+                    .Text_Lambda([]
+                    {
+                        return FText::Format(LOCTEXT("UnitRange", "Детализация бойцов · {0}%"),
+                            FText::AsNumber(FMath::RoundToInt(100. * RegimentDetailScale(RegimentDetailPreset()))));
+                    })
                 ]
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 0)

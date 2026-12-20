@@ -60,6 +60,12 @@ TEST_CASE("fortress.Daykan high-arc batteries breach the citadel independently o
     const auto inner = FortressGateSegment(world);
     bool ram_opened = false;
     SUBCASE("outer gate intact") {}
+    SUBCASE("interactive pace shortens flight without changing load time or ammunition") {
+        world.paced_playback = true;
+        CHECK(world.MeleeTicks(20) == 13);
+        CHECK(world.MeleeTicks(0) == 0);
+        CHECK(world.ShotSpeed(world.units.front(), 17.f) == 17.f);
+    }
     SUBCASE("ram already opened the outer gate") {
         REQUIRE(DamageSiegeSegment(world, outer, gun.id, world.siege_segments[outer - 1].remaining_hits));
         ram_opened = true;
@@ -72,6 +78,8 @@ TEST_CASE("fortress.Daykan high-arc batteries breach the citadel independently o
         for (const auto &event : events)
             if (event.kind == EventKind::AttackLaunched && event.source == gun.id) {
                 ++launches;
+                if (world.paced_playback && launches == 1)
+                    CHECK(event.due_tick - world.tick <= 64);
                 CHECK(event.high_arc);
                 if (!breach)
                     CHECK(event.siege_segment != 0);

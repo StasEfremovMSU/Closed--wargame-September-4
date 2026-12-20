@@ -500,7 +500,11 @@ private:
         if (Growth <= .003)
             return;
         const bool bPower = Grove.Circle == battle::SpellCircle::Power;
-        const auto At = [&](double X, double Y, double Z = 0.) { return PointAt(Surface, Grove.Site, X, Y, Z); };
+        // The aim point may be an airborne target or a battlement. Each tree
+        // samples the local terrain at its own XY, never the caster's elevation.
+        auto Ground = Grove.Site;
+        Ground.z = 0.f;
+        const auto At = [&](double X, double Y, double Z = 0.) { return PointAt(Surface, Ground, X, Y, Z); };
         const double Seed = double(Grove.Caster.value % 47);
         const auto Grow = [&](ETree Tree, double X, double Y, double Yaw, FVector Size)
         {

@@ -3,6 +3,13 @@
 #include "Containers/Array.h"
 #include "Containers/Set.h"
 
+int32 RegimentDetailPreset();
+inline double RegimentDetailScale(int32 Preset)
+{
+    constexpr double Scales[] = {.6, 1., 1.5, 2.};
+    return Preset >= 0 && Preset < 4 ? Scales[Preset] : 1.;
+}
+
 inline constexpr int32 RichFigureLimit = 160;
 
 enum class ERegimentLodPriority : uint8

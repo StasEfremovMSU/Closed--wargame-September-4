@@ -173,6 +173,9 @@ bool FRegimentFigureLodBudgetTest::RunTest(const FString& Parameters)
     SelectRegimentRichFigures(Candidates, 4, 4, Rich);
     TestTrue(TEXT("Visible staff can take a slot even beyond closer retained infantry"),
         Rich.Contains(2) && !Rich.Contains(1));
+    TestTrue(TEXT("Detail presets change the range without altering the default"),
+        RegimentDetailScale(0) == .6 && RegimentDetailScale(1) == 1. &&
+        RegimentDetailScale(2) == 1.5 && RegimentDetailScale(3) == 2. && RegimentDetailScale(99) == 1.);
     TestTrue(TEXT("Command figures remain eligible beyond the infantry range"),
         RegimentRichFigureDistance(10000, ERegimentLodPriority::Command) >
         RegimentRichFigureDistance(10000, ERegimentLodPriority::Troop));

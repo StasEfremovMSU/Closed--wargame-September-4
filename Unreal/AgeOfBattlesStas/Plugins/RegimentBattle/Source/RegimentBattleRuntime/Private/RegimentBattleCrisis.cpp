@@ -417,7 +417,7 @@ private:
         const bool distressed = regiment.panic || regiment.morale <= .45f ||
                                 ((regiment.disordered || regiment.melee_engaged || recentFire) &&
                                  regiment.cohesion <= .60f);
-        const bool canBeFlanked = !HasOutwardRanks(regiment.formation.shape) && !regiment.panic;
+        const bool canBeFlanked = !regiment.wall_detachment && !HasOutwardRanks(regiment.formation.shape) && !regiment.panic;
         if (!distressed && !canBeFlanked)
             return;
 

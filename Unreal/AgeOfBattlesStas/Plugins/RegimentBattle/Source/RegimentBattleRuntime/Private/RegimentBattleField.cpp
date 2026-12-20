@@ -2902,6 +2902,7 @@ struct FRegimentBattleSession
     FAncientMeshBatch SengokuBanners[RegimentSengokuBannerVariantCount];
     FPresentationCamera LastPresentationCamera;
     double LastPresentationTime = 0.0;
+    int32 LastDetailPreset = INDEX_NONE;
     bool bRichPromotionPending = false;
     bool bQueueInitialPossession = false;
     bool bPerfFullDetail = false;
@@ -6440,11 +6441,16 @@ bool FRegimentFireWallLifecycleTest::RunTest(const FString&)
         Visible(TEXT("SpellSnow")).Num() == ActiveSnowCount);
     Simulation.magic_effects.pop_back();
     Simulation.magic_effects.front().spell = battle::SpellKind::BookNatureForest;
+    Simulation.magic_effects.front().location.z = 24.f;
+    Simulation.magic_effects.front().circle = battle::SpellCircle::Power;
     Present();
     TestTrue(TEXT("The blizzard clears when the effect is removed"), Visible(TEXT("SpellStorm")).IsEmpty());
     Simulation.tick += 20;
     Present();
     const auto Grove = Visible(TEXT("SpellGrove"));
+    for (const auto* Tree : Grove)
+        TestTrue(TEXT("Power grove roots ignore the elevation of the aim point"),
+            FMath::Abs(Tree->Bounds.Origin.Z - Tree->Bounds.BoxExtent.Z - Origin.Z) < 5.);
     TestTrue(TEXT("The grove grows textured trees and undergrowth"), Grove.Num() >= 4 &&
         Grove.ContainsByPredicate([](const auto* Component)
         {
@@ -8328,6 +8334,7 @@ bool ARegimentBattleField::StartBattle()
     ClearBattle();
     const auto Field = bCampaign ? Mission->GetPreset().Field : battle::MarchField{};
     const auto Terrain = bCampaign ? Mission->GetPreset().Terrain : battle::MarchTerrain::OpenField;
+    Created.value.paced_playback = true;
     Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain));
     Session->Units.Reserve(int32(Session->Simulation.units.size()));
     const TCHAR* CommandLine = FCommandLine::Get();
@@ -10233,7 +10240,8 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         return;
     }
     const bool bStaff = RegimentStaffOrders::IsStaffOrder(Order);
-    if (bStaff && OfficerHudState.CommandTier == 3 && !StaffSelection())
+    const bool bArmyWide = Order == O::CommandHold || Order == O::CommandAttackNearest;
+    if (bStaff && OfficerHudState.CommandTier == 3 && !bArmyWide && !StaffSelection())
     {
         CancelOfficerTarget();
         ShowOfficerNotice(LOCTEXT("ArmyUnavailable", "Нет доступной группы"));
@@ -15844,7 +15852,7 @@ void ARegimentBattleField::PresentBattleSimulation(float DeltaSeconds, bool bTic
         const auto Camera = PlayerPresentationCamera(GetWorld()->GetFirstPlayerController(), false,
             Session->IsScriptedPerf() ? Session->PerfCamera.Get() : OfficerCamera.Get());
         const auto& Previous = Session->LastPresentationCamera;
-        bCameraFrame = Session->bRichPromotionPending || !Camera.Location.Equals(Previous.Location, 35.0) ||
+        bCameraFrame = Session->LastDetailPreset != RegimentDetailPreset() || Session->bRichPromotionPending || !Camera.Location.Equals(Previous.Location, 35.0) ||
             !Camera.Rotation.Equals(Previous.Rotation, .65) || !FMath::IsNearlyEqual(Camera.FieldOfView, Previous.FieldOfView, .2f);
     }
     if ((bSimulationFrame || bCameraFrame || bOfficerPresentationDirty || bFallenModeChanged) && !PresentFrame())
@@ -16150,6 +16158,8 @@ bool ARegimentBattleField::PresentFrame()
         Session->LastPresentationCamera = PlayerPresentationCamera(GetWorld()->GetFirstPlayerController(), true,
             Session->IsScriptedPerf() ? Session->PerfCamera.Get() : OfficerCamera.Get());
         Session->LastPresentationTime = FPlatformTime::Seconds();
+        Session->LastDetailPreset = RegimentDetailPreset();
+        const double DetailScale = RegimentDetailScale(Session->LastDetailPreset);
         Session->LodCandidates.Reset();
         Session->VisibleUnits.Init(false, int32(Simulation.units.size()));
         const auto& Camera = Session->LastPresentationCamera;
@@ -16198,7 +16208,7 @@ bool ARegimentBattleField::PresentFrame()
                 Session->OfficerMotion.Contains(Unit.id.value);
             const auto Priority = bControlled ? ERegimentLodPriority::Controlled : bCloseEscort || Unit.time_skiff
                 ? ERegimentLodPriority::Escort : FigurePriority(Command);
-            const double NearDistance = RegimentRichFigureDistance(FigureCount, Priority);
+            const double NearDistance = RegimentRichFigureDistance(FigureCount, Priority) * DetailScale;
             const double Limit = bAlreadyRich ? NearDistance * 1.19 : NearDistance;
             if (Priority >= ERegimentLodPriority::Escort || DistanceSquared <= FMath::Square(Limit))
                 Session->LodCandidates.Add({Unit.id.value, DistanceSquared, bAlreadyRich, Priority});
@@ -17127,11 +17137,12 @@ bool ARegimentBattleField::PresentFrame()
             const bool bTelegraphTiming = Attack && Attack->TargetId == Simulation.controlled && Attack->MeleeImpactTick != 0;
             const double WindupTicks = bTimedMelee || bTelegraphTiming
                 ? double(Attack->MeleeImpactTick - Attack->StartTick) : 0.0;
-            const double RecoverTicks = bDualAxes && !bDagger ? DualAxeRecoveryTicks :
+            const double MeleeScale = Simulation.paced_playback && Attack && !Attack->bProjectile ? .65 : 1.;
+            const double RecoverTicks = MeleeScale * (bDualAxes && !bDagger ? DualAxeRecoveryTicks :
                 bPersonalStrike ? (Attack->PersonalResult == battle::PersonalCombatResult::HeavyStrike ? 7.0 : 4.0)
-                : bClub ? 12.0 : bOrcChief ? 5.0 : bTimedMelee ? 7.0 : 5.0;
+                : bClub ? 12.0 : bOrcChief ? 5.0 : bTimedMelee ? 7.0 : 5.0);
             const double AttackDuration = WindupTicks > 0.0
-                ? WindupTicks + RecoverTicks : bKneelingShot ? KneelingShotTicks : AttackPoseTicks;
+                ? WindupTicks + RecoverTicks : bKneelingShot ? KneelingShotTicks : AttackPoseTicks * MeleeScale;
             const bool bRecentAttack = Attack && Simulation.tick - Attack->StartTick < AttackDuration;
             const bool bRangedSidearm = (bPilum || bMountedArchery) && !bPolearm;
             const bool bShowSidearm = bRangedSidearm &&
@@ -17234,7 +17245,8 @@ bool ARegimentBattleField::PresentFrame()
                 (Attack->bProjectile ? (bBow || bShowPilum || bKneelingShot) : (!bBow || bGunStrike)) &&
                 Simulation.outcome == battle::BattleOutcome::Running)
             {
-                const double Age = double(Simulation.tick - Attack->StartTick);
+                const double Age = double(Simulation.tick - Attack->StartTick) +
+                    (Attack->bProjectile ? 0. : Session->VisualAlpha());
                 bLooseRelease = Attack->bProjectile && LooseWeapon != ERegimentLooseThrow::None;
                 if (!Attack->bProjectile)
                 {
