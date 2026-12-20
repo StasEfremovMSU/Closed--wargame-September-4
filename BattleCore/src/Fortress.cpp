@@ -1175,7 +1175,7 @@ public:
                 if (ladder.kind != SiegeEquipmentKind::Ladder || ladder.phase != SiegeEquipmentPhase::Emplaced)
                     continue;
                 auto top = ladder.pose.position + Forward(ladder.pose.yaw) * SiegeExteriorLadderRunM;
-                top.z = SiegeLadderDeckHeight(fort_, ladder);
+                top.z += fort_.walk_height;
                 penalize(ladder.outer_landing.value_or(top));
             }
             for (const auto &tower : world_.siege_towers)
@@ -1189,17 +1189,27 @@ public:
             const auto &bay = bays_[index];
             const auto &bounds = bay.bounds;
             const Vec3 center{.5f * (bounds.min_x + bounds.max_x), .5f * (bounds.min_y + bounds.max_y), bay.height};
-            const auto seat = [&](Vec3 point) {
-                const float gap = Distance(from, point);
-                const float cost = gap + post_cost(point);
-                if (cost < score && SameDeck(from, point) && OpenRampartSeat(unit, radius, point, bodies, claims)) {
-                    score = cost;
-                    best = {point, gap, false};
+            const float width = bounds.max_x - bounds.min_x;
+            const float depth = bounds.max_y - bounds.min_y;
+            const auto axis = width >= depth ? Vec3{1.f, 0.f, 0.f} : Vec3{0.f, 1.f, 0.f};
+            const Vec3 lateral{axis.y, axis.x, 0.f};
+            const float half_width = .5f * std::min(width, depth) - radius;
+            const float extent = .5f * std::max(width, depth) - radius;
+            const auto seat = [&](Vec3 candidate) {
+                for (float side : {0.f, -1.f, 1.f}) {
+                    const float offset = .5f * spacing * side;
+                    if (side && std::abs(offset) > half_width)
+                        continue;
+                    const auto point = candidate + lateral * offset;
+                    const float gap = Distance(from, point);
+                    const float cost = gap + post_cost(point);
+                    if (cost < score && SameDeck(from, point) &&
+                        OpenRampartSeat(unit, radius, point, bodies, claims)) {
+                        score = cost;
+                        best = {point, gap, false};
+                    }
                 }
             };
-            const auto axis = bounds.max_x - bounds.min_x >= bounds.max_y - bounds.min_y ?
-                Vec3{1.f, 0.f, 0.f} : Vec3{0.f, 1.f, 0.f};
-            const float extent = .5f * std::max(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y) - radius;
             // Keep each live file on its own piece of usable paving. Start with
             // the closest station on the bay and fill outwards as it crowds.
             const float nearest = spacing * std::round(Dot(from - center, axis) / spacing);
@@ -1391,7 +1401,8 @@ private:
                 return SiegeSegmentIntact(world_, entry.first) && OnGatehouseRoof(entry.second, point, .18f);
             });
             const bool tower = OnTowerRoof(point);
-            const bool bow = UsesFootBow(*enemy) && HasProjectileAmmunition(world_, *enemy);
+            const bool bow = enemy->archer && enemy->platform == BattlePlatform::None &&
+                HasProjectileAmmunition(world_, *enemy);
             auto &tier = gate ? gatehouses : tower && enemy->platform == BattlePlatform::Ballista ? ballista_towers :
                 tower && bow ? bow_towers : bow ? wall_bows : defended_walls;
             tier.targets.push_back(enemy);
