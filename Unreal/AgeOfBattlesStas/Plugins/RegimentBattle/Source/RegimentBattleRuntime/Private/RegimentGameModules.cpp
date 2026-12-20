@@ -145,6 +145,13 @@ TArray<FMissionPresetListItem> RegimentGameModules::PlayablePresets(FStringView 
     {
         return !Id.Equals(Item.EraId);
     });
+    // Keep this standalone encounter out of the historical chronicle and its campaign order.
+    if (Id.Equals(MagicalMedievalEraId))
+    {
+        const auto BuiltIns = RegimentMissionPresets::BuiltIns();
+        if (const auto* Encounter = Algo::FindBy(BuiltIns, MissionBansrotId, &FMissionPresetListItem::Id))
+            Items.Add(*Encounter);
+    }
     if (Id.IsEmpty())
         Items.Insert({FGuid{}, LOCTEXT("CustomBattle", "Своя битва").ToString(), true}, 0);
     Items.Append(RegimentMissionPresets::ListForEra(Directory, Id));
