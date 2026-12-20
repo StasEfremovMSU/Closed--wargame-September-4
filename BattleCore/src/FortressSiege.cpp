@@ -1209,7 +1209,7 @@ std::vector<AssaultEntrance> AssaultEntrances(const World &world) {
         const auto &box = segment.bounds;
         const Vec3 dimensions{box.max_x - box.min_x, box.max_y - box.min_y};
         const float width = std::abs(Dot(dimensions, side.lateral));
-        if (width >= 4.5f * fort.wall_half_thickness / .8f) {
+        if (segment.kind == SiegeSegmentKind::Wall && width >= 4.5f * fort.wall_half_thickness / .8f) {
             // A broad breach has a peak on each half. Both feeds still use
             // the same passage controller, which owns traffic in the opening.
             const auto offset = side.lateral * (.25f * width);
@@ -1692,7 +1692,8 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
         const auto segment = entrance.segment;
         if (ready_portal(entrance)) {
             const auto &spec = world.scenario.siege_segments[segment - 1];
-            const auto center = SiegeSegmentAimPoint(world, segment);
+            auto center = SiegeSegmentAimPoint(world, segment);
+            center.z = fort.center.z;
             const bool entered = entrance.outer
                 ? BeginOuterIngress(world, regiment, segment, ForOuterGate(fort, spec.bounds, center),
                                     daykan_probes)
@@ -2300,7 +2301,9 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         // Companies on the main gate road keep their place while the leading files clear it.
         // The wave release still controls when those companies can enter.
         auto *probes = fort.castle_town ? &daykan_probes : nullptr;
-        if (!inside && !gate_company && bow_range == 0.f &&
+        // The narrow two-door court has a dedicated heavy/light ram handoff.
+        // A second recruitment queue there blocks the relief crew in the bend.
+        if (!court_gate && !inside && !gate_company && bow_range == 0.f &&
             StageForUncrewedEquipment(world, nav, regiment, entrances, player_regiments))
             continue;
         if (!inside && !gate_company &&
