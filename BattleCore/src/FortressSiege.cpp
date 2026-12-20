@@ -2808,12 +2808,14 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         const bool at_entrance = !inside && !gate_company && regiment.siege_assault_release &&
             world.tick >= *regiment.siege_assault_release &&
             std::ranges::any_of(entrances, [&](const AssaultEntrance &entrance) {
-                if (!HasEntrance(fort, regiment, entrance))
+                if (!HasEntrance(fort, regiment, entrance) ||
+                    (entrance.segment && occupied_breaches.contains(entrance.segment)))
                     return false;
-                if (probes && entrance.segment)
-                    return !occupied_breaches.contains(entrance.segment) && NearDaykanEntrance(fort, regiment, entrance);
-                return (!entrance.segment || !occupied_breaches.contains(entrance.segment)) &&
-                    EntranceDistance(regiment, entrance.approach.position) <= 22.f;
+                // The rear feeder stops outside the short approach range.
+                // Daykan's ladders can already accept a company at that depth.
+                if (probes && NearDaykanEntrance(fort, regiment, entrance))
+                    return true;
+                return (!probes || !entrance.segment) && EntranceDistance(regiment, entrance.approach.position) <= 22.f;
             });
         if (at_entrance &&
             AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches, equipment_queues, probes))
