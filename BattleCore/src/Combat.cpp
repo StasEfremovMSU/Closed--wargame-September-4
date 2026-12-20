@@ -716,10 +716,9 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
     if (defender.bansrot != BansrotProfile::None) {
         if (EffectiveMonsterKind(attacker) == MonsterKind::Dragon)
             return DragonDamage(attack, defender);
-        if (charge && attacker.royal_heavy_knight && pace >= .9f)
+        if (charge && attacker.royal_heavy_knight && pace >= 1.f)
             return std::max(0.f, 3.5f * attack - .25f * defender.armour);
-        // The armour's damage threshold applies even when the formation is disordered or flanked.
-        guard = defender.armour;
+        return 0.f;
     }
     return std::max(0.f, attack - guard);
 }
@@ -3524,8 +3523,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             reason = "skeleton shielded officer";
         }
         if (target.bansrot != BansrotProfile::None && ranged && source &&
-            !IsDragonBreath(*source) && !IsSiegeEngine(source->platform) &&
-            FiringWeapon(*source).damage <= target.armour)
+            !IsDragonBreath(*source) && source->ranged_weapon != RangedWeapon::Arcane)
             amount = 0.f;
         bool venomous_strike = false;
         if (source && !ranged) {
