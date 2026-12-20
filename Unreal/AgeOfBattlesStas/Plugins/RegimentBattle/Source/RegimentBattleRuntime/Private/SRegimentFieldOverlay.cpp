@@ -50,11 +50,12 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     const bool bMotion = View.Mode == EMode::Motion;
     const FText Title = bMotion ? LOCTEXT("MotionFieldTitle", "ДВИЖЕНИЕ")
         : bWalls ? LOCTEXT("SiegeWallTitle", "ОСАДА · СТЕНЫ")
-        : LOCTEXT("SiegeGroundTitle", "ОСАДА · ЗЕМЛЯ");
-    const FText Shortcut = LOCTEXT("SiegePotentialShortcut", "Ctrl+F8");
+        : View.Mode == EMode::Attack ? LOCTEXT("SiegeAttackTitle", "ОСАДА · АТАКА")
+        : LOCTEXT("SiegeDefenseTitle", "ОСАДА · ОБОРОНА");
+    const FText Shortcut = bMotion ? LOCTEXT("MotionFieldShortcut", "Ctrl+F7") : LOCTEXT("SiegePotentialShortcut", "Ctrl+F8");
     const FText ScaleText = bMotion ? LOCTEXT("MotionFieldScale", "Стоят · идут · быстро")
-        : bWalls ? LOCTEXT("SiegeWallScale", "Ранг 1 — высший   ·   6 — низший")
-        : LOCTEXT("SiegeGroundScale", "Больше метров — выше приоритет");
+        : bWalls ? LOCTEXT("SiegeWallScale", "Ранг 1 — высший · 6 — низший")
+        : LOCTEXT("SiegeGroundScale", "0 — низкий · 100 — высокий");
     const FVector2D TitleSize = Measure->Measure(Title, Bold);
     const FVector2D ScaleSize = Measure->Measure(ScaleText, Font);
     const FVector2D KeySize = Measure->Measure(Shortcut, Font);
@@ -66,8 +67,6 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     if (bLegendFits)
         Used.Add(Legend);
 
-    constexpr double MarkerCellSize = 14.0;
-    TSet<FIntPoint> MarkerCells;
     struct FPlacedLabel
     {
         FVector2D Anchor;
@@ -75,48 +74,17 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     };
     constexpr int32 MaxLabels = 18;
     TArray<FPlacedLabel, TInlineAllocator<MaxLabels>> PlacedLabels;
-    TArray<FSlateVertex> Vertices;
-    TArray<SlateIndex> Indices;
-    const auto Transform = Geometry.GetAccumulatedRenderTransform();
-    constexpr int32 VerticesPerDiamond = 4;
-    const auto Diamond = [&](FVector2D Point, double Radius, FColor Tint)
-    {
-        const SlateIndex First = SlateIndex(Vertices.Num());
-        const FVector2D Corners[] = {{0., -Radius}, {Radius, 0.}, {0., Radius}, {-Radius, 0.}};
-        for (const FVector2D& Corner : Corners)
-            Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(Transform, FVector2f(Point + Corner),
-                FVector2f(.5f, .5f), FVector2f::ZeroVector, Tint));
-        Indices.Append({First, SlateIndex(First + 1), SlateIndex(First + 2),
-            First, SlateIndex(First + 2), SlateIndex(First + 3)});
-    };
-
     for (const auto& Point : View.Points)
     {
+        if (PlacedLabels.Num() >= MaxLabels)
+            break;
         FVector2D At;
         if (!Project(Point.Location, At) || At.ContainsNaN() || At.X < 8.0 || At.X > Width - 8.0 ||
             At.Y < MarkerTop || At.Y > Bottom || (bLegendFits && Legend.IsInside(At)))
             continue;
-        bool bCellOccupied = false;
-        MarkerCells.Add(FIntPoint(FMath::FloorToInt(At.X / MarkerCellSize), FMath::FloorToInt(At.Y / MarkerCellSize)),
-            &bCellOccupied);
-        if (bCellOccupied)
-            continue;
-        // Slate indices can be 16-bit. Start a new batch before reaching that ceiling.
-        if (int64(Vertices.Num()) + 3 * VerticesPerDiamond > int64(TNumericLimits<SlateIndex>::Max()))
-        {
-            FSlateDrawElement::MakeCustomVerts(Elements, Layer + 1, Renderer->GetResourceHandle(*White),
-                Vertices, Indices, nullptr, 0, 0);
-            Vertices.Reset();
-            Indices.Reset();
-        }
-        const FLinearColor Color = Point.bCourtyard ? FLinearColor(FColor(205, 178, 255)) : SiegeHeatColor(Point.Heat);
-        const double Radius = Point.bCourtyard ? 4.0 : 4.5 + 2.5 * Point.Heat;
-        Diamond(At, Radius + (Point.bCourtyard ? 2.0 : 4.0), Color.CopyWithNewOpacity(.24f).ToFColor(true));
-        Diamond(At, Radius + 1.0, FColor(14, 21, 31, 218));
-        Diamond(At, Radius - .5, Color.CopyWithNewOpacity(.92f).ToFColor(true));
-
-        const double RepeatDistance = Point.bCourtyard ? 300.0 : 200.0;
-        if (PlacedLabels.Num() >= MaxLabels || PlacedLabels.ContainsByPredicate([&](const FPlacedLabel& Prior)
+        const FLinearColor Color = SiegeHeatColor(Point.Heat);
+        constexpr double RepeatDistance = 150.0;
+        if (PlacedLabels.ContainsByPredicate([&](const FPlacedLabel& Prior)
         {
             const FVector2D Delta = Prior.Anchor - At;
             return (FMath::Abs(Delta.X) < 52.0 && FMath::Abs(Delta.Y) < 25.0) ||
@@ -139,12 +107,9 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
             &Surface, ESlateDrawEffect::None, Surface.GetTint(FWidgetStyle()));
         FSlateDrawElement::MakeText(Elements, Layer + 4,
             Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(Bounds.Min + FVector2D(7., 3.))),
-            Point.Label, Font, ESlateDrawEffect::None, Color);
+            Point.Label, Font, ESlateDrawEffect::None, FLinearColor(FColor(245, 240, 218)));
     }
 
-    if (!Indices.IsEmpty())
-        FSlateDrawElement::MakeCustomVerts(Elements, Layer + 1, Renderer->GetResourceHandle(*White),
-            Vertices, Indices, nullptr, 0, 0);
     TSet<FIntPoint> ArrowCells;
     for (const auto& Patch : View.Patches)
     {
@@ -185,10 +150,15 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
         FSlateLayoutTransform(PanelAt + FVector2D(PanelSize.X - KeySize.X - 10., 7.))),
         Shortcut, Font, ESlateDrawEffect::None, FLinearColor(FColor(160, 202, 232)));
     const FVector2D ScaleAt = PanelAt + FVector2D(10., TitleSize.Y + 10.);
-    for (int32 Index = 0; Index < 5; ++Index)
-        FSlateDrawElement::MakeBox(Elements, Layer + 7, Geometry.ToPaintGeometry(FVector2D(10., 5.),
-            FSlateLayoutTransform(ScaleAt + FVector2D(Index * 10., ScaleSize.Y * .5 - 2.5))),
-            White, ESlateDrawEffect::None, bMotion ? MotionColor(Index) : SiegeHeatColor(1.f - Index * .25f));
+    const int32 Swatches = bWalls ? 6 : 5;
+    const double SwatchWidth = 50. / Swatches;
+    for (int32 Index = 0; Index < Swatches; ++Index)
+    {
+        const float Heat = float(Index) / (Swatches - 1);
+        FSlateDrawElement::MakeBox(Elements, Layer + 7, Geometry.ToPaintGeometry(FVector2D(SwatchWidth, 5.),
+            FSlateLayoutTransform(ScaleAt + FVector2D(Index * SwatchWidth, ScaleSize.Y * .5 - 2.5))),
+            White, ESlateDrawEffect::None, bMotion ? MotionColor(Index) : SiegeHeatColor(bWalls ? 1.f - Heat : Heat));
+    }
     FSlateDrawElement::MakeText(Elements, Layer + 7,
         Geometry.ToPaintGeometry(ScaleSize, FSlateLayoutTransform(ScaleAt + FVector2D(59., 0.))),
         ScaleText, Font, ESlateDrawEffect::None, FLinearColor(FColor(214, 225, 233)));
@@ -241,6 +211,51 @@ bool ClipFieldLine(FVector2D Start, FVector2D End, FVector2D Size, double& Begin
             return false;
     }
     return true;
+}
+
+void PaintPotentialSurface(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer,
+    const RegimentSiegePotential::FView& View, TFunctionRef<bool(FVector, FVector2D&)> Project,
+    const FVector& Eye, const FVector& ViewDirection, double NearDepth)
+{
+    if (View.SurfaceTriangles.IsEmpty())
+        return;
+
+    const auto* White = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
+    const auto Resource = FSlateApplication::Get().GetRenderer()->GetResourceHandle(*White);
+    const auto Transform = Geometry.GetAccumulatedRenderTransform();
+    const auto Size = Geometry.GetLocalSize();
+    const FBox2D ViewBounds(FVector2D::ZeroVector, Size);
+    TArray<FSlateVertex> Vertices;
+    TArray<SlateIndex> Indices;
+    TArray<FVector2D> Projected;
+    TBitArray<> Visible;
+    Vertices.Reserve(View.SurfaceVertices.Num());
+    Indices.Reserve(View.SurfaceTriangles.Num() * 3);
+    Projected.SetNumUninitialized(View.SurfaceVertices.Num());
+    Visible.Init(false, View.SurfaceVertices.Num());
+    for (int32 Index = 0; Index < View.SurfaceVertices.Num(); ++Index)
+    {
+        const auto& Vertex = View.SurfaceVertices[Index];
+        FVector2D Pixel = FVector2D::ZeroVector;
+        Visible[Index] = FVector::DotProduct(Vertex.Location - Eye, ViewDirection) >= NearDepth &&
+            Project(Vertex.Location, Pixel);
+        Projected[Index] = Pixel;
+        Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(Transform, FVector2f(Pixel),
+            FVector2f(.5f, .5f), FVector2f::ZeroVector, Vertex.Color));
+    }
+    for (const auto& Triangle : View.SurfaceTriangles)
+    {
+        if (!Visible[Triangle.X] || !Visible[Triangle.Y] || !Visible[Triangle.Z])
+            continue;
+        FBox2D Bounds(Projected[Triangle.X], Projected[Triangle.X]);
+        Bounds += Projected[Triangle.Y];
+        Bounds += Projected[Triangle.Z];
+        if (ViewBounds.Intersect(Bounds))
+            Indices.Append({SlateIndex(Triangle.X), SlateIndex(Triangle.Y), SlateIndex(Triangle.Z)});
+    }
+    // The core caps the grid below 8,000 vertices, within Slate's 16-bit index range.
+    if (!Indices.IsEmpty())
+        FSlateDrawElement::MakeCustomVerts(Elements, Layer, Resource, Vertices, Indices, nullptr, 0, 0);
 }
 
 void PaintFieldPatches(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer,
@@ -455,7 +470,10 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
         return !Point.ContainsNaN();
     };
     if (SiegePotential)
+    {
+        PaintPotentialSurface(Geometry, Elements, Layer, *SiegePotential, Project, Eye, ViewDirection, NearDepth);
         PaintFieldPatches(Geometry, Elements, Layer, *SiegePotential, Project, Eye, ViewDirection, NearDepth);
+    }
     const auto Sector = Field ? Field->GetArtillerySector() : TConstArrayView<FVector>();
     if (Sector.Num() >= 3)
     {

@@ -5,7 +5,7 @@
 
 namespace RegimentSiegePotential
 {
-enum class EMode : uint8 { Off, Motion, Ground, Walls };
+enum class EMode : uint8 { Off, Motion, Walls, Attack, Defense };
 
 inline constexpr int32 PatchSides = 8;
 inline constexpr double FieldLiftCm = 25.0;
@@ -23,7 +23,13 @@ struct FPoint
     FVector Location;
     FString Label;
     float Heat;
-    bool bCourtyard;
+    bool bCourt;
+};
+
+struct FSurfaceVertex
+{
+    FVector Location;
+    FColor Color;
 };
 
 struct FView
@@ -31,19 +37,24 @@ struct FView
     EMode Mode = EMode::Off;
     TArray<FPoint> Points;
     TArray<FPatch> Patches;
+    TArray<FSurfaceVertex> SurfaceVertices;
+    TArray<FIntVector> SurfaceTriangles;
     TArray<TArray<FVector>> Routes;
     TOptional<uint64> LastMotionTick;
+    TOptional<uint64> LastPotentialTick;
     double NextSample = 0.0;
 };
 
 inline EMode NextMode(EMode Mode, bool bSiege)
 {
+    if (!bSiege)
+        return Mode == EMode::Off ? EMode::Motion : EMode::Off;
     switch (Mode)
     {
-    case EMode::Off: return EMode::Motion;
-    case EMode::Motion: return bSiege ? EMode::Ground : EMode::Off;
-    case EMode::Ground: return bSiege ? EMode::Walls : EMode::Off;
-    default: return EMode::Off;
+    case EMode::Walls: return EMode::Attack;
+    case EMode::Attack: return EMode::Defense;
+    case EMode::Defense: return EMode::Off;
+    default: return EMode::Walls;
     }
 }
 
@@ -51,8 +62,10 @@ inline EMode ParseMode(const FString& Value)
 {
     if (Value.Equals(TEXT("motion"), ESearchCase::IgnoreCase))
         return EMode::Motion;
-    if (Value.Equals(TEXT("ground"), ESearchCase::IgnoreCase))
-        return EMode::Ground;
+    if (Value.Equals(TEXT("attack"), ESearchCase::IgnoreCase) || Value.Equals(TEXT("ground"), ESearchCase::IgnoreCase))
+        return EMode::Attack;
+    if (Value.Equals(TEXT("defense"), ESearchCase::IgnoreCase))
+        return EMode::Defense;
     if (Value.Equals(TEXT("walls"), ESearchCase::IgnoreCase))
         return EMode::Walls;
     return EMode::Off;
@@ -84,16 +97,20 @@ inline FLinearColor MotionColor(float MetersPerSecond)
 
 inline FLinearColor SiegeHeatColor(float Heat)
 {
-    const FLinearColor Cool(FColor(92, 190, 245));
-    const FLinearColor Warm(FColor(255, 213, 122));
-    const FLinearColor Hot(FColor(255, 105, 78));
-    return Heat < .5f ? FMath::Lerp(Cool, Warm, Heat * 2.f) : FMath::Lerp(Warm, Hot, Heat * 2.f - 1.f);
+    const FLinearColor Blue(FColor(42, 84, 236));
+    const FLinearColor Cyan(FColor(45, 217, 240));
+    const FLinearColor Yellow(FColor(255, 215, 54));
+    const FLinearColor Red(FColor(255, 58, 39));
+    if (Heat < 1.f / 3.f)
+        return FMath::Lerp(Blue, Cyan, Heat * 3.f);
+    if (Heat < 2.f / 3.f)
+        return FMath::Lerp(Cyan, Yellow, Heat * 3.f - 1.f);
+    return FMath::Lerp(Yellow, Red, Heat * 3.f - 2.f);
 }
 
-inline float Heat(EMode Mode, float Value, float GroundMin, float GroundMax)
+inline float Heat(EMode Mode, float Value)
 {
-    if (Mode == EMode::Walls)
-        return FMath::Clamp((6.f - Value) / 5.f, 0.f, 1.f);
-    return GroundMax > GroundMin ? FMath::Clamp((Value - GroundMin) / (GroundMax - GroundMin), 0.f, 1.f) : 0.f;
+    return Mode == EMode::Walls ? FMath::Clamp((6.f - Value) / 5.f, 0.f, 1.f)
+        : FMath::Clamp(Value / 100.f, 0.f, 1.f);
 }
 }

@@ -25,21 +25,26 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
 {
     using namespace RegimentSiegePotential;
     TestTrue(TEXT("Disabled by default"), FView{}.Mode == EMode::Off);
-    TestTrue(TEXT("First shortcut enables motion on all fields"), NextMode(EMode::Off, false) == EMode::Motion && NextMode(EMode::Off, true) == EMode::Motion);
+    TestTrue(TEXT("The open-field shortcut enables motion"), NextMode(EMode::Off, false) == EMode::Motion);
     TestTrue(TEXT("The open-field cycle ends after motion"), NextMode(EMode::Motion, false) == EMode::Off);
-    TestTrue(TEXT("Siege ground follows motion"), NextMode(EMode::Motion, true) == EMode::Ground);
+    TestTrue(TEXT("The siege cycle starts with ramparts"), NextMode(EMode::Off, true) == EMode::Walls);
+    TestTrue(TEXT("Attack follows ramparts"), NextMode(EMode::Walls, true) == EMode::Attack);
+    TestTrue(TEXT("Defense follows attack"), NextMode(EMode::Attack, true) == EMode::Defense);
+    TestTrue(TEXT("Defense returns to off"), NextMode(EMode::Defense, true) == EMode::Off);
+    TestTrue(TEXT("The siege shortcut enters the siege cycle from motion"), NextMode(EMode::Motion, true) == EMode::Walls);
     TestTrue(TEXT("Motion launch option"), ParseMode(TEXT("MOTION")) == EMode::Motion);
-    TestTrue(TEXT("Walls follow ground"), NextMode(EMode::Ground, true) == EMode::Walls);
-    TestTrue(TEXT("Walls return to off"), NextMode(EMode::Walls, true) == EMode::Off);
-    TestTrue(TEXT("Ground launch option"), ParseMode(TEXT("ground")) == EMode::Ground);
+    TestTrue(TEXT("Ground launch option aliases attack"), ParseMode(TEXT("ground")) == EMode::Attack);
+    TestTrue(TEXT("Attack launch option"), ParseMode(TEXT("ATTACK")) == EMode::Attack);
+    TestTrue(TEXT("Defense launch option"), ParseMode(TEXT("defense")) == EMode::Defense);
     TestTrue(TEXT("Walls launch option"), ParseMode(TEXT("WALLS")) == EMode::Walls);
     TestTrue(TEXT("Unknown launch option leaves it off"), ParseMode(TEXT("other")) == EMode::Off);
-    TestEqual(TEXT("Largest distance bonus is hot"), Heat(EMode::Ground, 50.f, -10.f, 50.f), 1.f);
-    TestEqual(TEXT("Smallest distance bonus is cool"), Heat(EMode::Ground, -10.f, -10.f, 50.f), 0.f);
-    TestEqual(TEXT("Zero-only samples are cool"), Heat(EMode::Ground, 0.f, 0.f, 0.f), 0.f);
-    TestEqual(TEXT("First rank is hot"), Heat(EMode::Walls, 1.f, 0.f, 0.f), 1.f);
-    TestEqual(TEXT("Sixth rank is cool"), Heat(EMode::Walls, 6.f, 0.f, 0.f), 0.f);
-    return true;
+    TestEqual(TEXT("Attack uses an absolute 0-100 scale"), Heat(EMode::Attack, 50.f), .5f);
+    TestEqual(TEXT("Defense uses the same absolute scale"), Heat(EMode::Defense, 50.f), .5f);
+    TestEqual(TEXT("Zero potential is cool"), Heat(EMode::Attack, 0.f), 0.f);
+    TestEqual(TEXT("Maximum potential is hot"), Heat(EMode::Defense, 100.f), 1.f);
+    TestEqual(TEXT("First rank is hot"), Heat(EMode::Walls, 1.f), 1.f);
+    TestEqual(TEXT("Sixth rank is cool"), Heat(EMode::Walls, 6.f), 0.f);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMovementFieldTest, "RegimentBattle.Eras.MovementField",

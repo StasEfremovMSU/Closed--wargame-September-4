@@ -12953,11 +12953,12 @@ void ARegimentBattleField::UpdateSiegePotential()
     const bool bSiege = World.scenario.fortress && !World.siege_segments.empty();
     auto& View = Session->SiegePotential;
     if (const auto* Controller = GetWorld()->GetFirstPlayerController();
-        Controller && Controller->WasInputKeyJustPressed(EKeys::F8) &&
+        Controller && (Controller->WasInputKeyJustPressed(EKeys::F8) || Controller->WasInputKeyJustPressed(EKeys::F7)) &&
         (Controller->IsInputKeyDown(EKeys::LeftControl) || Controller->IsInputKeyDown(EKeys::RightControl)) &&
         !IsChoosingOfficer() && OfficerViewportFocused(Controller))
     {
-        const EMode Mode = NextMode(View.Mode, bSiege);
+        const EMode Mode = Controller->WasInputKeyJustPressed(EKeys::F8) ? NextMode(View.Mode, bSiege)
+            : View.Mode == EMode::Motion ? EMode::Off : EMode::Motion;
         View = FView{};
         View.Mode = Mode;
     }
@@ -12965,61 +12966,106 @@ void ARegimentBattleField::UpdateSiegePotential()
         return;
 
     const double Now = FPlatformTime::Seconds();
-    if (Now < View.NextSample)
+    if (Now < View.NextSample || (View.LastPotentialTick.IsSet() && View.LastPotentialTick.GetValue() == World.tick))
         return;
     View.NextSample = Now + .25;
+    View.LastPotentialTick = World.tick;
 
+    using Layer = battle::SiegePotentialLayer;
     const bool bWalls = View.Mode == EMode::Walls;
-    const auto Points = battle::SiegePotentialDebug(World, bWalls);
-    float Min = 0.f;
-    float Max = 0.f;
-    if (!bWalls)
-        for (const auto& Point : Points)
-        {
-            Min = FMath::Min(Min, Point.value);
-            Max = FMath::Max(Max, Point.value);
-        }
-
-    const auto NameOf = [](Kind Type) -> const TCHAR*
+    const auto Points = battle::SiegePotentialDebug(World, bWalls ? Layer::Ramparts
+        : View.Mode == EMode::Attack ? Layer::Attack : Layer::Defense);
+    const auto NameOf = [Mode = View.Mode](Kind Type) -> const TCHAR*
     {
         switch (Type)
         {
-        case Kind::Equipment: return TEXT("Техника");
-        case Kind::Breach: return TEXT("Пролом");
-        case Kind::Entrance: return TEXT("Вход");
-        case Kind::Courtyard: return TEXT("Цель во дворе");
-        case Kind::Gatehouse: return TEXT("Ворота");
+        case Kind::Equipment: return TEXT("Осадная техника");
+        case Kind::Breach: return Mode == EMode::Defense ? TEXT("Оборона пролома") : TEXT("Пролом");
+        case Kind::Entrance: return TEXT("Подход к воротам");
+        case Kind::Gatehouse: return Mode == EMode::Defense ? TEXT("Оборона ворот") : TEXT("Ворота");
         case Kind::BallistaTower: return TEXT("Баллиста");
         case Kind::ArcherTower: return TEXT("Башня лучников");
-        case Kind::WallArchers: return TEXT("Лучники");
-        case Kind::DefendedWall: return TEXT("Гарнизон");
+        case Kind::WallArchers: return TEXT("Лучники на стене");
+        case Kind::DefendedWall: return TEXT("Гарнизон стены");
         case Kind::EmptyWall: return TEXT("Пустая стена");
+        case Kind::OuterCourt: return TEXT("Внешний двор");
+        case Kind::InnerCourt: return TEXT("Внутренний двор");
+        case Kind::CitadelCourt: return TEXT("Двор цитадели");
+        case Kind::Threat: return TEXT("Стена под угрозой");
+        default: return nullptr;
         }
-        return TEXT("");
     };
     const FVector Origin = GetBattleOrigin();
-    View.Points.Reset(int32(Points.size()));
-    View.Patches.Reset(int32(Points.size()));
+    const FVector Lift(0., 0., FieldLiftCm);
+    View.Points.Reset();
+    View.Patches.Reset();
+    View.SurfaceVertices.Reset();
+    View.SurfaceTriangles.Reset();
+    TMap<FIntPoint, int32> TerrainGrid;
+    if (!bWalls)
+    {
+        const int32 Count = int32(Points.size());
+        TerrainGrid.Reserve(Count);
+        View.SurfaceVertices.Reserve(Count);
+        View.SurfaceTriangles.Reserve(2 * Count);
+    }
+
     for (const auto& Point : Points)
     {
+        const float Intensity = Heat(View.Mode, Point.value);
+        const FLinearColor Color = SiegeHeatColor(Intensity);
+        if (Point.kind == Kind::Terrain && Point.spacing > 0.f)
+        {
+            const FIntPoint GridPoint(FMath::RoundToInt(Point.position.x / Point.spacing),
+                FMath::RoundToInt(Point.position.y / Point.spacing));
+            const FColor Tint = Color.CopyWithNewOpacity(FMath::Lerp(.30f, .62f, Intensity)).ToFColor(true);
+            TerrainGrid.Add(GridPoint, View.SurfaceVertices.Add({Session->WorldLocation(Point.position, Origin) + Lift, Tint}));
+            continue;
+        }
+        // The core includes individual targets as sources; the ground surface already includes their contribution.
         const TCHAR* Name = NameOf(Point.kind);
-        const bool bCourtyard = Point.kind == Kind::Courtyard;
-        FString Label = Name;
-        if (!bCourtyard)
-            Label = bWalls ? FString::Printf(TEXT("%s  %d"), Name, FMath::RoundToInt(Point.value))
-                : FString::Printf(TEXT("%s  %.1f м"), Name, Point.value);
-        const float Intensity = Heat(View.Mode, Point.value, Min, Max);
-        View.Points.Add({Session->WorldLocation(Point.position, Origin), MoveTemp(Label), Intensity, bCourtyard});
-        const FLinearColor Color = bCourtyard ? FLinearColor(FColor(205, 178, 255)) : SiegeHeatColor(Intensity);
-        View.Patches.Add(Session->FieldPatch(Point.position, Origin, bCourtyard ? 3.7f : bWalls ? 2.9f : 4.0f,
-            Color.CopyWithNewOpacity(bWalls ? .23f : .32f)));
+        if (!Name)
+            continue;
+        const auto Location = Session->WorldLocation(Point.position, Origin) + Lift;
+        const bool bCourt = Point.kind == Kind::OuterCourt || Point.kind == Kind::InnerCourt || Point.kind == Kind::CitadelCourt;
+        View.Points.Add({Location, FString::Printf(TEXT("%s  %d"), Name, FMath::RoundToInt(Point.value)), Intensity, bCourt});
+        if (bWalls)
+            View.Patches.Add(Session->FieldPatch(Point.position, Origin, Point.kind == Kind::EmptyWall ? 3.8f : 3.2f,
+                Color.CopyWithNewOpacity(Point.kind == Kind::EmptyWall ? .61f : .75f)));
     }
     View.Points.StableSort([](const FPoint& A, const FPoint& B)
     {
-        if (A.bCourtyard != B.bCourtyard)
-            return !A.bCourtyard;
+        if (A.bCourt != B.bCourt)
+            return A.bCourt;
         return A.Heat > B.Heat;
     });
+
+    // Each square has one consistent diagonal. A single missing (blocked) corner
+    // leaves the triangle across the other three samples.
+    for (const auto& Entry : TerrainGrid)
+    {
+        const FIntPoint Cell = Entry.Key;
+        const int32* East = TerrainGrid.Find(Cell + FIntPoint(1, 0));
+        const int32* North = TerrainGrid.Find(Cell + FIntPoint(0, 1));
+        const int32* Diagonal = TerrainGrid.Find(Cell + FIntPoint(1, 1));
+        if (East && North)
+            View.SurfaceTriangles.Add(FIntVector(Entry.Value, *East, *North));
+        else if (Diagonal && East)
+            View.SurfaceTriangles.Add(FIntVector(Entry.Value, *East, *Diagonal));
+        else if (Diagonal && North)
+            View.SurfaceTriangles.Add(FIntVector(Entry.Value, *Diagonal, *North));
+        if (East && North && Diagonal)
+            View.SurfaceTriangles.Add(FIntVector(*East, *Diagonal, *North));
+        // With the southwest corner blocked no sample will visit that square.
+        const FIntPoint Southwest = Cell - FIntPoint(1, 1);
+        if (!TerrainGrid.Contains(Southwest))
+        {
+            const int32* West = TerrainGrid.Find(Cell - FIntPoint(1, 0));
+            const int32* South = TerrainGrid.Find(Cell - FIntPoint(0, 1));
+            if (West && South)
+                View.SurfaceTriangles.Add(FIntVector(*South, Entry.Value, *West));
+        }
+    }
 }
 
 void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
