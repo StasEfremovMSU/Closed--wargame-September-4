@@ -587,10 +587,15 @@ TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an inta
     SUBCASE("infantry under a player hold order") { player_hold = true; }
     SUBCASE("gatehouse already garrisoned") {
         full_gatehouse = true;
+        auto garrison = scenario.regiments.front();
+        garrison.id = {3};
+        garrison.pose.position = roof;
+        scenario.regiments.push_back(garrison);
         for (const Vec3 point : {Vec3{-51.6f, -21.f, 7.75f}, Vec3{-51.6f, -19.f, 7.75f},
                                  Vec3{-48.4f, -21.f, 7.75f}, Vec3{-48.4f, -19.f, 7.75f}}) {
             auto guard = scenario.units.front();
             guard.id = {scenario.units.size() + 1};
+            guard.regiment = garrison.id;
             guard.pose.position = point;
             guard.speed = 0.f;
             scenario.units.push_back(guard);
