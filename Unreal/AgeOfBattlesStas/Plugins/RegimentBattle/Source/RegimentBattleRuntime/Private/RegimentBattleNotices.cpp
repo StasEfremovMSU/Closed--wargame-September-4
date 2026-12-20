@@ -63,7 +63,7 @@ FText CompactFieldName(const FText& Name)
                     const bool Adjective = First.EndsWith(TEXT("ие")) || First.EndsWith(TEXT("ые")) ||
                         First.EndsWith(TEXT("ая")) || First.EndsWith(TEXT("ий")) || First.EndsWith(TEXT("ый"));
                     Unit = (Adjective ? Type.Mid(FirstSpace+1) : First) + TEXT(" ") + Number;
-                    Unit = Unit.Left(1).ToUpper() + Unit.Mid(1);
+                    Unit = FText::FromString(Unit.Left(1)).ToUpper().ToString() + Unit.Mid(1);
                 }
             }
         }
