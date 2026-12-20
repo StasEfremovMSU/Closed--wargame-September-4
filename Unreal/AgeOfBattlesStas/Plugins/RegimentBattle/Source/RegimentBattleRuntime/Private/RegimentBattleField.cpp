@@ -12837,7 +12837,7 @@ void ARegimentBattleField::UpdateSiegePotential()
         case Kind::Equipment: return TEXT("Техника");
         case Kind::Breach: return TEXT("Пролом");
         case Kind::Entrance: return TEXT("Вход");
-        case Kind::Courtyard: return TEXT("Двор");
+        case Kind::Courtyard: return TEXT("Цель во дворе");
         case Kind::Gatehouse: return TEXT("Ворота");
         case Kind::BallistaTower: return TEXT("Баллиста");
         case Kind::ArcherTower: return TEXT("Башня лучников");
@@ -12852,10 +12852,13 @@ void ARegimentBattleField::UpdateSiegePotential()
     for (const auto& Point : Points)
     {
         const TCHAR* Name = NameOf(Point.kind);
-        FString Label = bWalls ? FString::Printf(TEXT("%s  %d"), Name, FMath::RoundToInt(Point.value))
-            : FString::Printf(TEXT("%s  %.1f м"), Name, Point.value);
+        const bool bCourtyard = Point.kind == Kind::Courtyard;
+        FString Label = Name;
+        if (!bCourtyard)
+            Label = bWalls ? FString::Printf(TEXT("%s  %d"), Name, FMath::RoundToInt(Point.value))
+                : FString::Printf(TEXT("%s  %.1f м"), Name, Point.value);
         View.Points.Add({Session->WorldLocation(Point.position, Origin), MoveTemp(Label),
-            Heat(View.Mode, Point.value, Min, Max), Point.kind == Kind::Courtyard});
+            Heat(View.Mode, Point.value, Min, Max), bCourtyard});
     }
     View.Points.StableSort([](const FPoint& A, const FPoint& B)
     {

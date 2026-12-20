@@ -55,13 +55,13 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
         : LOCTEXT("SiegeGroundTitle", "ОСАДА · ЗЕМЛЯ");
     const FText Shortcut = LOCTEXT("SiegePotentialShortcut", "Ctrl+F8");
     const FText ScaleText = bWalls ? LOCTEXT("SiegeWallScale", "Ранг 1 — высший   ·   6 — низший")
-        : LOCTEXT("SiegeGroundScale", "Приоритет, м · больше — лучше · двор 0 — цель");
+        : LOCTEXT("SiegeGroundScale", "Больше метров — выше приоритет");
     const FVector2D TitleSize = Measure->Measure(Title, Bold);
     const FVector2D ScaleSize = Measure->Measure(ScaleText, Font);
     const FVector2D KeySize = Measure->Measure(Shortcut, Font);
     const FVector2D PanelSize(
         FMath::Max(TitleSize.X + KeySize.X + 44.0, ScaleSize.X + 80.0), TitleSize.Y + ScaleSize.Y + 19.0);
-    const FVector2D PanelAt(FMath::Max(8.0, Width * .46 - PanelSize.X * .5), LegendTop);
+    const FVector2D PanelAt(FMath::Max(8.0, Width * .43 - PanelSize.X * .5), LegendTop);
     const FBox2D Legend(PanelAt, PanelAt + PanelSize);
     const bool bLegendFits = PanelSize.X + 16.0 <= Width && Legend.Max.Y <= Bottom;
     if (bLegendFits)
