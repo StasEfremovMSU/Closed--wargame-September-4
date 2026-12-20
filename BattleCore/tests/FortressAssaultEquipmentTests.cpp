@@ -535,3 +535,66 @@ TEST_CASE("fortress.equipment_reinforcements a rear company stages behind a crew
     CHECK(staging->point.x < ram.pose.position.x);
     CHECK(Distance(staging->point, ram.pose.position) <= 14.f);
 }
+
+TEST_CASE("fortress.equipment_reinforcements a rear company moves to an occupied tower's shoulder") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-66.f, -35.f, 0.f});
+    const Vec3 rear{-94.f, -33.f, 0.f};
+    AddCompany(scenario, {3}, 1, rear);
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    SiegeTowerState tower;
+    tower.pose.position = {-50.f - SiegeTowerBridgeReachM, -35.f, 0.f};
+    tower.landing = {-50.f, -35.f, SiegeTowerBridgeHeightM};
+    tower.regiment = {2};
+    tower.phase = SiegeTowerPhase::Deployed;
+    tower.remaining_hits = SiegeTowerMaxHits;
+    world.siege_towers.push_back(tower);
+
+    const GridNavigationService nav(scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, RegimentId{3}, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->point.x < tower.pose.position.x);
+    CHECK(std::abs(order->point.y - tower.pose.position.y) > 2.f);
+    CHECK(Distance(order->point, tower.pose.position) < 14.f);
+    for (unsigned tick = 0; tick < 140; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(Distance(FindRegiment(world, {3})->pose.position, tower.pose.position) <
+          Distance(rear, tower.pose.position) - 10.f);
+}
+
+TEST_CASE("fortress.equipment_reinforcements a rear file advances from its old post to a busy breach") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-51.f, -20.f, 0.f});
+    const Vec3 rear{-74.f, -17.f, 0.f};
+    AddCompany(scenario, {3}, 1, rear);
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {21}, SiegeGateHits));
+    FindRegiment(world, {2})->fortress_transit = FortressTransit{.segment = gate};
+    auto &company = *FindRegiment(world, {3});
+    company.siege_assault_release = 0;
+    company.order = Order{.recipient = company.id, .type = OrderType::HoldLine,
+                          .point = rear, .facing = 0.f, .priority = SiegeAssaultPriority - 1,
+                          .status = OrderStatus::Completed};
+    world.tick = 20;
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->point.x > rear.x + 10.f);
+    CHECK(order->point.x < SiegeSegmentAimPoint(world, gate).x);
+}
