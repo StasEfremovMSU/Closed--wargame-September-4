@@ -2087,7 +2087,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             !IsFortressAssaultTrooper(world, unit) && !IsSiegeEquipmentCrew(world, unit.id);
     };
     std::vector<unsigned> assignments;
-    if (daykan_passage && files.two_files) {
+    if ((daykan_passage || (two_gate_court && inward_assault)) && files.two_files) {
         constexpr unsigned Unassigned = 2;
         assignments.resize(regiment.units.size(), Unassigned);
         std::array<size_t, 2> queued{};

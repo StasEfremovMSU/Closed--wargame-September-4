@@ -1752,10 +1752,6 @@ void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
     const FortressBodies bodies(w, nullptr, EquipmentTrafficBounds(w, false));
     std::vector<EquipmentLandingClaim> claims;
     std::vector<LadderMouth> mouths(w.siege_equipment.size());
-    // Keep the two-door court's gate column intact once the outer door
-    // opens. An idle ladder must not peel individual files off the ram road.
-    const auto gate = TwoGateCourt(w) && FortressOuterLineBreached(w) ? FortressOuterGateSegment(w) : 0;
-    const auto gate_axis = gate ? SiegeSegmentAimPoint(w, gate).y : 0.f;
     std::vector<bool> occupied(w.siege_equipment.size());
     for (size_t index = 0; index < w.siege_equipment.size(); ++index) {
         const auto &ladder = w.siege_equipment[index];
@@ -1791,12 +1787,6 @@ void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
                         return device.crew_regiment == regiment.id && device.phase != SiegeEquipmentPhase::Emplaced;
                     }))
                     continue;
-                if (gate) {
-                    const auto post = std::ranges::lower_bound(w.scenario.regiments, regiment.id, {}, &RegimentSpec::id);
-                    if (post != w.scenario.regiments.end() && post->id == regiment.id &&
-                        std::abs(post->pose.position.y - gate_axis) <= Footprint(regiment).width_m)
-                        continue;
-                }
                 for (const auto id : regiment.units) {
                     const auto *soldier = FindUnit(w, id);
                     if (!soldier || !LadderInfantry(*soldier) || soldier->pose.position.z != foot.z ||
