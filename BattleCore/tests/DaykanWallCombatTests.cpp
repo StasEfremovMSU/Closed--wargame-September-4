@@ -1005,6 +1005,39 @@ TEST_CASE("fortress.Daykan a storming file reaches the gatehouse with defenders 
     CHECK(attacker.pose.position.z == doctest::Approx(7.75f));
 }
 
+TEST_CASE("fortress.Daykan a storming file bypasses a gatehouse with all guard posts reserved") {
+    auto scenario = DaykanWall({-78.f, -20.f, 0.f});
+    scenario.units.front().speed = 0.f;
+    for (unsigned i = 0; i < FortressGateGuardCount; ++i) {
+        auto guard = scenario.units.back();
+        guard.id = {scenario.units.size() + 1};
+        guard.speed = 0.f;
+        scenario.units.push_back(guard);
+    }
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = FortressOuterGateSegment(world);
+    const auto roof = FortressGatehouseRoof(world, gate);
+    REQUIRE(roof);
+    const auto posts = GatehouseGuardPosts(world, gate, *roof);
+    for (unsigned i = 0; i < FortressGateGuardCount; ++i)
+        FindUnit(world, {i + 3})->pose.position = posts[i * 2];
+    AdvanceFortressGateCapture(world);
+    for (unsigned i = 0; i < FortressGateGuardCount; ++i)
+        REQUIRE(HasReservedGateGuardPost(world, *FindUnit(world, {i + 3})));
+
+    auto &attacker = *FindUnit(world, {2});
+    const Vec3 start{-50.f, -25.5f, 4.8f};
+    attacker.pose.position = start;
+    for (unsigned tick = 0; tick < 30; ++tick) {
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+        REQUIRE(attacker.pose.position.z <= start.z);
+    }
+    CHECK(attacker.pose.position.y < start.y);
+    CHECK(SiegeSegmentIntact(world, gate));
+}
+
 TEST_CASE("fortress.Daykan four storming figures stay to guard a captured roof") {
     auto scenario = DaykanWall({-78.f, -20.f, 0.f});
     scenario.units.front().speed = 0.f;
