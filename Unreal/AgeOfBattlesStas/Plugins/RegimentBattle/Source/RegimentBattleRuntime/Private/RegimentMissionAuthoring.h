@@ -34,6 +34,7 @@ struct FMissionAuthoringPreview
     std::optional<battle::TerrainCrest> Crest;
     std::optional<battle::ScenarioObjective> Objective;
     bool bTactical = false;
+    bool bPositiveYDown = false;
 };
 
 TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionPreset&, FText& OutError);

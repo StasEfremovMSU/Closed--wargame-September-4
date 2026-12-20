@@ -3,6 +3,7 @@
 #include "RegimentBattleField.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentBattlePlayback.h"
+#include "RegimentMergon.h"
 #include "RegimentMissionIndividuals.h"
 #include "Math/Box.h"
 #include <map>
@@ -792,7 +793,8 @@ battle::UnitId PendingOfficer(const battle::World& World, std::span<const battle
 }
 
 std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World& World, const FVector& Origin,
-    const FVector& Direction, const TOptional<FVector>& Ground, bool bFleeingOnly, bool bDetachedScreen)
+    const FVector& Direction, const TOptional<FVector>& Ground, bool bFleeingOnly, bool bDetachedScreen,
+    const FMergonFortress* Fortress)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
     const auto* Record = Officer ? OfficerRecord(World, Officer->id) : nullptr;
@@ -843,7 +845,8 @@ std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World& World, const
         const bool bEngine = battle::IsSiegeEngine(Unit.platform);
         const double Width = bEngine ? 1.05 : bMounted ? .68 : FootRadius;
         const double Height = bEngine ? 1.45 : bMounted ? 2.55 : 1.85;
-        const double GroundZ = World.scenario.hill ? battle::HillHeight(*World.scenario.hill, P) : 0.;
+        const double GroundZ = Fortress ? Fortress->WalkingHeightCm({100. * P.x, 100. * P.y}) / 100.
+            : World.scenario.hill ? battle::HillHeight(*World.scenario.hill, P) : 0.;
         const FVector Feet(P.x, P.y, GroundZ + P.z);
         const FBox Body(Feet - FVector(Width, Width, .08), Feet + FVector(Width, Width, Height));
         FVector Hit, Normal;

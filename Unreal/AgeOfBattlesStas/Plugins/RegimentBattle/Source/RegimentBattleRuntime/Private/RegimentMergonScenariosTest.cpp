@@ -225,7 +225,7 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
                 Algo::CountIf(Deployed, [](const auto* Regiment)
                 {
                     return Regiment->team == 1 && Regiment->pose.position.x < 12.f;
-                }) == 4);
+                }) == 10);
             for (int32 Team = 0; Team < 2; ++Team)
             {
                 const auto* Regiment = battle::FindRegiment(World,

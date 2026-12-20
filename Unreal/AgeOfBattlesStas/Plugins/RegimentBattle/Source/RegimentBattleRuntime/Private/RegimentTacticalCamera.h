@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RegimentMissionRoster.h"
+#include "RegimentMergon.h"
 #include "Math/Quat.h"
 #include "Math/Rotator.h"
 #include "Math/Vector.h"
@@ -177,10 +178,12 @@ private:
 };
 
 inline FVector RegimentFlightCameraLocation(FVector Position, const FVector& Origin,
-    battle::MarchField Field, const std::optional<battle::TerrainHill>& Hill)
+    battle::MarchField Field, const std::optional<battle::TerrainHill>& Hill,
+    const FMergonFortress* Fortress = nullptr)
 {
-    const FVector Meters = (Position - Origin) / 100.0;
-    const double Ground = Hill ? 100.0 * battle::HillHeight(*Hill, {float(Meters.X), float(Meters.Y), 0.0f}) : 0.0;
+    const FVector Local = Position - Origin;
+    const double Ground = Fortress ? Fortress->WalkingHeightCm({Local.X, Local.Y})
+        : Hill ? 100.0 * battle::HillHeight(*Hill, {float(Local.X / 100.), float(Local.Y / 100.), 0.f}) : 0.0;
     const double HeightLimit = 13000.0 * FMath::Max(1.0, MissionCameraScale(Field));
     Position.Z = Origin.Z + FMath::Clamp(Position.Z - Origin.Z, Ground + 150.0, HeightLimit);
     return Position;
@@ -201,12 +204,13 @@ public:
     }
 
     FRegimentView Advance(const FRegimentView& Current, FVector Target, float DeltaSeconds,
-        FVector Origin, battle::MarchField Field, const std::optional<battle::TerrainHill>& Hill) const
+        FVector Origin, battle::MarchField Field, const std::optional<battle::TerrainHill>& Hill,
+        const FMergonFortress* Fortress = nullptr) const
     {
         const float Step = FMath::Clamp(DeltaSeconds, 0.f, .1f);
-        const FVector Desired = RegimentFlightCameraLocation(Target - Orbit.Vector() * Distance, Origin, Field, Hill);
+        const FVector Desired = RegimentFlightCameraLocation(Target - Orbit.Vector() * Distance, Origin, Field, Hill, Fortress);
         const FVector Location = RegimentFlightCameraLocation(
-            FMath::VInterpTo(Current.Location, Desired, Step, 5.5f), Origin, Field, Hill);
+            FMath::VInterpTo(Current.Location, Desired, Step, 5.5f), Origin, Field, Hill, Fortress);
         const auto Aim = (Target - Location).Rotation();
         return {Location, FMath::RInterpTo(Current.Rotation, Aim, Step, 7.5f)};
     }
@@ -217,13 +221,14 @@ private:
 };
 
 inline FVector RegimentCameraZoomTarget(const FVector& Camera, const FVector& Anchor, double Steps,
-    const FVector& Origin, battle::MarchField Field, const std::optional<battle::TerrainHill>& Hill)
+    const FVector& Origin, battle::MarchField Field, const std::optional<battle::TerrainHill>& Hill,
+    const FMergonFortress* Fortress = nullptr)
 {
     constexpr double ScalePerStep = .78;
     const FVector Desired = Anchor + (Camera - Anchor) * FMath::Pow(ScalePerStep, FMath::Clamp(Steps, -10., 10.));
     const auto Fits = [&](const FVector& Position)
     {
-        return RegimentFlightCameraLocation(Position, Origin, Field, Hill).Equals(Position, .001);
+        return RegimentFlightCameraLocation(Position, Origin, Field, Hill, Fortress).Equals(Position, .001);
     };
     if (Fits(Desired))
         return Desired;

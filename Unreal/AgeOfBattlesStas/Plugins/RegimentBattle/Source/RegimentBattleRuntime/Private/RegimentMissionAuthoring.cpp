@@ -83,6 +83,7 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
     FMissionAuthoringPreview Preview;
     Preview.Field = Preset.Field;
     Preview.bTactical = Preset.StartsInBattle();
+    Preview.bPositiveYDown = RegimentMergon::FindFortress(Preset.Id) != nullptr;
     const auto Opening = MakeMissionOpening(Preset);
     const auto AddIndividuals = [&](const battle::World* World)
     {
@@ -131,7 +132,10 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
     }
     else
     {
-        for (const auto& Area : battle::MarchTerrainAreas(Preset.Terrain, Preset.Field))
+        auto Areas = battle::MarchTerrainAreas(Preset.Terrain, Preset.Field);
+        if (Preview.bPositiveYDown)
+            RegimentMergon::AppendTerrain(Preset.Id, Areas);
+        for (const auto& Area : Areas)
             Preview.Terrain.Add(Area);
         Preview.Hill = battle::MarchHill(Preset.Terrain, Preset.Field);
         for (const auto& Company : Opening)
