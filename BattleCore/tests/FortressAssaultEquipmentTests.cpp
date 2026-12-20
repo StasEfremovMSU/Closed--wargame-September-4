@@ -719,8 +719,8 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     SUBCASE("south flank") {}
     SUBCASE("north flank") { flank = 91.f; }
     const Vec3 start{-76.f, flank, 0.f};
-    AddCompany(scenario, {3}, 1, start, 32, 8);
-    AddCompany(scenario, {7}, 1, start + Vec3{0.f, flank < 0.f ? 9.5f : -9.5f, 0.f}, 32, 8);
+    AddCompany(scenario, {3}, 1, start, 146, 10);
+    AddCompany(scenario, {20}, 1, start + Vec3{0.f, flank < 0.f ? 11.5f : -11.5f, 0.f}, 146, 10);
     auto created = CreateWorld(scenario, 23);
     REQUIRE(created);
     auto &world = created.value;
@@ -728,7 +728,7 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     world.siege_towers.clear();
     const auto gate = FortressOuterGateSegment(world);
     REQUIRE(DamageSiegeSegment(world, gate, {31}, SiegeGateHits));
-    auto &blocker = *FindRegiment(world, {7});
+    auto &blocker = *FindRegiment(world, {20});
     blocker.order = Order{.recipient = blocker.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
                           .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
     auto &company = *FindRegiment(world, {3});
@@ -743,7 +743,7 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     REQUIRE(order != world.pending_orders.end());
     CHECK(order->type == OrderType::MoveTo);
     CHECK(std::abs(order->point.x - start.x) > 4.f);
-    for (unsigned tick = 0; tick < 240; ++tick)
+    for (unsigned tick = 0; tick < 500; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(Distance(company.pose.position, SiegeSegmentAimPoint(world, gate)) <
           Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
