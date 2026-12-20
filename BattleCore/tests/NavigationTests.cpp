@@ -429,12 +429,16 @@ TEST_CASE("navigation.fallback_has_a_swept_route_without_turning_its_back") {
     REQUIRE(route.status == Status::Ok);
     REQUIRE(route.waypoints.size() > 1);
     auto from = start;
+    bool diagonal = false;
     for (const auto &pose : route.waypoints) {
         CHECK(pose.yaw == start.yaw);
         CHECK(navigation.CanTraverse(from, pose, footprint));
+        const auto step = pose.position - from.position;
+        diagonal |= std::abs(step.x) > .01f && std::abs(step.y) > .01f;
         from = pose;
     }
     CHECK(route.waypoints.back().position == goal);
+    CHECK(diagonal);
 }
 TEST_CASE("navigation.purposeful_route_turns_through_obstacles_and_at_arrival") {
     const GridNavigationService navigation({{-.4f, -2.f, .4f, 2.f}}, 1, 35, 30, {-17, -15, 0});
@@ -448,9 +452,11 @@ TEST_CASE("navigation.purposeful_route_turns_through_obstacles_and_at_arrival") 
     CHECK((route.waypoints.back() == Pose{goal, .4f}));
     auto from = start;
     bool turned = false;
+    bool diagonal = false;
     for (const auto &pose : route.waypoints) {
         REQUIRE(navigation.CanTraverse(from, pose, footprint));
         const auto step = pose.position - from.position;
+        diagonal |= std::abs(step.x) > 1.f && std::abs(step.y) > 1.f;
         if (Length(step) > .0001f)
             CHECK(Dot(step, Forward(pose.yaw)) == doctest::Approx(Length(step)).epsilon(.001));
         else if (pose.yaw != from.yaw)
@@ -458,6 +464,7 @@ TEST_CASE("navigation.purposeful_route_turns_through_obstacles_and_at_arrival") 
         from = pose;
     }
     CHECK(turned);
+    CHECK(diagonal);
 }
 TEST_CASE("navigation.infantry_column_can_slide_past_a_tight_endpoint_with_its_ordered_front") {
     auto scenario = test::Duel(2);
