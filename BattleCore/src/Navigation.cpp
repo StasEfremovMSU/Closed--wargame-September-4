@@ -1240,8 +1240,9 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
     const bool face_travel = world.scenario.rules.regiment_tactics && !preserve_facing &&
         (moving.panic || (lead && lead->troop == UnitTroop::Mounted));
     // Infantry can keep the swept orientation of a narrow column while its figures turn to walk.
+    // Keep the grid staging poses used by fortress gate traffic.
     const PathRequest request{moving.pose, point, footprint, facing, occupied,
-                              true, preserve_facing, slope, face_travel, true};
+                              true, preserve_facing, slope, face_travel, !world.scenario.fortress};
     auto route = navigation.FindPath(request);
     if (route.status == Status::NoPath && !preserve_facing && !face_travel)
         route = FindTurnPocket(navigation, world, moving, request);
