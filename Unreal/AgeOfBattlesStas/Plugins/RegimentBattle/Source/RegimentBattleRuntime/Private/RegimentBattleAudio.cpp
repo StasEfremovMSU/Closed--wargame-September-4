@@ -111,9 +111,11 @@ constexpr FCue Cues[] = {
         {TEXT("Movement/Gear_Leather_01"), TEXT("Movement/Gear_Buckle_01")}},
     {TEXT("march"), EBus::Combat, .22f, 40, 2, 850., Field,
         {TEXT("Movement/Regiment_March_Short")}},
-    {TEXT("horse_walk"), EBus::Combat, .32f, 32, 2, 850., Field,
+    // Sparse hoof transients peak at -13 dBFS but average just -40 dBFS in the cooked source.
+    // The walk has 0.7 seconds of rustle after the last step. Repeat only its rhythmic phrase.
+    {TEXT("horse_walk"), EBus::Combat, 2.4f, 23, 2, 850., Field,
         {TEXT("Movement/Horse_Walk_Short")}},
-    {TEXT("horse_gallop"), EBus::Combat, .42f, 28, 2, 950., Field,
+    {TEXT("horse_gallop"), EBus::Combat, 2.8f, 36, 2, 950., Field,
         {TEXT("Movement/Horse_Gallop_Short")}},
     {TEXT("kettle_signal"), EBus::Commands, .50f, 40, 2, 1400., Field, {}, ESignalTone::Kettle},
     {TEXT("cornu_signal"), EBus::Commands, .48f, 40, 2, 1400., Field, {}, ESignalTone::Cornu},
@@ -727,6 +729,35 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     const float BusGain = GetVolume(Cue.Bus);
     if (BusGain <= 0.f)
         return;
+    const auto IsHoofbeat = [](ERegimentSound CueKind)
+    {
+        return CueKind == ERegimentSound::HorseWalk || CueKind == ERegimentSound::HorseGallop;
+    };
+    const bool bHooves = IsHoofbeat(Sound);
+    if (bHooves)
+    {
+        // Follow a moving source between phrases. Change gait without layering two recordings
+        // or waiting for the old gait's cooldown when a rider slows down again.
+        for (int32 I = 0; I < Voices.Num(); ++I)
+        {
+            auto& Voice = Voices[I];
+            if (Voice.Source != Source || !IsHoofbeat(Voice.Sound))
+                continue;
+            if (auto* Active = Voice.Component.Get(); Active && Active->IsPlaying())
+            {
+                if (Voice.Sound == Sound)
+                {
+                    Voice.Position = Position;
+                    Active->SetWorldLocation(Position);
+                    return;
+                }
+                Active->FadeOut(.06f, 0.f);
+            }
+            LastPlayed[false][int32(Voice.Sound)].Remove(Source);
+            Voices.RemoveAtSwap(I, EAllowShrinking::No);
+            break;
+        }
+    }
     auto& History = LastPlayed[bCadence][Index];
     const auto* Previous = History.Find(Source);
     if (bUseCooldown && Previous && Tick >= Previous->Tick && Tick - Previous->Tick < Cue.Cooldown)
@@ -778,7 +809,8 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
         }
         const bool bBothCadence = bCadence && Voice.bCadence;
         const auto* OtherCategory = Cues[int32(Voice.Sound)].RecordingCategory;
-        if (!bBothCadence && Voice.Sound != Sound && (!Cue.RecordingCategory || !OtherCategory ||
+        const bool bBothHooves = bHooves && IsHoofbeat(Voice.Sound);
+        if (!bBothCadence && !bBothHooves && Voice.Sound != Sound && (!Cue.RecordingCategory || !OtherCategory ||
             FCString::Strcmp(Cue.RecordingCategory, OtherCategory) != 0))
             continue;
 
@@ -856,14 +888,16 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     if (!Audio)
         return;
 
-    if (bGenerated || Recording || Speech)
+    if (Sound == ERegimentSound::HorseWalk)
+        Audio->StopDelayed(1.15f / Pitch);
+    else if (bGenerated || Recording || Speech)
         Audio->StopDelayed(Wave->Duration / Pitch + .10f);
     if (Duration)
         *Duration = Wave->Duration / Pitch;
     History.Add(Source, {Tick, Variant});
     if (Recording)
         LastFieldRecording.Add(Cue.RecordingCategory, Recording->Name);
-    Voices.Add({Audio, Sound, Position, Gain, Gain * BusGain, bPriority, bCadence});
+    Voices.Add({Audio, Sound, Position, Gain, Gain * BusGain, bPriority, bCadence, Source});
     if (ShouldProbe())
         UE_LOG(LogTemp, Display, TEXT("RegimentAudio cue=%s sample=%s tick=%llu source=%llu xy=(%.0f,%.0f) spatial=1 playing=%d cadence=%d recording=%s"),
             Cue.Name, *Wave->GetName(), static_cast<unsigned long long>(Tick), static_cast<unsigned long long>(Source),
@@ -1177,6 +1211,30 @@ bool FRegimentCasualtyVoiceTest::RunTest(const FString&)
     for (const TCHAR* Asset : Cue.Assets)
         if (const auto* Wave = LoadWave(Asset); TestNotNull(Asset, Wave))
             TestTrue(TEXT("The casualty variation is a spatial one-shot"), Wave->NumChannels == 1 && !Wave->bLooping);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHoofbeatsTest, "RegimentAudio.Hoofbeats",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHoofbeatsTest::RunTest(const FString&)
+{
+    for (const auto Sound : {ERegimentSound::HorseWalk, ERegimentSound::HorseGallop})
+    {
+        const auto& Cue = Cues[int32(Sound)];
+        const auto* Wave = LoadWave(Cue.Assets[0]);
+        if (!TestNotNull(Cue.Name, Wave))
+            continue;
+        TestTrue(TEXT("Spatial movement comes from a mono recording"), Wave->NumChannels == 1 &&
+            Wave->GetDuration() > 1.8f && Wave->GetDuration() < 2.f);
+        // Both short WAVs measure -40 dBFS RMS and -13 dBFS peak before attenuation.
+        // Leave headroom for another formation while bringing nearby hoofbeats above -34 dBFS.
+        TestTrue(FString(Cue.Name) + TEXT(" audible at source with headroom"),
+            .0095f * Cue.Gain >= .020f && .224f * Cue.Gain * 1.08f < .75f);
+        TestTrue(TEXT("Movement respects combat controls, finite range and formation density"),
+            Cue.Bus == EBus::Combat && Cue.VoiceLimit <= 2 && Cue.Separation >= 600. &&
+            Ranges[Cue.Range].Inner + Ranges[Cue.Range].Falloff <= 11000.f);
+    }
     return !HasAnyErrors();
 }
 

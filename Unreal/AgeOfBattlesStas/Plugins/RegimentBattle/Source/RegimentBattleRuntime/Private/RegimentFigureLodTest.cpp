@@ -2,6 +2,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentFigureLod.h"
+#include "RegimentFigureAppearance.h"
+#include "Materials/MaterialInterface.h"
 #include "RegimentFallenPresentation.h"
 #include "RegimentFallenArchive.h"
 #include "RegimentAncientFigures.h"
@@ -84,6 +86,52 @@ bool FRegimentFallenArchiveTest::RunTest(const FString&)
     Archive.Destroy();
     TestEqual(TEXT("Restart discards the old battlefield's losses"), Archive.Count(), 0);
     TestEqual(TEXT("Restart releases all instances"), Archive.RenderedCount(), 0);
+
+    auto* Parts = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/Battle/Materials/M_RegimentFigureParts.M_RegimentFigureParts"));
+    if (!TestNotNull(TEXT("Living figure material"), Parts))
+        return false;
+    Archive.SetEnabled(true);
+    for (uint64 Id = 1; Id <= 12; ++Id)
+        Archive.Add({200. * Id, 0., 0.}, 0., 0, true, FVector::UpVector, Id, S::SengokuCavalry);
+    Archive.Present(*Owner, nullptr, nullptr, nullptr, Parts);
+    Archive.Remove(3);
+    Archive.Add({2600., 0., 0.}, 0., 0, true, FVector::UpVector, 13, S::CrownRider);
+    Archive.Present(*Owner, nullptr, nullptr, nullptr, Parts);
+    Batches.Reset();
+    Owner->GetComponents(Batches);
+    if (!TestEqual(TEXT("A herd shares one component after a swap and append"), Batches.Num(), 1))
+        return false;
+    const auto* Horses = Batches[0];
+    const auto& Data = Horses->PerInstanceSMCustomData;
+    if (!TestEqual(TEXT("Each archived horse has its own material inputs"), Data.Num(), 12 * RegimentFigurePartDataCount))
+        return false;
+    TestEqual(TEXT("Only the horse coat uses instance tint"), Horses->GetMaterials().FilterByPredicate(
+        [Parts](const auto& Material) { return Material == Parts; }).Num(), 1);
+    TSet<FColor> Colors;
+    for (int32 Index = 0; Index < 12; ++Index)
+    {
+        FTransform Pose;
+        if (!TestTrue(TEXT("Horse still present"), Horses->GetInstanceTransform(Index, Pose, true)))
+            return false;
+        const uint64 Id = FMath::RoundToInt(Pose.GetLocation().X / 200.);
+        const auto* Part = &Data[Index * RegimentFigurePartDataCount];
+        const FLinearColor Actual(Part[0], Part[1], Part[2]);
+        Colors.Add(Actual.ToFColorSRGB());
+        TestTrue(TEXT("Fall retains this live horse's coat and surface"),
+            Id != 3 && Actual.Equals(RegimentFigureAppearance(Id).Coat.Body) &&
+            Part[3] == float(ERegimentFigureSurface::Leather));
+    }
+    TestTrue(TEXT("Herd has multiple coats"), Colors.Num() >= 3);
+    using M = ERegimentAncientMaterial;
+    const auto Mounted = BuildRegimentArchivedFallen(true, S::SengokuCavalry);
+    const auto HorseParts = Mounted.Parts.FilterByPredicate([](const auto& Part) { return Part.Material == M::Bay; });
+    TestTrue(TEXT("Torso, neck, head and legs share coat while rider and saddle stay separate"),
+        HorseParts.Num() == 7 && Mounted.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::Leather; }) &&
+        Mounted.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::Hide; }));
+    for (const auto Style : {S::CamelRider, S::OrcRider, S::ElfRider, S::GraveRider})
+        TestFalse(TEXT("Other mounts keep their authored surface"), BuildRegimentArchivedFallen(true, Style)
+            .Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::Bay; }));
     return !HasAnyErrors();
 }
 

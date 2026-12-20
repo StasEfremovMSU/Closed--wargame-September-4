@@ -86,6 +86,7 @@ private:
         float AppliedGain;
         bool bPriority;
         bool bCadence;
+        uint64 Source;
     };
 
     struct FLoop

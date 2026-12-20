@@ -4914,6 +4914,22 @@ bool FRegimentDaykanSceneryTest::RunTest(const FString&)
             TestTrue(TEXT("The authored citadel gate overlaps the simulation gate"),
                 Scenery->LevelTransform.TransformPosition(FVector(-2000., 500., 0.)).Equals(
                     Origin + FVector(-500., -2000., 0.)));
+            int32 Panes = 0;
+            int32 Shutters = 0;
+            if (const ULevel* Level = Scenery->GetLoadedLevel())
+                for (const AActor* Actor : Level->Actors)
+                {
+                    const auto* House = Actor ? Actor->FindComponentByClass<UStaticMeshComponent>() : nullptr;
+                    if (!House || !House->GetStaticMesh() || House->GetStaticMesh()->GetFName() != TEXT("Farmhouse"))
+                        continue;
+                    for (int32 Slot = 0; Slot < House->GetNumMaterials(); ++Slot)
+                        if (GetNameSafe(House->GetStaticMesh()->GetMaterial(Slot)) == TEXT("MI_Field_Glass"))
+                        {
+                            ++Panes;
+                            Shutters += GetNameSafe(House->GetMaterial(Slot)) == TEXT("MI_Field_Timber");
+                        }
+                }
+            TestTrue(TEXT("Every streamed farmhouse pane is shuttered"), Panes > 0 && Panes == Shutters);
             bool bHorizonGround = false;
             if (const ULevel* Level = Scenery->GetLoadedLevel())
                 for (const AActor* Actor : Level->Actors)

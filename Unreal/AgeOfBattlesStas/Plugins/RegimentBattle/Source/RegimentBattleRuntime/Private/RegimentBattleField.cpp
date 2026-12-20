@@ -17464,7 +17464,8 @@ bool ARegimentBattleField::PresentFrame()
         auto* Blue = FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get();
         auto* Orange = FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get();
         Session->PresentFallen(*this, Camera, Origin, Blue, Orange, FigurePartMaterial.Get());
-        Session->FallenArchive.Present(*this, TimberMaterial ? TimberMaterial->GetMaterial() : nullptr, Blue, Orange);
+        Session->FallenArchive.Present(*this, TimberMaterial ? TimberMaterial->GetMaterial() : nullptr,
+            Blue, Orange, FigurePartMaterial.Get());
         MeasurePhase(Profile.FallenMs);
         if (const auto* Controller = GetWorld()->GetFirstPlayerController())
         {

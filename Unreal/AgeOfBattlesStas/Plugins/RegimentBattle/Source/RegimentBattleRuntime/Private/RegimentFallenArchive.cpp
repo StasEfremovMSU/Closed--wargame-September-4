@@ -6,6 +6,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "RegimentAncientFigures.h"
 #include "RegimentFallenPresentation.h"
+#include "RegimentFigureAppearance.h"
 
 namespace RegimentFallenSettings
 {
@@ -57,7 +58,8 @@ bool FRegimentFallenArchive::SetEnabled(bool bKeep)
 void FRegimentFallenArchive::Add(const FVector& Location, double Yaw, int32 Side, bool bMounted,
     const FVector& Normal, uint64 UnitId, ERegimentHistoricalFigure Style)
 {
-    const int32 Type = RegimentUsesStyledFallen(Style) ? 2 + int32(Style) * 2 + int32(bMounted) : int32(bMounted);
+    const bool bKeepStyle = RegimentUsesStyledFallen(Style) || (bMounted && !RegimentUsesHorseCoat(Style));
+    const int32 Type = bKeepStyle ? 2 + int32(Style) * 2 + int32(bMounted) : int32(bMounted);
     Buckets.FindOrAdd(Type).Placements[Side].Add({FVector3f(Location), FVector3f(Normal), float(Yaw), UnitId});
     bNeedsPresent = true;
 }
@@ -122,7 +124,7 @@ void FRegimentFallenArchive::Relocate(uint64 UnitId, const FVector& Location, co
 }
 
 void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
-    UMaterialInterface* Blue, UMaterialInterface* Orange)
+    UMaterialInterface* Blue, UMaterialInterface* Orange, UMaterialInterface* PartMaterial)
 {
     if (!bEnabled || !bNeedsPresent)
         return;
@@ -140,7 +142,8 @@ void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
                 if (!Mesh)
                     Mesh.Reset(MakeRegimentAncientMesh(Owner, BuildRegimentArchivedFallen((Bucket.Key & 1) != 0,
                         Bucket.Key >= 2 ? ERegimentHistoricalFigure((Bucket.Key - 2) / 2) : ERegimentHistoricalFigure::None),
-                        Base, Bucket.Value.PaintSlot));
+                        Base, Bucket.Value.PaintSlot, Bucket.Key == 1 ? &Bucket.Value.CoatSlot : nullptr,
+                        ERegimentAncientMaterial::Bay));
                 if (!Mesh)
                     continue;
                 Component = NewObject<UInstancedStaticMeshComponent>(&Owner);
@@ -155,6 +158,11 @@ void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
                 Component->PrimaryComponentTick.bCanEverTick = false;
                 if (auto* Paint = Side == 0 ? Blue : Orange; Paint && Bucket.Value.PaintSlot != INDEX_NONE)
                     Component->SetMaterial(Bucket.Value.PaintSlot, Paint);
+                if (Bucket.Value.CoatSlot != INDEX_NONE && PartMaterial)
+                {
+                    Component->SetMaterial(Bucket.Value.CoatSlot, PartMaterial);
+                    Component->SetNumCustomDataFloats(RegimentFigurePartDataCount);
+                }
                 Component->RegisterComponent();
                 Bucket.Value.Components[Side] = Component;
             }
@@ -171,6 +179,17 @@ void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
                         FVector(Pose.Normal).GetSafeNormal()));
                 }
                 Component->AddInstances(Added, false, true, false);
+                if (Component->NumCustomDataFloats == RegimentFigurePartDataCount)
+                {
+                    TArray<float> Colors;
+                    Colors.Reserve(Added.Num() * RegimentFigurePartDataCount);
+                    for (int32 Index = Uploaded; Index < Poses.Num(); ++Index)
+                    {
+                        const auto Coat = RegimentFigureAppearance(Poses[Index].UnitId).Coat.Body;
+                        Colors.Append({Coat.R, Coat.G, Coat.B, float(ERegimentFigureSurface::Leather)});
+                    }
+                    Component->SetCustomData(Uploaded, Poses.Num() - 1, MakeArrayView<const float>(Colors.GetData(), Colors.Num()));
+                }
             }
         }
 }

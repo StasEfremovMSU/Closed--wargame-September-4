@@ -3241,6 +3241,13 @@ bool RegimentUsesStyledFallen(ERegimentHistoricalFigure Style)
         FantasyFigureArmy(Style) == FantasyFigure::GraveSword);
 }
 
+bool RegimentUsesHorseCoat(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    // Camels and authored fantasy creatures have their own fixed materials.
+    return Style != S::CamelRider && (!IsFantasyFigure(Style) || FantasyFigureArmy(Style) == S::CrownSword);
+}
+
 FRegimentAncientFigure BuildRegimentArchivedFallen(bool bMounted, ERegimentHistoricalFigure Style)
 {
     FRegimentAncientFigure Model;
@@ -3282,14 +3289,17 @@ FRegimentAncientFigure BuildRegimentArchivedFallen(bool bMounted, ERegimentHisto
 
     if (bMounted)
     {
-        Part(Model, P::Ellipsoid, M::Leather, {-23, -25, 26}, {132, 61, 50}, FRotator(0, 13, 0));
-        Part(Model, P::Ellipsoid, M::Leather, {48, -30, 20}, {61, 37, 37}, FRotator(0, -23, 0));
-        Part(Model, P::BeveledBlock, M::Hide, {82, -45, 16}, {42, 27, 24}, FRotator(0, -24, 0));
+        // Bay isolates the coat from the rider's leather boots, face and dark saddle.
+        const bool bHorse = RegimentUsesHorseCoat(Style);
+        const M Coat = bHorse ? M::Bay : M::Leather;
+        Part(Model, P::Ellipsoid, Coat, {-23, -25, 26}, {132, 61, 50}, FRotator(0, 13, 0));
+        Part(Model, P::Ellipsoid, Coat, {48, -30, 20}, {61, 37, 37}, FRotator(0, -23, 0));
+        Part(Model, P::BeveledBlock, bHorse ? Coat : M::Hide, {82, -45, 16}, {42, 27, 24}, FRotator(0, -24, 0));
         Part(Model, P::BeveledBlock, M::Dark, {-26, -28, 47}, {36, 48, 10}, FRotator(0, 13, 0));
         for (const double X : {-68.0, 18.0})
         {
-            Bar(Model, M::Leather, {X, -2, 20}, {X - 18, 43, 9}, 14);
-            Bar(Model, M::Leather, {X - 11, -9, 18}, {X + 9, 38, 8}, 11);
+            Bar(Model, Coat, {X, -2, 20}, {X - 18, 43, 9}, 14);
+            Bar(Model, Coat, {X - 11, -9, 18}, {X + 9, 38, 8}, 11);
         }
     }
     return Model;
