@@ -138,3 +138,20 @@ TEST_CASE("fortress.potential a quiet reserve reinforces a threatened intact cur
     CHECK(ReserveOrder(world)->type == OrderType::MoveTo);
     CHECK(Distance(ReserveOrder(world)->point, threat->position) < 4.f);
 }
+
+TEST_CASE("fortress.potential an open gate draws an idle reserve even before contact") {
+    const auto fort = MarchFortressLayout({360, 260}, MarchTerrain::AntiqueFortress);
+    auto built = CreateWorld(CourtPenetration(MarchTerrain::AntiqueFortress, fort.center, {-80.f, 0.f, 0.f}), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    const auto points = SiegePotentialDebug(world, SiegePotentialLayer::Defense);
+    const auto post = std::ranges::find(points, SiegePotentialKind::Gatehouse, &SiegePotentialPoint::kind);
+    REQUIRE(post != points.end());
+    CHECK(post->position.x > fort.center.x - fort.half_width);
+    CHECK(post->value == 100.f);
+    FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    REQUIRE(ReserveOrder(world));
+    CHECK(ReserveOrder(world)->point == post->position);
+}

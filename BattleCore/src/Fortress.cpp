@@ -784,7 +784,7 @@ public:
     explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
         : world_(world), fort_(*world.scenario.fortress), topology_(GetDeckTopology(world)),
           links_(topology_->links), ends_(topology_->ends),
-          bays_(topology_->bays), rampart_approach_(ends_.size()) {
+          courts_(AssaultCourts(fort_)), bays_(topology_->bays), rampart_approach_(ends_.size()) {
         std::vector<const UnitState *> roof_attackers;
         for (const auto &unit : world.units) {
             if (!unit.alive)
@@ -877,7 +877,9 @@ public:
         }
         for (const auto *enemy : courtyard_) {
             const auto point = YardPoint(*enemy);
-            goals.emplace_back(point, DeckDestination{point, 0.f, false});
+            // Prefer a deeper objective when the available routes have similar lengths.
+            const float penalty = .12f * (72.f - SiegeGroundScore(courts_, point));
+            goals.emplace_back(point, DeckDestination{point, penalty, false});
         }
         if (prefer_deck) {
             const auto court = GroundRoute(from, radius, goals, excluded);
@@ -887,7 +889,25 @@ public:
         }
         // When the courtyard offers no fight, any reachable deck route is worth taking.
         append_ladders(false);
+        if (goals.empty() && InFortressCourtyard(fort_, from))
+            return OccupyCourt(from, radius, false, excluded);
         return GroundRoute(from, radius, goals, excluded);
+    }
+
+    DeckDestination OccupyCourt(Vec3 from, float radius, bool outer, std::span<const Vec3> excluded) const {
+        // Only advance within an enclosure already reached by this file. The
+        // passage controller retains ownership of movement between enclosures.
+        for (auto it = courts_.rbegin(); it != courts_.rend(); ++it) {
+            if ((it->kind == SiegePotentialKind::OuterCourt) != outer ||
+                std::ranges::find(excluded, it->position) != excluded.end() ||
+                SiegeGroundScore(courts_, from) >= it->value - .5f ||
+                UnitTerrainLimit(world_, it->position, it->position, radius) < 1.f)
+                continue;
+            const auto route = GroundPost(from, radius, it->position);
+            if (route.distance != NoRoute)
+                return route;
+        }
+        return {};
     }
 
     DeckDestination GroundPost(Vec3 from, float radius, Vec3 point) const {
@@ -899,8 +919,12 @@ public:
         std::vector<std::pair<Vec3, DeckDestination>> goals;
         for (const auto *enemy : outer ? outer_yard_ : courtyard_) {
             const auto point = YardPoint(*enemy);
-            goals.emplace_back(point, DeckDestination{point, 0.f, false});
+            // Prefer a deeper objective when the available routes have similar lengths.
+            const float penalty = .12f * (72.f - SiegeGroundScore(courts_, point));
+            goals.emplace_back(point, DeckDestination{point, penalty, false});
         }
+        if (goals.empty())
+            return OccupyCourt(from, radius, outer, excluded);
         return GroundRoute(from, radius, goals, excluded);
     }
 
@@ -1682,6 +1706,7 @@ private:
     const std::vector<Vec3> &ends_;
     std::vector<GateGuard> guards_;
     std::vector<const UnitState *> courtyard_, garrison_, outer_yard_;
+    const std::vector<SiegePotentialPoint> courts_;
     mutable std::optional<std::vector<DeckDestination>> advance_;
     mutable std::optional<DeckDescents> descents_;
     mutable std::optional<std::array<DeckAdvance, 5>> rampart_;

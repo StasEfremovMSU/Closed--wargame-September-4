@@ -26,14 +26,20 @@ struct FortressRoofLadder {
 std::vector<FortressRoofLadder> FortressRoofLadderPaths(const MarchFortress &);
 std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &);
 std::vector<std::pair<Vec3, Vec3>> FortressGroundStairs(const MarchFortress &);
+enum class SiegePotentialLayer { Attack, Defense, Ramparts };
 enum class SiegePotentialKind {
-    Equipment, Breach, Entrance, Courtyard, Gatehouse, BallistaTower, ArcherTower, WallArchers, DefendedWall, EmptyWall
+    Equipment, Breach, Entrance, Courtyard, Gatehouse, BallistaTower, ArcherTower, WallArchers, DefendedWall, EmptyWall,
+    Terrain, Threat, OuterCourt, InnerCourt, CitadelCourt
 };
 struct SiegePotentialPoint {
     Vec3 position;
     SiegePotentialKind kind;
     float value;
+    float spacing{};
 };
+// Ground values range from 0 to 100. Only terrain samples have nonzero spacing.
+// Rampart values are ranks, with 1 the highest priority.
+std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &, SiegePotentialLayer);
 // Ground values are distance credits in meters. Rampart values are ranks, with 1 the highest priority.
 std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &, bool ramparts);
 void PlanFortressAssault(World &, const NavigationService &);
