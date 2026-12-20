@@ -94,6 +94,45 @@ TEST_CASE("fortress.Daykan attacking infantry carry their assigned ladder from d
     }));
 }
 
+TEST_CASE("fortress.Daykan reserves the outer ladder company until the ladder is emplaced") {
+    auto created = CreateWorld(DaykanSiege(false), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto ladder = std::ranges::find_if(world.siege_equipment, [](const auto &device) {
+        return device.outer_landing.has_value();
+    });
+    REQUIRE(ladder != world.siege_equipment.end());
+    const auto *company = FindRegiment(world, ladder->crew_regiment);
+    REQUIRE(company);
+    REQUIRE(ladder->phase == SiegeEquipmentPhase::Carrying);
+    CHECK(ladder->siege_segment == 0);
+
+    Order routine;
+    routine.id = {world.next_order_id};
+    routine.recipient = company->id;
+    routine.type = OrderType::MoveTo;
+    routine.point = company->pose.position + Vec3{5.f, 0.f, 0.f};
+    auto player = routine;
+    player.player_direct = true;
+    CHECK(RoutineOrderBlockedBySiegeEquipment(world, *company, routine));
+    CHECK_FALSE(RoutineOrderBlockedBySiegeEquipment(world, *company, player));
+
+    for (Tick tick = 0; tick < 600 && ladder->phase == SiegeEquipmentPhase::Carrying; ++tick) {
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+    }
+    REQUIRE(ladder->phase == SiegeEquipmentPhase::Raising);
+    CHECK(RoutineOrderBlockedBySiegeEquipment(world, *company, routine));
+    CHECK_FALSE(RoutineOrderBlockedBySiegeEquipment(world, *company, player));
+
+    for (Tick tick = 0; tick < 600 && ladder->phase == SiegeEquipmentPhase::Raising; ++tick) {
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+    }
+    REQUIRE(ladder->phase == SiegeEquipmentPhase::Emplaced);
+    CHECK_FALSE(RoutineOrderBlockedBySiegeEquipment(world, *company, routine));
+}
+
 TEST_CASE("fortress.Daykan supplied bows close on a wall archer while a ladder company assaults") {
     auto scenario = DaykanSiege();
     std::erase_if(scenario.units, [](const UnitSpec &unit) {
