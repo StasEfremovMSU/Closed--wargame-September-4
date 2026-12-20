@@ -1120,7 +1120,7 @@ void MakeFirstEncounter(FMissionPreset& Preset)
     const auto Ambush = [&](int32 Slot, FMissionRosterEntry Entry, float X, float Y, int32 Group, int32 Arrival)
     {
         Entry.ArrivalSeconds = Arrival;
-        Place(Preset, 1, Slot, MoveTemp(Entry), X, Y, Group, 7);
+        Place(Preset, 1, Slot, MoveTemp(Entry), X, Y, Group);
     };
     Ambush(0, {0, 16, 22}, 14.f, -31.f, 1, 11);
     Ambush(1, {23, 0, 18}, 57.f, 0.f, 2, 12);

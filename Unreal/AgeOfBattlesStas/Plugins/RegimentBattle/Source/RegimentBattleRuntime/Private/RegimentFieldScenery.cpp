@@ -1,5 +1,4 @@
 #include "RegimentFieldScenery.h"
-#include "RegimentMergon.h"
 #include "RegimentHillPresentation.h"
 #include "RegimentMergon.h"
 #include "RegimentSceneryKit.h"
