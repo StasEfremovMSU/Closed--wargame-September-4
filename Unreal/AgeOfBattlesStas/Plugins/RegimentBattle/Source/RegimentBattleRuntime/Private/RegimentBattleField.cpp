@@ -10018,8 +10018,8 @@ void ARegimentBattleField::RefreshArmyGroups()
             : FText::AsCultureInvariant(UTF8_TO_TCHAR(Node.name.c_str()));
         const auto* Part = FindNode(Command.hierarchy, Node.parent);
         const bool bHasPart = Part && Part->level == Level::Part;
-        const auto Role = Node.sector_role == SectorRole::MainBody && bHasPart ? Part->sector_role : Node.sector_role;
-        Row.Sector = ArmySectorName(Role);
+        const auto GroupSector = Node.sector_role == SectorRole::MainBody && bHasPart ? Part->sector_role : Node.sector_role;
+        Row.Sector = ArmySectorName(GroupSector);
         if (bHasPart && !Part->name.empty())
             Row.Sector = FText::Format(LOCTEXT("ArmySectorAndPart", "{0} · {1}"), Row.Sector,
                 FText::AsCultureInvariant(UTF8_TO_TCHAR(Part->name.c_str())));
