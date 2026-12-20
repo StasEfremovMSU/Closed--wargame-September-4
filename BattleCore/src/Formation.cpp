@@ -2073,6 +2073,13 @@ bool CanMarkGateBlocker(const World &world, const UnitState &unit, const Regimen
         std::ranges::find(world.officers, unit.id, &OfficerSpec::unit) == world.officers.end();
 }
 
+bool GateBlockerCommitted(const World &world, const UnitState &unit) {
+    return unit.kneeling_fire_tick || unit.melee_threat_until > world.tick ||
+        std::ranges::any_of(world.attacks, [&](const PendingAttack &attack) {
+            return !attack.projectile && (attack.source == unit.id || attack.target == unit.id);
+        });
+}
+
 bool GateRecoverySweep(const World &world, const UnitState &unit, Vec3 from, Vec3 to, float radius,
                        const LocalMelee *contact) {
     if (const auto &field = world.scenario.field_bounds;
@@ -2142,12 +2149,12 @@ std::optional<Vec3> GateRecoveryDestination(const World &world, const GateJam &j
 } // namespace
 
 bool HoldClearedGateBlocker(const World &world, const UnitState &unit, const RegimentState &owner) {
-    return !world.gate_jams.empty() && !owner.panic && !owner.melee_engaged &&
+    return !world.gate_jams.empty() && !owner.panic &&
         (!owner.order || !owner.order->player_direct) &&
         std::ranges::any_of(world.gate_jams, [&](const GateJam &jam) {
-            return jam.unit == unit.id && jam.waiting != owner.id && jam.cleared_tick &&
-                world.tick + 1 - jam.cleared_tick < GateClearanceHold;
-        });
+            return jam.unit == unit.id && jam.cleared_tick && world.tick + 1 - jam.cleared_tick < GateClearanceHold &&
+                (jam.waiting != owner.id || Dot(unit.pose.position - jam.entry, jam.exit - jam.entry) < 0.f);
+        }) && !GateBlockerCommitted(world, unit);
 }
 
 bool ObserveFortressGateJam(World &world, const RegimentState &regiment, const FortressTransit &transit,
@@ -2294,10 +2301,7 @@ void AdvanceFortressGateWatch(World &world, const LocalMelee *contact) {
             jam.marked_tick = tick;
         // Other ranks can be fighting while this soldier is stuck. Use individual
         // combat state and the swept enemy clearance to guard the actual move.
-        if (std::ranges::find(cleared, jam.segment) != cleared.end() || unit.kneeling_fire_tick ||
-            unit.melee_threat_until > world.tick || std::ranges::any_of(world.attacks, [&](const PendingAttack &attack) {
-                return !attack.projectile && (attack.source == unit.id || attack.target == unit.id);
-            }))
+        if (std::ranges::find(cleared, jam.segment) != cleared.end() || GateBlockerCommitted(world, unit))
             continue;
         if (const auto destination = GateRecoveryDestination(world, jam, unit, radius, contact)) {
             unit.pose.position = *destination;
@@ -2305,6 +2309,11 @@ void AdvanceFortressGateWatch(World &world, const LocalMelee *contact) {
             unit.contact_travel = {};
             jam.cleared_tick = tick;
             cleared.push_back(jam.segment);
+            if (unit.regiment == jam.waiting) {
+                auto &active = *FindRegiment(world, jam.waiting);
+                if (active.fortress_transit)
+                    active.fortress_transit->progress_tick = world.tick;
+            }
         }
     }
 }
@@ -2426,7 +2435,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     for (size_t i = 0; i < regiment.units.size(); ++i) {
         const auto id = regiment.units[i];
         const auto &unit = *FindUnit(world, id);
-        if (!eligible(unit))
+        if (!eligible(unit) || HoldClearedGateBlocker(world, unit, regiment))
             continue;
         const auto from = unit.pose.position - transit.entry;
         const float along = Dot(from, axis);
@@ -2467,6 +2476,12 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         auto &unit = *FindUnit(world, id);
         if (!eligible(unit) || unit.slot_index >= posts.size())
             continue;
+        if (HoldClearedGateBlocker(world, unit, regiment)) {
+            remaining += Distance(unit.pose.position, transit.entry) + length +
+                Distance(transit.exit, posts[unit.slot_index].position);
+            cleared = false;
+            continue;
+        }
         const auto radius = contact ? contact->BodyRadius(unit) : body_radius;
         const auto from = unit.pose.position;
         const auto offset = Dot(from - transit.entry, lateral);

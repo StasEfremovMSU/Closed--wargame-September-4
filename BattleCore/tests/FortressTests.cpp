@@ -1226,7 +1226,7 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     if (protected_blocker || nearby_enemy) {
         CHECK(FindUnit(world, blocker.id)->pose.position == blocker.pose.position);
         CHECK(FindUnit(world, {2})->pose.position.x < door.x);
-        CHECK_FALSE(marked);
+        CHECK(marked == nearby_enemy);
         CHECK_FALSE(cleared);
     } else {
         CHECK(marked);
