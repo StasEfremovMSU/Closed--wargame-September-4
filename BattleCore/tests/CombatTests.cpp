@@ -1356,3 +1356,30 @@ TEST_CASE("combat.dragon_melee_and_non_dragon_secondary_attacks_do_not_spread") 
     CHECK(FindUnit(world, FootBehind)->health == 22.f);
     CHECK(FindUnit(world, FootDiagonal)->health == 22.f);
 }
+
+TEST_CASE("combat.interactive playback restores melee cadence without changing march speed") {
+    auto scenario = test::Duel();
+    for (auto &u : scenario.units) {
+        u.weapon.range = 2.f;
+        u.weapon.windup_ticks = 6;
+        u.weapon.cooldown_ticks = 20;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.units[0].pose = {{0.f, 0.f, 0.f}, 0.f};
+    world.units[1].pose = {{1.f, 0.f, 0.f}, Pi};
+    const auto pace = world.units[0].speed;
+    SUBCASE("standard simulation") {}
+    SUBCASE("paced battle") { world.paced_playback = true; }
+    std::vector<BattleEvent> events;
+    BuildCombatEvents(world, events);
+    const auto strike = std::ranges::find_if(events, [](const auto &event) {
+        return event.kind == EventKind::AttackLaunched && event.source == UnitId{1} && !event.projectile;
+    });
+    REQUIRE(strike != events.end());
+    CHECK(strike->due_tick == world.tick + (world.paced_playback ? 4 : 6));
+    CommitCombatEvents(world, events);
+    CHECK(world.units[0].ready_tick == world.tick + (world.paced_playback ? 13 : 20));
+    CHECK(world.units[0].speed == pace);
+}
