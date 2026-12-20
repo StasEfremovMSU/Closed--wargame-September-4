@@ -7182,8 +7182,8 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
         Session.PendingCommands[1].sequence == FirstSequence + 1 && Session.PendingCommands[2].sequence == FirstSequence + 2 &&
         Session.NextCommandSequence == FirstSequence + 3);
     const auto ArmyReceipt = RegimentStaffOrders::Latest(Simulation, {}, Session.PendingCommands).ToString();
-    TestTrue(TEXT("Pending army orders name every available group"), std::ranges::all_of(State.ArmyGroups,
-        [&](const auto& Group) { return !Group.bAvailable || ArmyReceipt.Contains(Group.Name.ToString()); }));
+    TestTrue(TEXT("Pending army orders name every available group"), !State.ArmyGroups.FindByPredicate(
+        [&](const auto& Group) { return Group.bAvailable && !ArmyReceipt.Contains(Group.Name.ToString()); }));
     TestTrue(TEXT("The nearest-target action dispatches a staff task to each of the three subordinate groups"),
         Session.PendingCommands.size() == 3 && std::ranges::all_of(Session.PendingCommands, [&](const auto& Packet)
         {
@@ -7199,8 +7199,8 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     TestTrue(TEXT("A live reserve enables reinforcement and clears its blocker"),
         OnDesk(Reinforce) && LocatedButtonEnabled && *LocatedButtonEnabled && !OnDesk(NoReserve));
     TestTrue(TEXT("The army roster identifies reserve groups"),
-        OnDesk(TEXT("Резерв")) && std::ranges::all_of(State.ArmyGroups,
-            [](const auto& Group) { return Group.Sector.ToString().Contains(TEXT("Резерв")); }));
+        OnDesk(TEXT("Резерв")) && !State.ArmyGroups.FindByPredicate(
+            [](const auto& Group) { return !Group.Sector.ToString().Contains(TEXT("Резерв")); }));
     Session.PendingCommands.clear();
     Field->IssueOfficerOrder(O::GeneralDefend);
     auto* Third = battle::FindRegiment(Simulation, {3});
