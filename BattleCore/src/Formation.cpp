@@ -2057,6 +2057,14 @@ bool IsDestroyedFortressGate(const World &world, uint32_t segment) {
         !SiegeSegmentIntact(world, segment) && !IsCapturedFortressGate(world.siege_segments[segment - 1]);
 }
 
+bool IsGateJamImmobilized(const World &world, const GateJam &jam) {
+    if (world.magic_effects.empty())
+        return false;
+    const auto *unit = FindUnit(world, jam.unit);
+    return unit && (MagicMovementMultiplier(world, unit->regiment, unit->id) <= 0.f ||
+                    (unit->regiment && MagicMovementMultiplier(world, unit->regiment) <= 0.f));
+}
+
 namespace {
 constexpr Tick GateWatchInterval = 40;
 constexpr Tick GateClearanceHold = 100;
@@ -2068,7 +2076,7 @@ bool CanMarkGateBlocker(const World &world, const UnitState &unit, const Regimen
         !unit.jump_started_tick && !unit.fortress_descending && !unit.skirmisher && !unit.skirmisher_returning &&
         (!owner || (!owner->wall_detachment && !owner->flight_capable && !owner->panic &&
                     !owner->following_officer && (!owner->order || !owner->order->player_direct))) &&
-        !IsTimeSuspended(world, unit.regiment, unit.id) &&
+        !IsInTimeCorridor(world, unit.regiment) &&
         !IsSiegeEquipmentCrew(world, unit.id) &&
         std::ranges::find(world.officers, unit.id, &OfficerSpec::unit) == world.officers.end();
 }
@@ -2301,7 +2309,8 @@ void AdvanceFortressGateWatch(World &world, const LocalMelee *contact) {
             jam.marked_tick = tick;
         // Other ranks can be fighting while this soldier is stuck. Use individual
         // combat state and the swept enemy clearance to guard the actual move.
-        if (std::ranges::find(cleared, jam.segment) != cleared.end() || GateBlockerCommitted(world, unit))
+        if (std::ranges::find(cleared, jam.segment) != cleared.end() || GateBlockerCommitted(world, unit) ||
+            IsGateJamImmobilized(world, jam))
             continue;
         if (const auto destination = GateRecoveryDestination(world, jam, unit, radius, contact)) {
             unit.pose.position = *destination;
@@ -2319,7 +2328,7 @@ void AdvanceFortressGateWatch(World &world, const LocalMelee *contact) {
 }
 
 static void AdvanceFortressTransit(World &world, RegimentState &regiment, float dt, const LocalMelee *contact,
-                                   std::span<const Obstacle> speed_terrain) {
+                                   std::span<const Obstacle> speed_terrain, bool immobilized) {
     auto &transit = *regiment.fortress_transit;
     const bool reserved = std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
             return ally.team == regiment.team && !ally.units.empty() && ally.fortress_transit &&
@@ -2327,7 +2336,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         });
     const bool daykan_passage = UsesDaykanPassageFiles(world, transit);
     if (reserved && !daykan_passage) {
-        transit.progress_tick = world.tick;
+        if (!immobilized)
+            transit.progress_tick = world.tick;
         return;
     }
     const auto channel = transit.exit - transit.entry;
@@ -2367,13 +2377,16 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
                 const auto half = (std::abs(axis.x) * (bounds.max_x - bounds.min_x) +
                                    std::abs(axis.y) * (bounds.max_y - bounds.min_y)) * .5f + body_radius + .15f;
                 ObserveFortressGateJam(world, regiment,
-                    {.segment = gate, .entry = center - axis * half, .exit = center + axis * half});
+                    {.segment = gate, .entry = center - axis * half, .exit = center + axis * half},
+                    immobilized ? std::optional{false} : std::nullopt);
             }
         } else {
             ObserveFortressGateJam(world, regiment, transit,
-                daykan_passage ? std::optional{files.Blocked()} : std::nullopt);
+                immobilized || daykan_passage ? std::optional{!immobilized && files.Blocked()} : std::nullopt);
         }
     }
+    if (immobilized)
+        return;
     // Keep an uncontested file together longer. Under fire the men clear the masonry
     // and can turn into the courtyard before they run into the reserve's front rank.
     const bool release_at_outlet = two_gate_court && inward_assault &&
@@ -2916,10 +2929,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const bool high_flight = r.flight_capable && r.pose.position.z >= 5.f;
         const float climb = r.flight_capable && r.pose.position.z != FlightHeight(r.flight_altitude) ? .55f : 1.f;
         const float mobility = MagicMovementMultiplier(w, r.id) * climb;
-        if (mobility == 0.f)
+        if (mobility == 0.f && (!r.fortress_transit || w.tick % GateWatchInterval != 0))
             continue;
         if (r.fortress_transit) {
-            AdvanceFortressTransit(w, r, dt * mobility, contact, speed_terrain);
+            AdvanceFortressTransit(w, r, dt * mobility, contact, speed_terrain, mobility == 0.f);
             continue;
         }
         const bool deploying = IsDeploying(w, r);

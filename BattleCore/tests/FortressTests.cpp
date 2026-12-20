@@ -1202,6 +1202,7 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     if (magically_stopped)
         world.magic_effects.push_back({.caster = {1}, .spell = SpellKind::BookTimeStasis, .expires_tick = 500,
                                       .location = door, .time_length_m = 20.f, .time_width_m = 8.f});
+    const auto waiting_pose = FindUnit(world, {2})->pose;
     const GridNavigationService nav(world.scenario.obstacles, .8f, 151, 151, {-100.f, -60.f, 0.f});
     for (unsigned tick = 0; tick < 25; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
@@ -1244,8 +1245,13 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
         CHECK(FindUnit(world, {2})->pose.position.x < door.x);
         CHECK(marked == (nearby_enemy || magically_stopped));
         CHECK_FALSE(cleared);
-        if (magically_stopped)
-            CHECK(FindUnit(world, {2})->pose == scenario.units[1].pose);
+        if (magically_stopped) {
+            CHECK(FindUnit(world, {2})->pose == waiting_pose);
+            CHECK(IsTimeSuspended(world, company.id));
+            CHECK(std::ranges::any_of(world.gate_jams, [&](const GateJam &jam) {
+                return jam.unit == blocker.id && jam.marked_tick && IsGateJamImmobilized(world, jam);
+            }));
+        }
     } else {
         CHECK(marked);
         CHECK(cleared);

@@ -14,6 +14,7 @@ uint32_t FortressAssaultGateSegment(const World &);
 uint32_t SiegeSegmentAt(const World &, Vec3);
 bool SiegeSegmentIntact(const World &, uint32_t);
 bool SiegeWallSectionCollapsed(const World &, uint32_t);
+bool IsGateJamImmobilized(const World &, const GateJam &);
 Vec3 SiegeSegmentAimPoint(const World &, uint32_t);
 bool DamageSiegeSegment(World &, uint32_t segment, UnitId source, unsigned hits = 1, EventId cause = {});
 bool FortressAllowsShot(const World &, Vec3 from, Vec3 to);
