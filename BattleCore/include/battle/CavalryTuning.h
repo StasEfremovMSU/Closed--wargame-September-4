@@ -10,6 +10,9 @@ struct CavalryTuning {
     float shove_scale;
 };
 
+constexpr float ChariotChargeRunupM = 6.f;
+constexpr float ChariotChargeStartPace = .82f;
+
 constexpr bool IsHorseCavalry(const UnitSpec &unit) {
     return unit.troop == UnitTroop::Mounted && unit.platform == BattlePlatform::None;
 }

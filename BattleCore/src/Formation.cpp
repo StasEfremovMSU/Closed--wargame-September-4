@@ -56,7 +56,12 @@ float PaceMultiplier(const World &world, const RegimentState &regiment) {
     if (regiment.pursuit_target)
         return ChargePace;
     if (regiment.cavalry_phase == CavalryPhase::Approach && !regiment.units.empty()) {
-        const auto tuning = HorseCavalryTuning(*FindUnit(world, regiment.units.front()));
+        const auto &lead = *FindUnit(world, regiment.units.front());
+        if (lead.platform == BattlePlatform::ScythedChariot) {
+            const float runup = std::min(1.f, regiment.charge_runup_m / ChariotChargeRunupM);
+            return std::lerp(ChariotChargeStartPace, ChargePace, runup);
+        }
+        const auto tuning = HorseCavalryTuning(lead);
         const float runup = std::min(1.f, regiment.charge_runup_m / tuning.charge_runup_m);
         return std::lerp(tuning.charge_start_pace, ChargePace, runup);
     }

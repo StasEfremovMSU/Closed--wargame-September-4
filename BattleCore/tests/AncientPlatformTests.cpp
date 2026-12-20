@@ -3,6 +3,7 @@
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
+#include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "doctest.h"
 #include <set>
@@ -427,6 +428,27 @@ TEST_CASE("combat.ancient_chariot_can_charge_without_a_separate_commander") {
     REQUIRE(chariots);
     CHECK(chariots->ai_action == OrderType::Attack);
     CHECK(chariots->ai_target == RegimentId{2});
+}
+
+TEST_CASE("formation.scythed_chariot_accelerates_over_the_charge_runup") {
+    auto scenario = PlatformDuel(BattlePlatform::ScythedChariot);
+    scenario.rules.regiment_tactics = true;
+    scenario.regiments.front().speed = scenario.units.front().speed = 7.3f;
+    auto world = MakeWorld(scenario);
+    auto &regiment = world.regiments.front();
+    const float ordinary_pace = FormationTravelSpeed(world, regiment);
+
+    regiment.cavalry_phase = CavalryPhase::Approach;
+    const float starting_pace = FormationTravelSpeed(world, regiment);
+    regiment.charge_runup_m = 3.f;
+    const float intermediate_pace = FormationTravelSpeed(world, regiment);
+    regiment.charge_runup_m = 6.f;
+    const float full_pace = FormationTravelSpeed(world, regiment);
+
+    CHECK(starting_pace < ordinary_pace);
+    CHECK(intermediate_pace > starting_pace);
+    CHECK(full_pace > intermediate_pace);
+    CHECK(full_pace == doctest::Approx(1.45f * ordinary_pace));
 }
 
 TEST_CASE("combat.ancient_chariot_runs_along_the_flank_and_sweeps_edge_files") {

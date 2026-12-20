@@ -208,7 +208,7 @@ bool ChargeReady(const World &world, const RegimentState &regiment, const UnitSt
                  const UnitState &defender) {
     const bool chariot = attacker.platform == BattlePlatform::ScythedChariot;
     const bool elephant = IsElephant(attacker.platform);
-    const float runup = chariot ? 6.f : elephant ? 2.5f : HorseCavalryTuning(attacker).charge_runup_m;
+    const float runup = chariot ? ChariotChargeRunupM : elephant ? 2.5f : HorseCavalryTuning(attacker).charge_runup_m;
     const bool impact = regiment.cavalry_phase == CavalryPhase::Impact &&
                         world.tick < regiment.cavalry_phase_until;
     if ((!impact && regiment.cavalry_phase != CavalryPhase::Approach) ||

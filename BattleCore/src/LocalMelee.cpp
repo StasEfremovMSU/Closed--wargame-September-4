@@ -336,7 +336,8 @@ void LocalMelee::DetectContact(FinalGroundIndex *positions) {
     // A soldier cut off from the parent line can still fight personally. If
     // the rest of both regiments have already pulled apart, that duel must
     // not keep their formation anchors frozen.
-    std::vector<bool> with_formation(world_.units.size());
+    enum class ContactPosture : uint8_t { Detached, InLine, Closing };
+    std::vector<ContactPosture> posture(world_.units.size());
     for (const auto &r : world_.regiments) {
         if (!coarse_groups_.empty() && !coarse_groups_[&r - world_.regiments.data()].can_contact)
             continue;
@@ -349,9 +350,15 @@ void LocalMelee::DetectContact(FinalGroundIndex *positions) {
             if (!unit || !unit->alive || unit->skirmisher || unit->skirmisher_returning)
                 continue;
             const auto relative = unit->pose.position - r.pose.position;
-            with_formation[UnitIndex(*unit)] =
-                std::abs(Dot(relative, forward)) <= footprint.depth_m * .5f + margin &&
-                std::abs(Dot(relative, right)) <= footprint.width_m * .5f + margin;
+            const float depth = Dot(relative, forward);
+            const float edge = footprint.depth_m * .5f + margin;
+            if (depth < -edge || std::abs(Dot(relative, right)) > footprint.width_m * .5f + margin)
+                continue;
+            if (depth <= edge)
+                posture[UnitIndex(*unit)] = ContactPosture::InLine;
+            else if (depth <= edge + margin && world_.scenario.rules.sustained_melee && IsAttacking(r.ai_action) &&
+                     IsHorseCavalry(*unit) && IsFormationFrontRank(r, *unit))
+                posture[UnitIndex(*unit)] = ContactPosture::Closing;
         }
     }
     const float platform_reach = max_platform_radius_ > 0.f
@@ -364,7 +371,7 @@ void LocalMelee::DetectContact(FinalGroundIndex *positions) {
         const auto regiment_index = &r - world_.regiments.data();
         if (!coarse_groups_.empty() && !coarse_groups_[unit_groups_[source]].can_contact)
             continue;
-        const bool source_with_formation = with_formation[source];
+        const auto source_posture = posture[source];
         const bool large_source = HasLargeMeleeBody(u);
         const float weapon_range = u.archer ? DaggerWeapon(u).range : u.weapon.range;
         // Stay in contact while the front readjusts just outside a weapon's reach.
@@ -402,10 +409,16 @@ void LocalMelee::DetectContact(FinalGroundIndex *positions) {
             const auto *opponent = unit_regiments_[index];
             if (!opponent || FlightSeparates(r, *opponent))
                 continue;
-            const bool personal = !source_with_formation || !with_formation[index];
+            const auto &other = world_.units[index];
+            const auto target_posture = posture[index];
+            // Front riders closing against cavalry keep formation contact while the
+            // anchor is stopped behind them. Routed opponents still open the lane.
+            const bool personal = (source_posture != ContactPosture::InLine ||
+                target_posture != ContactPosture::InLine) &&
+                (source_posture == ContactPosture::Detached || target_posture == ContactPosture::Detached ||
+                 r.panic || opponent->panic || !IsHorseCavalry(u) || !IsHorseCavalry(other));
             if (personal && personal_contact_[source] && personal_contact_[index])
                 continue;
-            const auto &other = world_.units[index];
             const float distance = MeleeStrikeDistance(world_, u, other);
             const float pair_reach = large_source || HasLargeMeleeBody(other)
                 ? std::max(reach, MeleeReach(u, other, weapon_range) + PlatformContactMargin) : reach;
@@ -1077,7 +1090,7 @@ const UnitState *LocalMelee::ChariotSweepTarget(const UnitState &u, const Regime
     const auto from = start_[UnitIndex(u)];
     const auto travel = Ground(u.pose.position - from);
     const float distance = Length(travel);
-    if (distance < .14f || !r.cavalry_target || r.charge_runup_m < 6.f ||
+    if (distance < .14f || !r.cavalry_target || r.charge_runup_m < ChariotChargeRunupM ||
         TerrainForbidsCharge(from, u.pose.position, world_.scenario.obstacles, true))
         return nullptr;
     const auto direction = travel * (1.f / distance);
@@ -1588,8 +1601,15 @@ void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const Moun
             const auto offset = Ground(nearby->pose.position - u.pose.position);
             const float distance = Length(offset);
             const float reach = MeleeReach(u, *nearby, u.archer ? DaggerWeapon(u).range : u.weapon.range);
-            const float contact_limit = std::min(reach + ContactSpacingMargin * spacing, 4.f);
-            if (distance > reach && distance <= contact_limit) {
+            // A longer-armed enemy rider can halt the line before this rider's
+            // weapon can reach. Close that part of the contact instead of circling.
+            float contact_limit = reach + ContactSpacingMargin * spacing;
+            if (const auto *enemy = Regiment(*nearby); enemy && IsHorseCavalry(*nearby)) {
+                const float counter_range = nearby->archer ? DaggerWeapon(*nearby).range : nearby->weapon.range;
+                contact_limit = std::max(contact_limit,
+                    MeleeReach(*nearby, u, counter_range) + ContactSpacingMargin * enemy->formation.spacing_m);
+            }
+            if (distance > reach && distance <= std::min(contact_limit, 4.f)) {
                 const auto goal = u.pose.position + offset * (1.f - FightingDistance(u, *nearby) / distance);
                 if (Distance(goal, u.slot.position) <= leash) {
                     const auto heading = u.contact_travel;

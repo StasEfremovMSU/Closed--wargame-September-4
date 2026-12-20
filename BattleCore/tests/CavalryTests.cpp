@@ -6,6 +6,7 @@
 #include "battle/Officers.h"
 #include "../src/FieldCombat.h"
 #include "../src/RegimentDiscipline.h"
+#include <array>
 
 using namespace battle;
 
@@ -28,6 +29,47 @@ GridNavigationService CavalryNavigation() {
     return GridNavigationService({}, .5f, 120, 120, {-30.f, -30.f, 0.f});
 }
 } // namespace
+
+TEST_CASE("combat.opposing_cavalry_closes_past_the_longer_weapon_and_trades_blows") {
+    auto scenario = test::Duel(24);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.adaptive_battle = scenario.rules.sustained_melee = true;
+    scenario.regiments.front().pose.position.x = -14.f;
+    for (auto &regiment : scenario.regiments) {
+        regiment.formation = {24, 1.8f, .32f};
+        regiment.speed = 4.8f;
+    }
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.troop = UnitTroop::Mounted;
+        unit.cavalry = CavalryClass::Heavy;
+        unit.speed = 6.05f;
+        unit.health = 100.f;
+        unit.weapon = {1.f, unit.regiment == RegimentId{1} ? 1.05f : 2.75f, 24, 4};
+    }
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    for (const auto &regiment : world.regiments) {
+        Order attack;
+        attack.recipient = regiment.id;
+        attack.target_regiment = {3 - regiment.id.value};
+        attack.type = OrderType::MeleeAssault;
+        attack.player_direct = true;
+        REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    }
+
+    std::array<unsigned, 2> hits{};
+    const FlatNavigationService nav;
+    for (int tick = 0; tick < 140; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &event : world.events)
+            if (event.kind == EventKind::Hit)
+                ++hits[FindUnit(world, event.source)->regiment.value - 1];
+    }
+    CHECK(hits[0] > 0);
+    CHECK(hits[1] > 0);
+}
 
 TEST_CASE("formation.light_cavalry_wheels_faster_than_heavy_cavalry_at_equal_speed") {
     const auto turn = [](CavalryClass cavalry) {
