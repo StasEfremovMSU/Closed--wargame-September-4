@@ -210,19 +210,16 @@ bool QueuesAtCrossing(const World &world, const RegimentState &r, FormationFootp
     }) && !ContainsSpecialGroundBody(world, r);
 }
 
-std::vector<FormationBlock> FormationBlocks(const World &world, RegimentId moving,
+std::vector<FormationBlock> FormationBlocks(const World &world, const RegimentState &moving,
                                             RegimentId padded = {}, RegimentId excluded = {},
                                             bool ram_escort = false,
                                             const RegimentState *ground_march = nullptr,
                                             std::optional<Pose> march_goal = {}) {
     std::vector<FormationBlock> occupied;
-    const auto *escort = ram_escort ? FindRegiment(world, moving) : nullptr;
-    const auto *flight = FindRegiment(world, moving);
     for (const auto &regiment : world.regiments)
-        if (regiment.id != moving && regiment.id != excluded && !regiment.units.empty() &&
-            (!flight || !FlightSeparates(*flight, regiment)) &&
-            (!escort || escort->team != regiment.team)) {
-            if (march_goal && flight && VacatesMarchLane(world, *flight, *march_goal, regiment))
+        if (regiment.id != moving.id && regiment.id != excluded && !regiment.units.empty() &&
+            !FlightSeparates(moving, regiment) && (!ram_escort || moving.team != regiment.team)) {
+            if (march_goal && VacatesMarchLane(world, moving, *march_goal, regiment))
                 continue;
             auto footprint = Footprint(regiment);
             if (ground_march && regiment.team == ground_march->team &&
@@ -246,7 +243,7 @@ PathResult FindFlightRoute(const World &world, const RegimentState &moving, Vec3
                            std::optional<float> facing, bool preserve_facing = false) {
     const float height = moving.pose.position.z;
     const auto size = Footprint(moving);
-    const auto occupied = FormationBlocks(world, moving.id);
+    const auto occupied = FormationBlocks(world, moving);
     goal.z = height;
     const auto inside_field = [&](Pose pose) {
         if (!world.scenario.field_bounds)
@@ -533,7 +530,7 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
     const bool sinena = !moving.wall_detachment && size.width_m > 0.f && size.depth_m > 0.f &&
         moving.pose.position.z == goal.position.z && HasSinenaSpan(world.scenario) &&
         UsesSinenaLanes(moving.pose.position, goal.position, radius) && HasStockSinenaTopology(world.scenario);
-    const auto occupied = FormationBlocks(world, moving.id);
+    const auto occupied = FormationBlocks(world, moving);
     const bool has_fire_wall = std::ranges::any_of(world.magic_effects, [](const MagicEffectState &effect) {
         return effect.spell == SpellKind::BookFireWall;
     });
@@ -560,7 +557,7 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
     const Pose staging{goal.position - forward * FlankStagingDistance(size), goal.yaw};
     if (!clear(staging, goal))
         return {Status::NoPath, {}};
-    const auto padded = FormationBlocks(world, moving.id, target);
+    const auto padded = FormationBlocks(world, moving, target);
     const auto padded_clear = [&](Pose from, Pose to) {
         return ClearFormationBlocks(from, to, size, padded) && terrain(from, to);
     };
@@ -617,7 +614,7 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
         FindUnit(world, moving.units.front())->platform == BattlePlatform::ScythedChariot) {
         const auto forward = Forward(observed_enemy.yaw);
         const auto right = Right(observed_enemy.yaw);
-        const auto occupied = FormationBlocks(world, moving.id);
+        const auto occupied = FormationBlocks(world, moving);
         const auto slope = HillConstraint(world, moving);
         const auto sweep = [&](Vec3 normal, Vec3 axis, float span, float length) -> PathResult {
             const float side = Dot(offset, normal) < 0.f ? -1.f : 1.f;
@@ -726,7 +723,7 @@ PathResult FindSupportRoute(const NavigationService &navigation, const World &wo
                             const RegimentState &moving, Vec3 goal, RegimentId excluded) {
     if (HighFlight(moving))
         return FindFlightRoute(world, moving, goal, std::nullopt);
-    const auto occupied = FormationBlocks(world, moving.id, {}, excluded);
+    const auto occupied = FormationBlocks(world, moving, {}, excluded);
     const auto slope = HillConstraint(world, moving);
     const auto footprint = Footprint(moving);
     PathRequest request{moving.pose, goal, footprint, std::nullopt, occupied,
@@ -971,7 +968,7 @@ PathResult FindRedoubtRoute(const NavigationService &navigation, const World &wo
         assignments.push_back(regiment.order && regiment.order->status == OrderStatus::Active ? regiment.order
                                                                                                : std::nullopt);
     const auto occupied_for = [&](const RegimentState &regiment) {
-        auto occupied = FormationBlocks(world, regiment.id);
+        auto occupied = FormationBlocks(world, regiment);
         for (size_t i = 0; i < assignments.size(); ++i) {
             const auto &other = world.regiments[i];
             const auto &order = assignments[i];
@@ -1146,7 +1143,7 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
     if (!moving.wall_detachment && footprint.width_m > 0.f && footprint.depth_m > 0.f &&
         DaykanGroundDisconnected(world, moving.pose.position, point))
         return {Status::NoPath, {}};
-    auto occupied = FormationBlocks(world, moving.id, {}, {}, ram_escort || RamHasTravelPriority(world, moving.id),
+    auto occupied = FormationBlocks(world, moving, {}, {}, ram_escort || RamHasTravelPriority(world, moving.id),
                                     ground_march ? &moving : nullptr, Pose{point, facing.value_or(moving.pose.yaw)});
     AddRedoubtApproachBarriers(world.scenario.obstacles, moving.pose.position, point, occupied);
     const auto slope = HillConstraint(world, moving);
@@ -1220,7 +1217,7 @@ bool FormationTerrainFits(const World &world, Pose pose, FormationFootprint size
 }
 
 bool FormationRouteSegmentClear(const World &world, const RegimentState &moving, Pose goal) {
-    const auto occupied = FormationBlocks(world, moving.id, {}, {}, RamHasTravelPriority(world, moving.id),
+    const auto occupied = FormationBlocks(world, moving, {}, {}, RamHasTravelPriority(world, moving.id),
                                            nullptr, goal);
     const auto slope = HillConstraint(world, moving);
     const auto footprint = Footprint(moving);

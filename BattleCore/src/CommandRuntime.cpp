@@ -1486,9 +1486,19 @@ std::vector<Command> PlanScopedAttacks(const World &world, const NavigationServi
             return std::pair(Distance(regiment.pose.position, contact->estimated_pose.position),
                              contact->regiment);
         });
+        const auto *dragon = CanCommandUnassignedDragon(world, officer, regiment.id)
+            ? FindUnit(world, regiment.units.front()) : nullptr;
+        std::optional<RegimentState> takeoff;
+        if (dragon && dragon->dragon_wounds.wings < 2 && regiment.pose.position.z < 5.f) {
+            // A grounded dragon can clear ranks that would block a ground approach.
+            takeoff = regiment;
+            takeoff->pose.position.z = FlightHeight(FlightAltitude::High);
+        }
         for (const auto *contact : known)
             if (InMeleeWith(world, regiment, contact->regiment) ||
-                FindAttackRoute(navigation, world, regiment, contact->estimated_pose, contact->regiment).status == Status::Ok)
+                FindAttackRoute(navigation, world, regiment, contact->estimated_pose, contact->regiment).status == Status::Ok ||
+                (takeoff && FindAttackRoute(navigation, world, *takeoff, contact->estimated_pose,
+                                            contact->regiment).status == Status::Ok))
                 return contact;
         return nullptr;
     };

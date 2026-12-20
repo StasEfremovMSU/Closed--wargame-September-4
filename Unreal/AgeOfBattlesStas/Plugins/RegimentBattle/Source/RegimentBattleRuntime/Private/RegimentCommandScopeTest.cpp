@@ -55,35 +55,47 @@ bool FRegimentArmyDragonOrdersTest::RunTest(const FString&)
     World.scenario.rules.local_player_signals = false;
     World.scenario.obstacles.clear();
     World.scenario.hill.reset();
-    const auto Eye = battle::FindUnit(World, General)->pose.position;
-    Ally->pose.position = Eye + battle::Vec3{2.f, 0.f, 0.f};
-    Enemy->pose.position = Eye + battle::Vec3{12.f, 0.f, 0.f};
-    battle::FindUnit(World, Ally->units.front())->pose.position = Ally->pose.position;
-    battle::FindUnit(World, Enemy->units.front())->pose.position = Enemy->pose.position;
+    const auto PlaceDragon = [&](battle::RegimentState& Regiment, float X, battle::FlightAltitude Altitude)
+    {
+        Regiment.flight_altitude = Altitude;
+        Regiment.pose.position = {X, 0.f, battle::FlightHeight(Altitude)};
+        auto* Dragon = battle::FindUnit(World, Regiment.units.front());
+        Dragon->pose.position = Regiment.pose.position;
+        Dragon->slot.position = Regiment.pose.position;
+        for (auto& Slot : Regiment.slots)
+            Slot.position = Regiment.pose.position;
+    };
+    PlaceDragon(*Enemy, 8.f, battle::FlightAltitude::Ground);
     const battle::FlatNavigationService Navigation;
     uint64 Sequence = 1;
-    for (const auto Order : {ERegimentPlayerOrder::CommandHold, ERegimentPlayerOrder::CommandAttackNearest})
+    for (const auto Altitude : {battle::FlightAltitude::Ground, battle::FlightAltitude::High})
     {
-        std::vector<battle::CommandEnvelope> Commands;
-        RegimentStaffOrders::Queue(World, Navigation, Order, {}, {}, {}, Commands, Sequence);
-        const auto IsDirect = [](const auto& Entry) { return Entry.command.kind == battle::CommandKind::IssueOrder; };
-        const auto Direct = std::ranges::find_if(Commands, IsDirect);
-        if (!TestEqual(TEXT("Only the allied dragon gets a direct order"),
-            int32(std::ranges::count_if(Commands, IsDirect)), 1))
-            continue;
-        const auto& Packet = Direct->command;
-        TestTrue(TEXT("The packet names the allied dragon and general"),
-            Packet.regiment == Fire && Packet.order.recipient == Fire && Packet.unit == General);
-        TestTrue(TEXT("The packet uses the requested order"),
-            Packet.order.type == (Order == ERegimentPlayerOrder::CommandHold
-                ? battle::OrderType::Hold : battle::OrderType::Attack));
-        auto Applied = World;
-        const battle::CommandEnvelope Envelope = *Direct;
-        if (TestTrue(TEXT("The dragon order enters the simulation"),
-            bool(battle::Step(Applied, std::span(&Envelope, 1), {}, Navigation))))
-            TestTrue(TEXT("The simulation accepts the general's order as a direct order to the allied dragon"),
-                std::ranges::any_of(Applied.pending_orders, [&](const auto& Pending)
-                    { return Pending.recipient == Fire && Pending.player_direct && Pending.type == Packet.order.type; }));
+        PlaceDragon(*Ally, -8.f, Altitude);
+        for (const auto Order : {ERegimentPlayerOrder::CommandHold, ERegimentPlayerOrder::CommandAttackNearest})
+        {
+            std::vector<battle::CommandEnvelope> Commands;
+            RegimentStaffOrders::Queue(World, Navigation, Order, {}, {}, {}, Commands, Sequence);
+            const auto IsDirect = [](const auto& Entry) { return Entry.command.kind == battle::CommandKind::IssueOrder; };
+            const auto Direct = std::ranges::find_if(Commands, IsDirect);
+            const bool bHold = Order == ERegimentPlayerOrder::CommandHold;
+            const auto Label = FString::Printf(TEXT("Only the allied %s dragon receives the %s order"),
+                Altitude == battle::FlightAltitude::Ground ? TEXT("grounded") : TEXT("airborne"),
+                bHold ? TEXT("hold") : TEXT("attack"));
+            if (!TestEqual(Label, int32(std::ranges::count_if(Commands, IsDirect)), 1))
+                continue;
+            const auto& Packet = Direct->command;
+            TestTrue(TEXT("The packet names the allied dragon and general"),
+                Packet.regiment == Fire && Packet.order.recipient == Fire && Packet.unit == General);
+            TestTrue(TEXT("The packet uses the requested order"),
+                Packet.order.type == (bHold ? battle::OrderType::Hold : battle::OrderType::Attack));
+            auto Applied = World;
+            const battle::CommandEnvelope Envelope = *Direct;
+            if (TestTrue(TEXT("The dragon order enters the simulation"),
+                bool(battle::Step(Applied, std::span(&Envelope, 1), {}, Navigation))))
+                TestTrue(TEXT("The simulation accepts the general's order as a direct order to the allied dragon"),
+                    std::ranges::any_of(Applied.pending_orders, [&](const auto& Pending)
+                        { return Pending.recipient == Fire && Pending.player_direct && Pending.type == Packet.order.type; }));
+        }
     }
     return !HasAnyErrors();
 }
