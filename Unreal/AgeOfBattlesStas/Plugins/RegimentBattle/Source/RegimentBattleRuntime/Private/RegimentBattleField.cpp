@@ -16748,7 +16748,7 @@ bool ARegimentBattleField::PresentFrame()
             const bool bShowRiggedWeapon = bRiggedWeapon && (!Unit.dagger_drawn || bBareHands);
             const int32 FirstPart = Session->ProxyBatches[Side].Transforms.Num();
             AddProxyFigure(Session->ProxyBatches[Side], ProxyPose, Unit, CommandFigure,
-                bBakedBody, bShowProxyFace || (ProxyHat && bCoveredProxy),
+                bBakedBody, bShowProxyFace || (ProxyHat && ProxyFaceStyle == ERegimentCostumeFace::Covered),
                 bBareHands || bShowHandProp || bEmptyJavelinHand || bShowRiggedWeapon || (bWardenBlade && !Unit.dagger_drawn),
                 bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
                 Session->bAncient || Dress >= ERegimentHistoricalFigure::Egyptian, SarissaRank, MountedProfile,
