@@ -20,6 +20,7 @@ struct PathRequest {
     bool preserve_facing{};
     std::function<bool(Pose, Pose)> segment_clear{};
     bool face_travel{};
+    bool smooth_fallback{};
 };
 struct PathResult {
     Status status{Status::Ok};

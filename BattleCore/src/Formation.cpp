@@ -1687,7 +1687,7 @@ std::vector<Vec3> FindMarchDetour(const World &w, const RegimentState &regiment,
     // Rejoin within that same run, before the first route corner.
     float clear_run = distance;
     const size_t lookahead = std::min(regiment.route.size() - regiment.waypoint, MaxMarchLookahead);
-    for (size_t i = 1; clear_run < forward && i < lookahead; ++i) {
+    for (size_t i = 1; i < lookahead; ++i) {
         const auto pose = regiment.route[regiment.waypoint + i];
         const float along = Dot(pose.position - start.position, direction);
         if (along <= clear_run || !SameMarchLine(pose, waypoint, sideways))
@@ -1707,17 +1707,27 @@ std::vector<Vec3> FindMarchDetour(const World &w, const RegimentState &regiment,
             continue;
         const Vec3 rejoin = start.position + delta * (forward / distance);
         const Vec3 shoulder = sideways * lateral;
-        std::vector<Vec3> points{start.position + shoulder, rejoin + shoulder, rejoin};
-        Pose from = start;
-        const bool clear = std::ranges::all_of(points, [&](Vec3 point) {
-            const Pose to{point, start.yaw};
-            if (!ClearMarchStep(w, regiment, from, to, troop, footprint))
-                return false;
-            from = to;
+        const auto clear = [&](std::span<const Vec3> points) {
+            Pose from = start;
+            for (const auto point : points) {
+                const Pose to{point, start.yaw};
+                if (!ClearMarchStep(w, regiment, from, to, troop, footprint))
+                    return false;
+                from = to;
+            }
             return true;
-        });
-        if (clear)
+        };
+        // Clear the far edge of the ally before coming back into the lane.
+        const float merge_distance = std::min(std::abs(lateral), clear_run - forward);
+        std::vector<Vec3> points{start.position + shoulder, rejoin + shoulder,
+                                 rejoin + delta * (merge_distance / distance)};
+        if (clear(points))
             return points;
+        if (merge_distance > 0.f) {
+            points.back() = rejoin;
+            if (clear(points))
+                return points;
+        }
     }
     return {};
 }

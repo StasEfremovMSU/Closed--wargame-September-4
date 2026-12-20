@@ -425,7 +425,8 @@ TEST_CASE("navigation.fallback_has_a_swept_route_without_turning_its_back") {
     const Pose start{{9, 0, 0}, .22f};
     const Vec3 goal{-9, 0, 0};
     const FormationFootprint footprint{2.f, 2.f};
-    const auto route = navigation.FindPath({start, goal, footprint, start.yaw, {}, true, true});
+    const auto route = navigation.FindPath({.start = start, .goal = goal, .footprint = footprint,
+        .arrival_yaw = start.yaw, .prefer_direct = true, .preserve_facing = true, .smooth_fallback = true});
     REQUIRE(route.status == Status::Ok);
     REQUIRE(route.waypoints.size() > 1);
     auto from = start;
@@ -446,7 +447,7 @@ TEST_CASE("navigation.purposeful_route_turns_through_obstacles_and_at_arrival") 
     const Vec3 goal{-9.2f, .3f, 0};
     const FormationFootprint footprint{2.f, 2.f};
     const auto route = navigation.FindPath({.start = start, .goal = goal, .footprint = footprint,
-        .arrival_yaw = .4f, .face_travel = true});
+        .arrival_yaw = .4f, .face_travel = true, .smooth_fallback = true});
     REQUIRE(route.status == Status::Ok);
     REQUIRE_FALSE(route.waypoints.empty());
     CHECK((route.waypoints.back() == Pose{goal, .4f}));

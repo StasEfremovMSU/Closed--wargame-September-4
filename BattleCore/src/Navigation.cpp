@@ -312,6 +312,46 @@ void AppendTravelLeg(std::vector<Pose> &waypoints, Pose from, const std::array<P
         }
 }
 
+std::vector<Pose> SmoothGridRoute(Pose start, std::span<const Pose> route, bool face_travel,
+                                 bool preserve_facing, const auto &traversable) {
+    constexpr size_t Lookahead = 48;
+    std::vector<Pose> result;
+    Pose from = start;
+    Pose grid_pose = start;
+    for (size_t next = 0; next < route.size();) {
+        bool shortened = false;
+        for (size_t ahead = std::min(next + Lookahead, route.size() - 1); ahead > next; --ahead) {
+            const auto to = route[ahead];
+            if (from.position == to.position || (preserve_facing && from.yaw != to.yaw))
+                continue;
+            const auto leg = face_travel ? TravelLeg(from, to.position, to.yaw)
+                : std::array{from, Pose{to.position, from.yaw}, to};
+            if (!TravelLegClear(from, leg, traversable))
+                continue;
+
+            // The original heading is available if the next shortcut cannot
+            // start here. Defer that turn until we know it is actually needed.
+            AppendTravelLeg(result, from, {leg[0], leg[1], leg[1]});
+            from = leg[1];
+            grid_pose = to;
+            next = ahead + 1;
+            shortened = true;
+            break;
+        }
+        if (!shortened) {
+            if (from != grid_pose)
+                result.push_back(grid_pose);
+            grid_pose = route[next++];
+            if (result.empty() || result.back() != grid_pose)
+                result.push_back(grid_pose);
+            from = grid_pose;
+        }
+    }
+    if (result.empty() || result.back() != grid_pose)
+        result.push_back(grid_pose);
+    return result;
+}
+
 PathResult DirectPath(const PathRequest &request, const auto &traversable) {
     if (request.face_travel && !request.preserve_facing) {
         const auto leg = TravelLeg(request.start, request.goal, request.arrival_yaw);
@@ -1152,7 +1192,7 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
         (moving.panic || (lead && lead->troop == UnitTroop::Mounted));
     // Infantry can keep the swept orientation of a narrow column while its figures turn to walk.
     const PathRequest request{moving.pose, point, footprint, facing, occupied,
-                              true, preserve_facing, slope, face_travel};
+                              true, preserve_facing, slope, face_travel, true};
     auto route = navigation.FindPath(request);
     if (route.status == Status::NoPath && !preserve_facing && !face_travel)
         route = FindTurnPocket(navigation, world, moving, request);
@@ -1659,6 +1699,8 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
         AppendTravelLeg(route, reverse.back(), TravelLeg(reverse.back(), r.goal, r.arrival_yaw));
         if (route.empty())
             route.push_back(r.start);
+        if (r.smooth_fallback)
+            route = SmoothGridRoute(r.start, route, true, false, traversable);
         return {Status::Ok, std::move(route)};
     }
     std::vector<Pose> route{initial_turn};
@@ -1666,6 +1708,8 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     route.push_back({r.goal, route.back().yaw});
     if (r.arrival_yaw && std::abs(std::remainder(route.back().yaw - *r.arrival_yaw, 2 * Pi)) > .00001f)
         route.push_back({r.goal, *r.arrival_yaw});
+    if (r.smooth_fallback)
+        route = SmoothGridRoute(r.start, route, false, r.preserve_facing, traversable);
     return {Status::Ok, std::move(route)};
 }
 } // namespace battle
