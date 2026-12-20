@@ -1289,7 +1289,10 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     uint64 NextUnit = 1;
     for (const auto& Unit : Scenario.units)
         NextUnit = FMath::Max(NextUnit, Unit.id.value + 1);
-    uint64 NextPost = Preset.Era.Id == MagicalMedievalEraId ? FirstFortressPostRegimentId : MissionRosterCapacity + 1;
+    // Fort posts participate in deterministic combat rolls. Retain the historical
+    // 4-block ID boundary for existing non-magical sieges even as Daykan grows.
+    const int32 PostBase = FMath::Max(4 * MissionRegimentCount, MissionRosterExtent(Preset.Roster));
+    uint64 NextPost = Preset.Era.Id == MagicalMedievalEraId ? FirstFortressPostRegimentId : PostBase + 1;
 
     // Keep the original men, profiles and figure budget. Officers and the remaining reserve stay with their regiment.
     struct FPostReserves
