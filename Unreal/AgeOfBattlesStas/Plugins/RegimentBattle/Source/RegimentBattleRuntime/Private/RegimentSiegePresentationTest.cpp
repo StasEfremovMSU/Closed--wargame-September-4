@@ -16,6 +16,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
 #include "battle/Magic.h"
+#include "battle/MarchMission.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -101,6 +102,40 @@ bool FRegimentSiegeDeviceLabelTest::RunTest(const FString&)
         Label(EMode::Defense, Kind::Threat, {-46.4f, -35.f, 0.f}, 98.f).IsEmpty());
     TestTrue(TEXT("A breach is not relabeled as equipment"),
         Label(EMode::Attack, Kind::Breach, {-52.45f, -30.f, 0.f}, 100.f).IsEmpty());
+
+    World GateWorld;
+    const auto& Fort = GateWorld.scenario.fortress.emplace(MarchFortressLayout({}, MarchTerrain::EasternDaykan));
+    GateWorld.scenario.siege_segments = MarchFortressSegments(Fort);
+    GateWorld.siege_segments.resize(GateWorld.scenario.siege_segments.size(), {SiegeGateHits, 0});
+    const auto Gate = FortressOuterGateSegment(GateWorld);
+    if (!TestTrue(TEXT("Daykan has an outer gate"), Gate != 0))
+        return false;
+    const float Scale = Fort.wall_half_thickness / .8f;
+    const auto Threshold = SiegeSegmentAimPoint(GateWorld, Gate);
+    const auto Decks = MarchAuxiliaryFortressDecks(Fort);
+    const auto Roof = std::ranges::find_if(Decks, [&](const MarchFortressDeck& Deck)
+    {
+        return Deck.kind == MarchFortressDeckKind::Gatehouse && FMath::Abs(Deck.center.x * Scale - Threshold.x) < .1f &&
+            FMath::Abs(Deck.center.y * Scale - Threshold.y) < .1f;
+    });
+    if (!TestTrue(TEXT("The outer gate has an authored roof deck"), Roof != Decks.end()))
+        return false;
+    for (uint64 Id = 1; Id <= 6; ++Id)
+    {
+        auto& Unit = GateWorld.units.emplace_back();
+        Unit.id = {Id};
+        Unit.independent_team = Id == 5 ? 1 - Fort.defending_team : Fort.defending_team;
+        Unit.alive = Id != 6;
+        Unit.pose.position = Roof->center * Scale + Vec3{0.f, 0.f, Fort.center.z};
+    }
+    const auto Shoulder = Vec3{Threshold.x + 5.f * Scale, Threshold.y + FMath::Max(8.f, 5.5f * Scale), Fort.center.z};
+    const auto Manning = SiegeGateRoofManningDebug(GateWorld);
+    const SiegePotentialPoint GatePost{Shoulder, Kind::Gatehouse, 72.f};
+    TestEqual(TEXT("The gate shoulder identifies its roof and counts only living defenders"),
+        GateRoofSourceLabel(EMode::Defense, Manning, GatePost), FString(TEXT("Ворота · крыша 4/4")));
+    TestTrue(TEXT("The attack map leaves gate labels unchanged"), GateRoofSourceLabel(EMode::Attack, Manning, GatePost).IsEmpty());
+    TestTrue(TEXT("A broken gate keeps the generic defense label"),
+        GateRoofSourceLabel(EMode::Defense, Manning, {Shoulder, Kind::Gatehouse, 100.f}).IsEmpty());
     return !HasAnyErrors();
 }
 

@@ -38,6 +38,13 @@ struct SiegePotentialPoint {
     float spacing{};
     uint8_t enclosure{}; // Terrain samples only. 0 outside, 1 outer, 2 inner.
 };
+struct SiegeGateRoofManning {
+    Vec3 threshold;
+    float shoulder_reach;
+    size_t occupants;
+    size_t capacity;
+};
+std::vector<SiegeGateRoofManning> SiegeGateRoofManningDebug(const World &);
 // Ground values range from 0 to 100. Only terrain samples have nonzero spacing.
 // Rampart values are ranks, with 1 the highest priority.
 std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &, SiegePotentialLayer);

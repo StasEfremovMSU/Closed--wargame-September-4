@@ -671,6 +671,26 @@ struct RampartDefensePost {
     }
 };
 
+float GateShoulderReach(float scale) {
+    return std::hypot(5.f * scale, std::max(8.f, 5.5f * scale)) + .5f;
+}
+
+RampartDefensePost GateDefensePost(const World &world, uint32_t gate, const GatehouseRoof &roof,
+                                   float priority, bool threatened) {
+    auto post = RampartDefensePost{roof.center, {}, roof, priority, threatened};
+    for (const auto point : GatehouseGuardPosts(world, gate, roof))
+        if (ShareFortressDeck(world, roof.center, point))
+            post.seats.push_back(point);
+    return post;
+}
+
+size_t DefensePostOccupants(const World &world, const FortressBodies &bodies, const RampartDefensePost &post) {
+    const float reach = post.roof ? Distance(post.seats.front(), post.center) * 2.f : 3.f;
+    return size_t(std::ranges::count_if(bodies.Nearby(post.center, reach), [&](const UnitState *unit) {
+        return UnitTeam(world, *unit) == world.scenario.fortress->defending_team && post.Contains(unit->pose.position);
+    }));
+}
+
 struct DeckTopology {
     std::vector<DeckLink> links;
     std::vector<Vec3> ends;
@@ -1580,10 +1600,7 @@ private:
         const auto append = [&](RampartDefensePost post) {
             if (post.seats.empty())
                 return;
-            const float reach = post.roof ? Distance(post.seats.front(), post.center) * 2.f : 3.f;
-            for (const auto *unit : bodies.Nearby(post.center, reach))
-                if (UnitTeam(world_, *unit) == fort_.defending_team && post.Contains(unit->pose.position))
-                    ++post.occupants;
+            post.occupants = DefensePostOccupants(world_, bodies, post);
             posts.push_back(std::move(post));
         };
         for (const auto &[id, roof] : topology_->gates) {
@@ -1591,7 +1608,7 @@ private:
                 continue;
             const auto threshold = Vec3{roof.center.x, roof.center.y, fort_.center.z};
             float priority = 0.f;
-            const float shoulder_reach = std::hypot(5.f * scale, std::max(8.f, 5.5f * scale)) + .5f;
+            const float shoulder_reach = GateShoulderReach(scale);
             for (const auto &goal : ground)
                 if (goal.kind == SiegePotentialKind::Gatehouse && Distance(goal.position, threshold) <= shoulder_reach)
                     priority = std::max(priority, goal.value);
@@ -1602,11 +1619,7 @@ private:
                     const auto point = enemy->pose.position;
                     return OnGatehouseRoof(roof, point, .12f) || Distance(point, threshold) <= 13.f * scale;
                 });
-            auto post = RampartDefensePost{roof.center, {}, roof, priority + (threatened ? 24.f : 0.f), threatened};
-            for (const auto point : GatehouseGuardPosts(world_, id, roof))
-                if (SameDeck(roof.center, point))
-                    post.seats.push_back(point);
-            append(std::move(post));
+            append(GateDefensePost(world_, id, roof, priority + (threatened ? 24.f : 0.f), threatened));
         }
         const auto crossing = [&](Vec3 landing, float yaw, float priority) {
             if (!SameDeck(landing, landing))
@@ -2263,6 +2276,27 @@ bool IsDaykanRampartPosition(const World &world, Vec3 point) {
 
 void AppendDeckPotentialDebug(const World &world, bool ramparts, std::vector<SiegePotentialPoint> &points) {
     DeckRoutes(world).AppendPotentialDebug(ramparts, points);
+}
+
+std::vector<SiegeGateRoofManning> SiegeGateRoofManningDebug(const World &world) {
+    const auto &fort = world.scenario.fortress;
+    if (!fort || world.siege_segments.empty())
+        return {};
+    const auto topology = GetDeckTopology(world);
+    const FortressBodies bodies(world);
+    std::vector<SiegeGateRoofManning> manning;
+    for (const auto &[id, roof] : topology->gates) {
+        if (!SiegeSegmentIntact(world, id))
+            continue;
+        const auto post = GateDefensePost(world, id, roof, 0.f, false);
+        if (post.seats.empty())
+            continue;
+        auto threshold = SiegeSegmentAimPoint(world, id);
+        threshold.z = fort->center.z;
+        manning.push_back({threshold, GateShoulderReach(fort->wall_half_thickness / .8f),
+                            DefensePostOccupants(world, bodies, post), FortressGateGuardCount});
+    }
+    return manning;
 }
 
 void AdvanceIncomingCourtyardFiles(World &world, const RegimentState &regiment, std::span<const UnitId> files,

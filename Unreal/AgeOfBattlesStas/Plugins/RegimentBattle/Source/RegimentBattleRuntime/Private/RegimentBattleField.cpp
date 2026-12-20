@@ -13013,6 +13013,26 @@ const TCHAR* RegimentSiegePotential::DeviceSourceLabel(EMode Mode, const battle:
     return TEXT("Таран");
 }
 
+FString RegimentSiegePotential::GateRoofSourceLabel(EMode Mode, const std::vector<battle::SiegeGateRoofManning>& Gates,
+    const battle::SiegePotentialPoint& Point)
+{
+    // A broken gate produces a maximum-strength Gatehouse source without a roof defense assignment.
+    if (Mode != EMode::Defense || Point.kind != battle::SiegePotentialKind::Gatehouse || Point.value >= 100.f)
+        return {};
+    const battle::SiegeGateRoofManning* Closest = nullptr;
+    float ClosestDistance = 0.f;
+    for (const auto& Gate : Gates)
+    {
+        const float Distance = battle::Distance(Point.position, Gate.threshold);
+        if (Distance <= Gate.shoulder_reach && (!Closest || Distance < ClosestDistance))
+        {
+            Closest = &Gate;
+            ClosestDistance = Distance;
+        }
+    }
+    return Closest ? FString::Printf(TEXT("Ворота · крыша %d/%d"), int32(Closest->occupants), int32(Closest->capacity)) : FString{};
+}
+
 void ARegimentBattleField::UpdateSiegePotential()
 {
     using namespace RegimentSiegePotential;
@@ -13043,6 +13063,8 @@ void ARegimentBattleField::UpdateSiegePotential()
     const bool bWalls = View.Mode == EMode::Walls;
     const auto Points = battle::SiegePotentialDebug(World, bWalls ? Layer::Ramparts
         : View.Mode == EMode::Attack ? Layer::Attack : Layer::Defense);
+    const auto GateRoofs = View.Mode == EMode::Defense ? battle::SiegeGateRoofManningDebug(World)
+        : std::vector<battle::SiegeGateRoofManning>{};
     const auto NameOf = [Mode = View.Mode](Kind Type) -> const TCHAR*
     {
         switch (Type)
@@ -13093,14 +13115,16 @@ void ARegimentBattleField::UpdateSiegePotential()
             continue;
         }
         // The core includes individual targets as sources; the ground surface already includes their contribution.
-        const TCHAR* Name = DeviceSourceLabel(View.Mode, World, Point);
+        const auto RoofLabel = GateRoofSourceLabel(View.Mode, GateRoofs, Point);
+        const TCHAR* Name = RoofLabel.IsEmpty() ? DeviceSourceLabel(View.Mode, World, Point) : *RoofLabel;
         if (!Name)
             Name = NameOf(Point.kind);
         if (!Name)
             continue;
         const auto Location = Session->WorldLocation(Point.position, Origin) + Lift;
         const bool bCourt = Point.kind == Kind::OuterCourt || Point.kind == Kind::InnerCourt || Point.kind == Kind::CitadelCourt;
-        View.Points.Add({Location, FString::Printf(TEXT("%s  %d"), Name, FMath::RoundToInt(Point.value)), Intensity, bCourt});
+        View.Points.Add({Location, FString::Printf(TEXT("%s%s%d"), Name, RoofLabel.IsEmpty() ? TEXT("  ") : TEXT(" · "),
+            FMath::RoundToInt(Point.value)), Intensity, bCourt});
         if (bWalls)
             View.Patches.Add(Session->FieldPatch(Point.position, Origin, Point.kind == Kind::EmptyWall ? 3.8f : 3.2f,
                 Color.CopyWithNewOpacity(Point.kind == Kind::EmptyWall ? .61f : .75f)));
