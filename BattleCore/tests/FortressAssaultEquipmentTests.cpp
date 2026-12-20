@@ -666,3 +666,91 @@ TEST_CASE("fortress.equipment_reinforcements a rear file advances from its old p
     CHECK(order->point.x > rear.x + 10.f);
     CHECK(order->point.x < SiegeSegmentAimPoint(world, gate).x);
 }
+
+TEST_CASE("fortress.equipment_reinforcements Daykan flank companies close laterally from the curtain line") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    float flank = -123.f;
+    SUBCASE("south of the curtain") {}
+    SUBCASE("north of the curtain") { flank = 91.f; }
+    const Vec3 start{-76.f, flank, 0.f};
+    AddCompany(scenario, {3}, 1, start);
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {31}, SiegeGateHits));
+    auto &company = *FindRegiment(world, {3});
+    company.order = Order{.recipient = company.id, .type = OrderType::HoldLine,
+                          .priority = SiegeAssaultPriority - 1, .point = start, .status = OrderStatus::Active,
+                          .facing = 0.f};
+    company.siege_assault_release = 0;
+    world.tick = 13;
+
+    const GridNavigationService nav(scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(std::abs(order->point.y + 20.f) < std::abs(start.y + 20.f) - 12.f);
+    for (unsigned tick = 0; tick < 140; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(Distance(company.pose.position, SiegeSegmentAimPoint(world, gate)) <
+          Distance(start, SiegeSegmentAimPoint(world, gate)) - 12.f);
+}
+
+TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a shorter leg around the files") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    const Vec3 start{-157.f, 2.f, 0.f};
+    AddCompany(scenario, {3}, 1, start);
+    AddCompany(scenario, {4}, 1, {-146.f, 2.f, 0.f}, 24);
+    scenario.regiments.back().formation.columns = 24;
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {31}, SiegeGateHits));
+    auto &blocker = *FindRegiment(world, {4});
+    blocker.order = Order{.recipient = blocker.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
+                          .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
+    auto &company = *FindRegiment(world, {3});
+    company.siege_assault_release = 0;
+    bool waiting_for_recovery = false;
+    SUBCASE("ordinary Hold at a fully screened forward lane") {
+        company.order = Order{.recipient = company.id, .type = OrderType::Hold,
+                              .point = {-54.f, 61.f, 0.f}, .status = OrderStatus::Active};
+    }
+    SUBCASE("march controller exhausted local recovery") {
+        const Pose old_goal{{-133.f, 2.f, 0.f}, 0.f};
+        company.order = Order{.id = {77}, .recipient = company.id, .type = OrderType::MoveTo,
+                              .priority = SiegeAssaultPriority - 1, .point = old_goal.position,
+                              .status = OrderStatus::Active, .pace = MovementPace::March, .facing = 0.f};
+        company.route = {old_goal};
+        company.march_lane = MarchLane{.waypoint = old_goal, .goal = old_goal, .order = company.order->id,
+                                       .stalled_seconds = MarchLane::StallSeconds,
+                                       .recovery_attempts = MarchLane::MaxAttempts};
+        SUBCASE("local recovery still in progress") {
+            company.march_lane->recovery_attempts = 0;
+            waiting_for_recovery = true;
+        }
+    }
+    world.tick = 13;
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, company.id, &Order::recipient);
+    if (waiting_for_recovery) {
+        CHECK(order == world.pending_orders.end());
+        return;
+    }
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->point != Vec3{-133.f, 2.f, 0.f});
+    CHECK(Distance(order->point, SiegeSegmentAimPoint(world, gate)) <
+          Distance(start, SiegeSegmentAimPoint(world, gate)) - 4.f);
+}
