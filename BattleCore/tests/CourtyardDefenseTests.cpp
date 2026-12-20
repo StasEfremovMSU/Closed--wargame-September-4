@@ -59,6 +59,10 @@ TEST_CASE("fortress.courtyard a rear penetration draws the nearest free Palaepap
     const GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
     PlanFortressAssault(world, nav);
     REQUIRE(ReserveOrder(world));
+    const auto points = SiegePotentialDebug(world, SiegePotentialLayer::Defense);
+    CHECK(std::ranges::any_of(points, [&](const auto &point) {
+        return point.kind == SiegePotentialKind::Threat && point.position == invader && point.value == 90.f;
+    }));
     CHECK(ReserveOrder(world)->target_unit == UnitId{2});
     CHECK(Distance(ReserveOrder(world)->point, invader) < 2.f);
     CHECK(std::ranges::find(world.pending_orders, further.id, &Order::recipient) == world.pending_orders.end());

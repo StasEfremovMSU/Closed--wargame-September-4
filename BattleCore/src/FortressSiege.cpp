@@ -827,7 +827,9 @@ void EngageCourtyard(World &world, const RegimentState &regiment) {
         std::ranges::none_of(world.units, [&](const UnitState &unit) {
             return unit.alive && UnitTeam(world, unit) == fort.defending_team &&
                 (InFortressCourtyard(fort, unit.pose.position) ||
-                 (unit.pose.position.z > fort.center.z + .2f && Distance(unit.pose.position, start) < 15.f));
+                 (unit.pose.position.z > fort.center.z + .2f &&
+                  (!fort.castle_town || (std::abs(unit.pose.position.x - fort.center.x) <= fort.half_width + 3.f &&
+                                        std::abs(unit.pose.position.y - fort.center.y) <= fort.half_height + 3.f))));
         })) {
         const auto current = SiegeGroundScore(fort, courts, start);
         for (auto it = courts.rbegin(); it != courts.rend(); ++it) {
@@ -1102,7 +1104,7 @@ bool GroundCourtIntruder(const World &world, const UnitState &unit) {
         !IsSiegeEquipmentCrew(world, unit.id);
 }
 
-void PlanCourtyardDefense(World &world, const std::set<RegimentId> &players, std::set<RegimentId> &responding) {
+auto CourtIntruders(const World &world) {
     const auto &fort = *world.scenario.fortress;
     // Sample occupied ground across the whole enclosure. A company still
     // forming outside can already have men inside. More figures in a file do
@@ -1120,6 +1122,12 @@ void PlanCourtyardDefense(World &world, const std::set<RegimentId> &players, std
         if (!samples.contains(cell) && GroundCourtIntruder(world, unit))
             samples.emplace(cell, &unit);
     }
+    return intruders;
+}
+
+void PlanCourtyardDefense(World &world, const std::set<RegimentId> &players, std::set<RegimentId> &responding) {
+    const auto &fort = *world.scenario.fortress;
+    const auto intruders = CourtIntruders(world);
     const auto post = FortressGateDefensePost(world);
     const bool gate_threatened = post && GateDefenseThreatened(world, *post);
     const auto new_gate_guard = PlanGateDefense(world, players, post, gate_threatened);
@@ -1301,9 +1309,9 @@ void ReinforceSector(World &world, const NavigationService &nav, std::set<Regime
                 company.melee_engaged || company.speed <= 0.f ||
                 company.flight_altitude != FlightAltitude::Ground || SiegeBowRange(world, company) > 0.f)
                 continue;
-            float prior = SiegeGroundScore(fort, posts, start);
+            float prior = SiegeGroundScore(fort, posts, start, SiegePotentialLayer::Defense);
             if (relief)
-                prior = std::max(prior, SiegeGroundScore(fort, posts, company.order->point));
+                prior = std::max(prior, SiegeGroundScore(fort, posts, company.order->point, SiegePotentialLayer::Defense));
             const float gain = post.value - prior - .55f * distance;
             const auto delta = post.position - start;
             const Pose goal{post.position, std::atan2(delta.y, delta.x)};
@@ -2142,17 +2150,14 @@ std::vector<SiegePotentialPoint> AssaultCourts(const MarchFortress &fort) {
 
 // Max rather than sum keeps the saddle between two lanes in a broad breach.
 // A slow decay across open yards gives direction even in an empty fortress.
-float SiegeGroundScore(const MarchFortress &fort, std::span<const SiegePotentialPoint> sources, Vec3 point) {
+float SiegeGroundScore(const MarchFortress &fort, std::span<const SiegePotentialPoint> sources, Vec3 point,
+                       SiegePotentialLayer layer) {
+    const auto enclosure = GroundDefenseCourt(fort, point);
     float score = 0.f;
     for (const auto &source : sources) {
         const bool court = source.kind == SiegePotentialKind::OuterCourt ||
             source.kind == SiegePotentialKind::InnerCourt || source.kind == SiegePotentialKind::CitadelCourt;
-        if (source.kind == SiegePotentialKind::Courtyard)
-            continue; // Enemy labels carry the underlying field value.
-        if (source.kind != SiegePotentialKind::Equipment &&
-            (source.kind != SiegePotentialKind::Breach || source.value == 100.f) &&
-            source.kind != SiegePotentialKind::Entrance &&
-            GroundDefenseCourt(fort, source.position) != GroundDefenseCourt(fort, point))
+        if ((court || layer == SiegePotentialLayer::Defense) && GroundDefenseCourt(fort, source.position) != enclosure)
             continue;
         const float decay = court ? (source.kind == SiegePotentialKind::CitadelCourt ? 1.7f : .65f) : 4.f;
         score = std::max(score, source.value - decay * Distance(point, source.position));
@@ -2169,6 +2174,9 @@ std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &world, SiegePo
     std::vector<SiegePotentialPoint> points;
     if (layer == SiegePotentialLayer::Defense) {
         points = DefensePosts(world);
+        for (const auto &court : CourtIntruders(world))
+            for (const auto &[cell, target] : court)
+                points.push_back({target->pose.position, SiegePotentialKind::Threat, 90.f});
     } else {
         points = SiegePotentialDebug(world, false);
         const auto courts = AssaultCourts(fort);
@@ -2201,14 +2209,17 @@ std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &world, SiegePo
     const auto bounds = world.scenario.field_bounds.value_or(TerrainFieldBounds{180.f, 132.f});
     const int nx = int(std::min(48.f, bounds.half_width_m / pitch));
     const int ny = int(std::min(36.f, bounds.half_height_m / pitch));
-    const auto count = points.size();
-    points.reserve(count + size_t(2 * nx + 1) * size_t(2 * ny + 1));
+    std::vector<SiegePotentialPoint> sources;
+    std::ranges::copy_if(points, std::back_inserter(sources), [](const auto &p) {
+        return p.kind != SiegePotentialKind::Courtyard;
+    });
+    points.reserve(points.size() + size_t(2 * nx + 1) * size_t(2 * ny + 1));
     for (int y = -ny; y <= ny; ++y) {
         for (int x = -nx; x <= nx; ++x) {
             const Vec3 point{float(x) * pitch, float(y) * pitch, fort.center.z};
             if (UnitTerrainLimit(world, point, point, .2f) < 1.f)
                 continue;
-            const auto value = SiegeGroundScore(fort, std::span(points).first(count), point);
+            const auto value = SiegeGroundScore(fort, sources, point, layer);
             points.push_back({point, SiegePotentialKind::Terrain, value, pitch});
         }
     }

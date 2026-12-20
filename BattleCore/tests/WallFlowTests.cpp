@@ -393,4 +393,7 @@ TEST_CASE("fortress.potential an empty Daykan citadel outranks the lower town an
     file.pose.position = start;
     AdvanceCourtyardAssault(world, .05f, nullptr);
     CHECK(Distance(file.pose.position, keep->position) < Distance(start, keep->position));
+    for (unsigned tick = 0; tick < 60; ++tick)
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(Distance(file.pose.position, keep->position) <= .5f);
 }
