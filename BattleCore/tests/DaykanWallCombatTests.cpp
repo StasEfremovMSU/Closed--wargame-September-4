@@ -654,8 +654,8 @@ TEST_CASE("fortress.Daykan rear infantry reinforces a deployed assault crossing"
     }
     SUBCASE("ladder") {
         use_ladder = true;
-        world.siege_equipment = {{.kind = SiegeEquipmentKind::Ladder,
-            .pose = {{-52.45f, -31.f, 0.f}, 0.f}, .phase = SiegeEquipmentPhase::Emplaced,
+        world.siege_equipment = {{.kind = SiegeEquipmentKind::Ladder, .phase = SiegeEquipmentPhase::Emplaced,
+            .pose = {{-52.45f, -31.f, 0.f}, 0.f},
             .outer_landing = landing}};
     }
     const auto &defender = *FindUnit(world, {1});
