@@ -114,7 +114,9 @@ bool Authorized(const World &w, const Command &command) {
         : CanCommandRegiment(w, officer->id, regiment->id);
 }
 
-size_t CrewSize(SiegeEquipmentKind kind) {
+constexpr size_t ClimbingLanes = 2;
+
+size_t MinimumCrew(SiegeEquipmentKind kind) {
     return kind == SiegeEquipmentKind::Ladder ? 2 : 4;
 }
 
@@ -141,13 +143,19 @@ bool FootEquipmentCompany(const World &w, const RegimentState &regiment) {
 
 float GroundSweep(const World &w, Pose from, Pose to, float width);
 float GroundSweep(const World &w, Pose from, Pose to, FormationFootprint footprint);
-std::array<UnitId, 4> FindOuterLadderCrew(const World &w, const RegimentState &regiment,
-                                       const SiegeEquipmentState &ladder);
+
+bool WorkingCarrier(const World &world, UnitId id) {
+    const auto *person = FindUnit(world, id);
+    return person && person->alive && person->control == ControlMode::FormationControlled;
+}
+
+std::array<UnitId, 4> FindLadderCrew(const World &w, const RegimentState &regiment,
+                                  const SiegeEquipmentState &ladder, std::array<UnitId, 4> crew = {});
 
 std::array<UnitId, 4> FindCrew(const World &w, const RegimentState &regiment, const SiegeEquipmentState &equipment,
                               float reach = CrewRange) {
-    if (equipment.outer_landing)
-        return FindOuterLadderCrew(w, regiment, equipment);
+    if (equipment.kind == SiegeEquipmentKind::Ladder)
+        return FindLadderCrew(w, regiment, equipment);
     std::array<UnitId, 4> result{};
     std::vector<std::pair<float, UnitId>> candidates;
     for (const auto id : regiment.units) {
@@ -168,11 +176,15 @@ std::array<UnitId, 4> FindCrew(const World &w, const RegimentState &regiment, co
         candidates.emplace_back(distance, id);
     }
     std::ranges::sort(candidates);
-    const auto count = CrewSize(equipment.kind);
+    const auto count = MinimumCrew(equipment.kind);
     if (candidates.size() >= count)
         for (size_t i = 0; i < count; ++i)
             result[i] = candidates[i].second;
     return result;
+}
+
+size_t AssignedCount(const std::array<UnitId, 4> &crew) {
+    return size_t(std::ranges::count_if(crew, [](UnitId id) { return bool(id); }));
 }
 
 void PickupEvent(World &w, const SiegeEquipmentState &equipment, UnitId source, EventKind kind,
@@ -314,14 +326,14 @@ void AdvancePickup(World &w, SiegeEquipmentState &equipment) {
     if (order->status != OrderStatus::Active && order->status != OrderStatus::Completed)
         return;
 
-    if (AvailableCrewCount(w, *regiment) < CrewSize(equipment.kind)) {
+    if (AvailableCrewCount(w, *regiment) < MinimumCrew(equipment.kind)) {
         fail(FortressPickupFailed);
         return;
     }
     if (Distance(regiment->pose.position, equipment.pose.position) > CrewRange)
         return;
     const auto crew = FindCrew(w, *regiment, equipment);
-    if (!crew.front())
+    if (!AssignedCount(crew))
         return;
 
     // The full formation can stop as soon as the real crew is within unobstructed walking distance.
@@ -468,62 +480,87 @@ Vec3 CrewStation(const World &world, const SiegeEquipmentState &equipment, size_
     const auto right = Right(equipment.pose.yaw);
     const bool ladder = equipment.kind == SiegeEquipmentKind::Ladder;
     const bool lifting = equipment.phase == SiegeEquipmentPhase::Raising;
-    const float row = ladder ? (lifting ? -.45f : (i == 0 ? -LadderCarryRow : LadderCarryRow))
-                             : (i < 2 ? -.75f : .65f);
-    const float side = i % 2 == 0 ? -CrewStationSide : CrewStationSide;
+    // Keep the original diagonal pair in slots 0 and 1 for two-man crews and old saves.
+    const bool rear = i == 0 || i == 3;
+    // Keep room for the rear carrier to reach a climbing lane past the returning front carrier.
+    const float ladder_row = lifting ? (rear ? -1.15f : -.05f) : (rear ? -LadderCarryRow : LadderCarryRow);
+    const float row = ladder ? ladder_row : (i < 2 ? -.75f : .65f);
+    const float spacing = ladder && lifting && !rear ? 1.35f : CrewStationSide;
+    const float side = i % 2 == 0 ? -spacing : spacing;
     return equipment.pose.position + (forward * row + right * side) * (ladder ? 1.f : RamScale(world, equipment));
 }
 
-std::array<UnitId, 4> FindOuterLadderCrew(const World &w, const RegimentState &regiment,
-                                       const SiegeEquipmentState &ladder) {
-    // Either station may be the only reachable one for a nearby soldier.
-    for (const size_t first : {size_t{0}, size_t{1}}) {
-        std::array<UnitId, 4> crew{};
-        for (const size_t slot : {first, 1 - first}) {
-            const auto *carrier = FindUnit(w, ladder.crew[slot]);
-            if (carrier && carrier->alive && carrier->control == ControlMode::FormationControlled) {
-                crew[slot] = carrier->id;
+std::array<UnitId, 4> FindLadderCrew(const World &w, const RegimentState &regiment,
+                                  const SiegeEquipmentState &ladder, std::array<UnitId, 4> crew) {
+    for (auto &id : crew)
+        if (!WorkingCarrier(w, id))
+            id = {};
+
+    // A wall or the pickup radius may leave only one station accessible to a soldier.
+    // Prefer a free candidate, then try to reassign a new recruit. Never shift survivors.
+    std::array<std::vector<std::pair<float, UnitId>>, 4> candidates;
+    for (auto id : regiment.units) {
+        const auto *soldier = FindUnit(w, id);
+        if (!soldier || soldier->pose.position.z != ladder.pose.position.z || !AvailableCrewMember(w, *soldier))
+            continue;
+        for (size_t i = 0; i < crew.size(); ++i) {
+            if (crew[i])
                 continue;
-            }
-            const auto station = CrewStation(w, ladder, slot);
-            std::pair<float, UnitId> nearest{CrewRange, {}};
-            for (const auto id : regiment.units) {
-                const auto *soldier = FindUnit(w, id);
-                if (!soldier || !AvailableCrewMember(w, *soldier) || soldier->speed <= 0.f ||
-                    soldier->pose.position.z != station.z || id == crew[1 - slot])
-                    continue;
-                const std::pair candidate{Distance(soldier->pose.position, station), id};
-                if (candidate < nearest && GroundSweep(w, soldier->pose, {station, ladder.pose.yaw}, .45f) >= .999f)
-                    nearest = candidate;
-            }
-            if (!nearest.second)
-                break;
-            crew[slot] = nearest.second;
+            const auto station = CrewStation(w, ladder, i);
+            const auto distance = Distance(soldier->pose.position, station);
+            if (distance <= CrewRange &&
+                GroundSweep(w, soldier->pose, {station, ladder.pose.yaw}, CrewCollisionWidth) >= .999f)
+                candidates[i].emplace_back(distance, id);
         }
-        if (crew[0] && crew[1])
-            return crew;
     }
-    return {};
+    const auto fill = [&](auto &self, size_t i, unsigned visited) -> bool {
+        visited |= 1u << i;
+        for (const auto &[distance, id] : candidates[i])
+            if (std::ranges::find(crew, id) == crew.end()) {
+                crew[i] = id;
+                return true;
+            }
+        for (const auto &[distance, id] : candidates[i]) {
+            const size_t other = std::ranges::find(crew, id) - crew.begin();
+            if (other < crew.size() && !(visited & (1u << other)) && self(self, other, visited)) {
+                crew[i] = id;
+                return true;
+            }
+        }
+        return false;
+    };
+    for (size_t i = 0; i < crew.size(); ++i)
+        if (!crew[i]) {
+            std::ranges::sort(candidates[i]);
+            fill(fill, i, 0);
+        }
+    if (AssignedCount(crew) < MinimumCrew(ladder.kind))
+        return {};
+    return crew;
+}
+
+bool AtStation(const World &w, const SiegeEquipmentState &equipment, size_t i) {
+    const auto *soldier = FindUnit(w, equipment.crew[i]);
+    return soldier && soldier->alive && soldier->control == ControlMode::FormationControlled &&
+        Distance(soldier->pose.position, CrewStation(w, equipment, i)) <= StationTolerance;
 }
 
 bool CrewAtStations(const World &w, const SiegeEquipmentState &equipment) {
-    for (size_t i = 0; i < CrewSize(equipment.kind); ++i) {
-        const auto *soldier = FindUnit(w, equipment.crew[i]);
-        if (!soldier || !soldier->alive || Distance(soldier->pose.position, CrewStation(w, equipment, i)) > StationTolerance)
-            return false;
-    }
-    return true;
+    size_t ready = 0;
+    for (size_t i = 0; i < equipment.crew.size(); ++i)
+        if (AtStation(w, equipment, i) && ++ready >= MinimumCrew(equipment.kind))
+            return true;
+    return false;
 }
 
 bool CrewIntact(const World &w, const SiegeEquipmentState &equipment) {
-    return std::ranges::all_of(std::span(equipment.crew).first(CrewSize(equipment.kind)), [&](UnitId member) {
-        const auto *soldier = FindUnit(w, member);
-        return soldier && soldier->alive && soldier->control == ControlMode::FormationControlled;
-    });
+    return size_t(std::ranges::count_if(equipment.crew, [&](UnitId member) {
+        return WorkingCarrier(w, member);
+    })) >= MinimumCrew(equipment.kind);
 }
 
 void MoveCrew(World &w, const SiegeEquipmentState &equipment) {
-    for (size_t i = 0; i < CrewSize(equipment.kind); ++i) {
+    for (size_t i = 0; i < equipment.crew.size(); ++i) {
         auto *member = FindUnit(w, equipment.crew[i]);
         if (!member || !member->alive || member->control != ControlMode::FormationControlled)
             continue;
@@ -779,21 +816,16 @@ void FinishRamWithdrawal(World &world, SiegeEquipmentState &ram) {
     ram.withdrawal_target.reset();
 }
 
-bool WorkingRamCarrier(const World &world, UnitId id) {
-    const auto *person = FindUnit(world, id);
-    return person && person->alive && person->control == ControlMode::FormationControlled;
-}
-
 constexpr int MinRollingRamCrew = 2;
 
 bool RefillRamCrew(const World &world, SiegeEquipmentState &ram, const RegimentState &regiment,
                    bool fill_vacancies = false) {
-    auto active = std::ranges::count_if(ram.crew, [&](UnitId id) { return WorkingRamCarrier(world, id); });
+    auto active = std::ranges::count_if(ram.crew, [&](UnitId id) { return WorkingCarrier(world, id); });
     if (active == std::ssize(ram.crew) || (active >= MinRollingRamCrew && !fill_vacancies))
         return true;
     auto replacements = ram.crew;
     for (size_t i = 0; i < replacements.size(); ++i) {
-        if (WorkingRamCarrier(world, replacements[i]))
+        if (WorkingCarrier(world, replacements[i]))
             continue;
         UnitId replacement{};
         const auto station = CrewStation(world, ram, i);
@@ -826,7 +858,7 @@ UnitId StationedRamCarrier(const World &world, const SiegeEquipmentState &ram) {
     int stationed = 0;
     for (size_t i = 0; i < ram.crew.size(); ++i) {
         const auto id = ram.crew[i];
-        if (!WorkingRamCarrier(world, id) ||
+        if (!WorkingCarrier(world, id) ||
             Distance(FindUnit(world, id)->pose.position, CrewStation(world, ram, i)) > StationTolerance)
             continue;
         if (!first)
@@ -839,7 +871,7 @@ UnitId StationedRamCarrier(const World &world, const SiegeEquipmentState &ram) {
 
 bool RollingCrewAtStations(const World &world, const SiegeEquipmentState &ram) {
     for (size_t i = 0; i < ram.crew.size(); ++i)
-        if (WorkingRamCarrier(world, ram.crew[i]) &&
+        if (WorkingCarrier(world, ram.crew[i]) &&
             Distance(FindUnit(world, ram.crew[i])->pose.position, CrewStation(world, ram, i)) > StationTolerance)
             return false;
     return true;
@@ -925,37 +957,40 @@ void AdvanceRamWithdrawal(World &world, SiegeEquipmentState &ram) {
     MoveCrew(world, ram);
 }
 
-bool RefillRaisingLadder(World &w, SiegeEquipmentState &ladder, const RegimentState &regiment) {
-    if (ladder.phase != SiegeEquipmentPhase::Raising || !AutonomousLadder(ladder) ||
-        !SiegeSegmentIntact(w, ladder.siege_segment) || FortressAssaultOrdersOverride(w, regiment))
+bool MaintainLadderCrew(World &w, SiegeEquipmentState &ladder, const RegimentState &regiment) {
+    const bool lost = std::ranges::any_of(ladder.crew, [&](UnitId id) {
+        return id && !WorkingCarrier(w, id);
+    });
+    if (!lost && (w.tick % 20 != 0 || AssignedCount(ladder.crew) == ladder.crew.size()))
+        return true;
+    const auto crew = FindLadderCrew(w, regiment, ladder, ladder.crew);
+    if (!AssignedCount(crew))
         return false;
-    auto replacements = ladder.crew;
-    for (size_t slot = 0; slot < CrewSize(ladder.kind); ++slot) {
-        const auto *carrier = FindUnit(w, ladder.crew[slot]);
-        if (carrier && carrier->alive && carrier->control == ControlMode::FormationControlled)
-            continue;
-        const auto station = CrewStation(w, ladder, slot);
-        float nearest = CrewRange;
-        UnitId reserve;
-        for (const auto id : regiment.units) {
-            const auto *soldier = FindUnit(w, id);
-            if (!soldier || !AvailableCrewMember(w, *soldier) || soldier->speed <= 0.f ||
-                soldier->pose.position.z != station.z || std::ranges::find(replacements, id) != replacements.end())
+    // Relief must reach a post before it can count. A loss above the minimum never restarts lifting.
+    if (ladder.phase == SiegeEquipmentPhase::Raising && !CrewIntact(w, ladder))
+        ladder.phase_started = w.tick;
+    ladder.crew = crew;
+    return true;
+}
+
+void StartClimbing(World &w, SiegeEquipmentState &ladder) {
+    std::array<UnitId, 4> climbers{};
+    for (size_t i = 0; i < ladder.crew.size(); ++i) {
+        if (AtStation(w, ladder, i)) {
+            const size_t side = i % ClimbingLanes;
+            const size_t lane = climbers[side] ? 1 - side : side;
+            if (!climbers[lane]) {
+                climbers[lane] = ladder.crew[i];
                 continue;
-            const auto distance = Distance(soldier->pose.position, station);
-            if (distance < nearest &&
-                GroundSweep(w, soldier->pose, {station, ladder.pose.yaw}, .45f) >= .999f) {
-                nearest = distance;
-                reserve = id;
             }
         }
-        if (!reserve)
-            return false;
-        replacements[slot] = reserve;
+        if (WorkingCarrier(w, ladder.crew[i]))
+            FindUnit(w, ladder.crew[i])->control = ControlMode::Returning;
     }
-    ladder.crew = replacements;
+    ladder.crew = climbers;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
     ladder.phase_started = w.tick;
-    return true;
+    ladder.approach_order = {};
 }
 
 bool EmplacedLadder(const World &w, const SiegeEquipmentState &equipment) {
@@ -1032,7 +1067,7 @@ bool WallLandingHasRoom(const World &w, const FortressBodies &bodies,
     };
     for (const auto &ladder : w.siege_equipment)
         if (EmplacedLadder(w, ladder))
-            for (size_t lane = 0; lane < CrewSize(ladder.kind); ++lane)
+            for (size_t lane = 0; lane < ClimbingLanes; ++lane)
                 reserve(ladder.crew[lane], LadderTop(w, ladder) + LadderLane(ladder, lane));
     const float scale = w.scenario.fortress->wall_half_thickness / .8f;
     for (const auto &tower : w.siege_towers) {
@@ -1181,7 +1216,7 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment, FortressBodi
     const auto &fort = *w.scenario.fortress;
     const auto forward = Forward(equipment.pose.yaw);
     std::optional<LadderMouth> mouth;
-    for (size_t i = 0; i < CrewSize(equipment.kind); ++i) {
+    for (size_t i = 0; i < ClimbingLanes; ++i) {
         auto &slot = equipment.crew[i];
         auto *soldier = FindUnit(w, slot);
         if (!soldier || !soldier->alive || soldier->control == ControlMode::PlayerControlled) {
@@ -1266,7 +1301,7 @@ bool CanRecruitEquipmentCrew(const World &w, const RegimentState &regiment, cons
         }) &&
         !(regiment.order && regiment.order->status == OrderStatus::Active &&
           regiment.order->priority >= EquipmentOrderPriority) &&
-        AvailableCrewCount(w, regiment) >= CrewSize(device.kind) &&
+        AvailableCrewCount(w, regiment) >= MinimumCrew(device.kind) &&
         std::ranges::none_of(w.siege_equipment, [&](const auto &equipment) {
             return equipment.crew_regiment == regiment.id && equipment.phase != SiegeEquipmentPhase::Emplaced;
         }) && FootEquipmentCompany(w, regiment);
@@ -1549,13 +1584,13 @@ void PlanDaykanReserve(World &w, const NavigationService &nav, const std::set<Re
         const bool detached_pickup = ram && distance <= DaykanReserveRamCompanyRange;
         const auto crew = detached_pickup ? FindCrew(w, company, device, DaykanReserveRamCrewRange)
             : distance <= CrewRange ? FindCrew(w, company, device) : std::array<UnitId, 4>{};
-        const auto approach = crew.front() ? std::optional{company.pose}
+        const auto approach = AssignedCount(crew) ? std::optional{company.pose}
             : FindPickupApproach(w, company, device, nav, true, false);
         if (!approach || !OrderEquipmentMovement(w, device, company.id, *approach))
             continue;
         device.crew_regiment = company.id;
         device.siege_segment = target;
-        if (crew.front()) {
+        if (AssignedCount(crew)) {
             const auto order = device.approach_order;
             AssignCrew(w, device, crew, {});
             device.approach_order = order;
@@ -1673,7 +1708,7 @@ void PlanPalaepaphosRam(World &world, const NavigationService &nav, const std::s
     std::ranges::sort(candidates);
     for (const auto &[distance, id] : candidates) {
         const auto &company = *FindRegiment(world, id);
-        if (const auto crew = FindCrew(world, company, ram, DaykanReserveRamCrewRange); crew.front()) {
+        if (const auto crew = FindCrew(world, company, ram, DaykanReserveRamCrewRange); AssignedCount(crew)) {
             ram.crew_regiment = id;
             ram.siege_segment = gate;
             AssignCrew(world, ram, crew, {});
@@ -1722,7 +1757,7 @@ void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
                 const auto *unit = FindUnit(w, id);
                 return unit && unit->alive;
             });
-        for (size_t lane = 0; lane < CrewSize(ladder.kind); ++lane) {
+        for (size_t lane = 0; lane < ClimbingLanes; ++lane) {
             if (const auto *climber = FindUnit(w, ladder.crew[lane]); climber && climber->alive) {
                 if (const auto point = ClearLadderLanding(w, bodies, ladder, lane, *climber,
                                                           mouth, std::nullopt, claims))
@@ -1920,7 +1955,7 @@ void PlanFortressRam(World &w, const NavigationService &nav, const std::set<Regi
         const auto size = Footprint(regiment);
         const float reach = CrewRange + (direct ? .5f * std::hypot(size.width_m, size.depth_m) : 0.f);
         const auto crew = distance <= reach ? FindCrew(w, regiment, ram) : std::array<UnitId, 4>{};
-        if (crew.front()) {
+        if (AssignedCount(crew)) {
             if (!direct && !FindEquipmentEscortApproach(w, nav, regiment, operation, true))
                 continue;
             ram.crew_regiment = id;
@@ -2034,7 +2069,7 @@ static void PlanLadderPlacement(World &w, const NavigationService &nav, const st
         const auto &regiment = *FindRegiment(w, id);
         const auto crew = distance <= CrewRange ? FindCrew(w, regiment, ladder) : std::array<UnitId, 4>{};
         const bool daykan = w.scenario.fortress->castle_town;
-        const auto approach = crew.front() ? std::optional<Pose>{regiment.pose}
+        const auto approach = AssignedCount(crew) ? std::optional<Pose>{regiment.pose}
             : FindPickupApproach(w, regiment, ladder, nav, daykan, !daykan);
         if (!approach)
             continue;
@@ -2044,7 +2079,7 @@ static void PlanLadderPlacement(World &w, const NavigationService &nav, const st
             const auto operation = LadderOperation(w, wall);
             if (!FindEquipmentEscortApproach(w, nav, assembled, operation))
                 continue;
-            if (crew.front()) {
+            if (AssignedCount(crew)) {
                 ladder.crew_regiment = id;
                 ladder.siege_segment = wall;
                 AssignCrew(w, ladder, crew, {});
@@ -2084,7 +2119,7 @@ static void PlanOuterLadderRecovery(World &w, const NavigationService &nav, cons
     for (const auto &[distance, id] : candidates) {
         const auto &regiment = *FindRegiment(w, id);
         const auto crew = FindCrew(w, regiment, ladder);
-        if (crew.front()) {
+        if (AssignedCount(crew)) {
             ladder.crew_regiment = id;
             AssignCrew(w, ladder, crew, {});
             return;
@@ -2566,7 +2601,8 @@ void AdvanceTowerBoarder(World &w, FortressBodies &bodies, SiegeTowerState &towe
         boarder.phase = static_cast<Phase>(static_cast<unsigned>(boarder.phase) + 1);
 }
 
-std::vector<UnitId> IssueDaykanLadder(World &w, const RegimentState &company, Vec3 landing, float start) {
+std::vector<UnitId> IssueDaykanLadder(World &w, const RegimentState &company, Vec3 landing, float start,
+                                      size_t tower_seats = 0) {
     SiegeEquipmentState ladder;
     ladder.kind = SiegeEquipmentKind::Ladder;
     ladder.phase = SiegeEquipmentPhase::Carrying;
@@ -2584,9 +2620,9 @@ std::vector<UnitId> IssueDaykanLadder(World &w, const RegimentState &company, Ve
         if (AvailableCrewMember(w, unit))
             candidates.emplace_back(Distance(unit.pose.position, ladder.pose.position), id);
     }
-    const auto count = CrewSize(ladder.kind);
-    if (candidates.size() < count)
+    if (candidates.size() < MinimumCrew(ladder.kind) + tower_seats)
         return {};
+    const auto count = std::min(ladder.crew.size(), candidates.size() - tower_seats);
     std::ranges::sort(candidates);
     std::vector<UnitId> crew;
     crew.reserve(candidates.size());
@@ -2608,7 +2644,7 @@ void InitializeDaykanDevices(World &w) {
         if (!IsSiegeAttacker(w, regiment.team) || regiment.pose.position.x >= -60.f * scale || regiment.speed <= 0.f ||
             regiment.wall_detachment || std::abs(regiment.pose.position.z) > .18f)
             continue;
-        if (AvailableCrewCount(w, regiment) >= CrewSize(SiegeEquipmentKind::Ladder) && FootEquipmentCompany(w, regiment))
+        if (AvailableCrewCount(w, regiment) >= MinimumCrew(SiegeEquipmentKind::Ladder) && FootEquipmentCompany(w, regiment))
             infantry.push_back(&regiment);
         if (std::ranges::count_if(regiment.units, [&](UnitId id) { return IsEngineArcher(w, *FindUnit(w, id)); }) >= 4)
             bowmen.push_back(&regiment);
@@ -2628,7 +2664,7 @@ void InitializeDaykanDevices(World &w) {
         float nearest = EquipmentRecruitRange;
         for (const auto *regiment : infantry) {
             const auto distance = Distance(regiment->pose.position, ram->pose.position);
-            if (distance < nearest && AvailableCrewCount(w, *regiment) >= CrewSize(SiegeEquipmentKind::Ram)) {
+            if (distance < nearest && AvailableCrewCount(w, *regiment) >= MinimumCrew(SiegeEquipmentKind::Ram)) {
                 nearest = distance;
                 reserve = regiment;
             }
@@ -2646,7 +2682,7 @@ void InitializeDaykanDevices(World &w) {
         const Vec3 ladder_landing = landing + Vec3{0.f, (lane < -20.f ? 5.f : -5.f) * scale, 0.f};
         const RegimentState *company = nullptr;
         std::pair best{true, std::numeric_limits<float>::max()};
-        const auto full_crew = TowerArcherStart + CrewSize(SiegeEquipmentKind::Ladder);
+        const auto full_crew = TowerArcherStart + MinimumCrew(SiegeEquipmentKind::Ladder);
         for (const auto *regiment : infantry) {
             if (carriers.contains(regiment->id))
                 continue;
@@ -2662,11 +2698,12 @@ void InitializeDaykanDevices(World &w) {
         if (!company)
             continue;
         const float start = ladder_start(*company);
-        const auto crew = IssueDaykanLadder(w, *company, ladder_landing, start);
+        const size_t tower_seats = best.first ? 0 : TowerArcherStart;
+        const auto crew = IssueDaykanLadder(w, *company, ladder_landing, start, tower_seats);
         if (crew.empty())
             continue;
         carriers.insert(company->id);
-        if (crew.size() < full_crew || archers_used.size() == bowmen.size())
+        if (!tower_seats)
             continue;
         SiegeTowerState tower;
         tower.pose.position = {start, landing.y, 0.f};
@@ -2691,8 +2728,9 @@ void InitializeDaykanDevices(World &w) {
         if (!bows)
             continue;
         archers_used.insert(bows->id);
+        const auto carriers_assigned = AssignedCount(w.siege_equipment.back().crew);
         for (size_t i = 0; i < TowerArcherStart; ++i)
-            tower.passengers[i] = crew[i + CrewSize(SiegeEquipmentKind::Ladder)];
+            tower.passengers[i] = crew[i + carriers_assigned];
         size_t seat = TowerArcherStart;
         for (const auto id : bows->units)
             if (seat < tower.passengers.size() && IsEngineArcher(w, *FindUnit(w, id)))
@@ -2804,7 +2842,7 @@ void AdvanceDaykanMantlet(World &w, SiegeMantletState &mantlet) {
     if (!regiment && !recruit)
         return;
     for (auto &id : mantlet.pushers)
-        if (!WorkingRamCarrier(w, id))
+        if (!WorkingCarrier(w, id))
             id = {};
     if (regiment && (regiment->fortress_transit || FortressAssaultOrdersOverride(w, *regiment))) {
         ReleaseMantletCrew(w, mantlet);
@@ -3016,7 +3054,7 @@ void InitializeFortressEquipment(World &w) {
     for (const auto &regiment : w.regiments)
         if (regiment.team != fort.defending_team && regiment.pose.position.x < fort.center.x - fort.half_width - fort.wall_half_thickness &&
             (fort.extra_attack_ladders.empty() || std::abs(regiment.pose.position.y - .5f * (gate.min_y + gate.max_y)) <= 16.f) &&
-            AvailableCrewCount(w, regiment) >= CrewSize(SiegeEquipmentKind::Ram) &&
+            AvailableCrewCount(w, regiment) >= MinimumCrew(SiegeEquipmentKind::Ram) &&
             (!lead || regiment.pose.position.x > lead->pose.position.x))
             lead = &regiment;
     if (!lead) {
@@ -3164,9 +3202,11 @@ bool ValidateFortressEquipment(const World &w) {
             (equipment.approach_order && ((!approaching && !escort) ||
                 equipment.approach_order.value >= w.next_order_id)))
             return false;
+        if (active && AssignedCount(equipment.crew) < MinimumCrew(equipment.kind))
+            return false;
         for (size_t i = 0; i < equipment.crew.size(); ++i) {
             const auto id = equipment.crew[i];
-            if ((active || (climbing && id)) && i < CrewSize(equipment.kind)) {
+            if (id && (active || (climbing && i < ClimbingLanes))) {
                 const auto *member = FindUnit(w, id);
                 if (!member || (climbing ? !IsSiegeAttacker(w, UnitTeam(w, *member)) :
                     member->regiment != equipment.crew_regiment) ||
@@ -3231,7 +3271,7 @@ FortressPickupStatus AssessFortressPickup(const World &w, const Command &command
     const auto *regiment = FindRegiment(w, command.regiment);
     const bool retain_crew = equipment->phase == SiegeEquipmentPhase::Carrying &&
         equipment->crew_regiment == command.regiment && CrewIntact(w, *equipment);
-    if (!regiment || (!retain_crew && AvailableCrewCount(w, *regiment) < CrewSize(equipment->kind)))
+    if (!regiment || (!retain_crew && AvailableCrewCount(w, *regiment) < MinimumCrew(equipment->kind)))
         return FortressPickupStatus::NeedInfantry;
     if (std::ranges::any_of(w.siege_equipment, [&](const auto &other) {
         return &other != equipment && other.crew_regiment == regiment->id &&
@@ -3306,7 +3346,7 @@ Status HandleFortressEquipmentCommand(World &w, const Command &command, const Na
             return Status::Ok;
         }
         const auto crew = FindCrew(w, regiment, equipment);
-        if (crew.front() && Distance(regiment.pose.position, equipment.pose.position) <= CrewRange) {
+        if (AssignedCount(crew) && Distance(regiment.pose.position, equipment.pose.position) <= CrewRange) {
             if (autonomous)
                 ParkAutonomousEquipment(w, equipment);
             equipment.crew_regiment = command.regiment;
@@ -3376,16 +3416,8 @@ void AdvanceFortressEquipment(World &w) {
                 AdvanceRamWithdrawal(w, equipment);
             continue;
         }
-        if (equipment.outer_landing && (!regiment || regiment->panic || !CrewIntact(w, equipment))) {
-            equipment.phase = SiegeEquipmentPhase::Carrying;
-            if (regiment && !regiment->panic) {
-                if (const auto crew = FindCrew(w, *regiment, equipment); crew.front()) {
-                    equipment.crew = crew;
-                    equipment.phase_started = w.tick;
-                    MoveCrew(w, equipment);
-                    continue;
-                }
-            }
+        if (equipment.kind == SiegeEquipmentKind::Ladder &&
+            (!regiment || regiment->panic || !MaintainLadderCrew(w, equipment, *regiment))) {
             ParkAutonomousEquipment(w, equipment);
             continue;
         }
@@ -3394,8 +3426,7 @@ void AdvanceFortressEquipment(World &w) {
             equipment.kind == SiegeEquipmentKind::Ram &&
             (equipment.phase == SiegeEquipmentPhase::Striking || AutonomousRam(equipment));
         if (!regiment || regiment->panic || (!CrewIntact(w, equipment) &&
-            !(relief_ram_crew ? RefillRamCrew(w, equipment, *regiment, w.tick % 10 == 0)
-                              : RefillRaisingLadder(w, equipment, *regiment)))) {
+            !(relief_ram_crew && RefillRamCrew(w, equipment, *regiment, w.tick % 10 == 0)))) {
             if (AutonomousRam(equipment) || AutonomousLadder(equipment)) {
                 ParkAutonomousEquipment(w, equipment);
                 continue;
@@ -3435,9 +3466,7 @@ void AdvanceFortressEquipment(World &w) {
                 continue;
             }
             if (w.tick - equipment.phase_started >= SiegeLadderRaiseTicks && CrewAtStations(w, equipment)) {
-                equipment.phase = SiegeEquipmentPhase::Emplaced;
-                equipment.phase_started = w.tick;
-                equipment.approach_order = {};
+                StartClimbing(w, equipment);
                 continue;
             }
         } else {

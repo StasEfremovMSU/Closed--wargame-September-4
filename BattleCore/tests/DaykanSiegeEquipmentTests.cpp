@@ -244,9 +244,9 @@ TEST_CASE("fortress.Daykan replaces fallen ladder carriers while keeping both la
     const FlatNavigationService nav;
     REQUIRE(Step(world, {}, {}, nav));
     const auto &ladder = world.siege_equipment[index];
-    CHECK(ladder.pose == start.pose);
+    CHECK(ladder.pose.position.x > start.pose.position.x);
     REQUIRE(ladder.phase == SiegeEquipmentPhase::Carrying);
-    for (size_t slot = 0; slot < 2; ++slot) {
+    for (size_t slot = 0; slot < ladder.crew.size(); ++slot) {
         const auto *carrier = FindUnit(world, ladder.crew[slot]);
         REQUIRE((carrier && carrier->alive));
         CHECK(std::ranges::find(other_crew, carrier->id) == other_crew.end());
@@ -271,6 +271,92 @@ TEST_CASE("fortress.Daykan replaces fallen ladder carriers while keeping both la
     CHECK(ladder.outer_landing == start.outer_landing);
     CHECK(world.siege_equipment.size() == device_count);
     CHECK(world.siege_equipment[ladders.back()].phase == SiegeEquipmentPhase::Emplaced);
+}
+
+TEST_CASE("fortress.Daykan carriers remain separated during the lift and two can finish it") {
+    auto created = CreateWorld(DaykanSiege(false), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto outer = std::ranges::find_if(world.siege_equipment, [](const auto &device) {
+        return device.outer_landing.has_value();
+    });
+    REQUIRE(outer != world.siege_equipment.end());
+    auto &ladder = *outer;
+    StageLadderRecovery(world, ladder);
+    const auto team = ladder.crew;
+    REQUIRE(std::ranges::count(team, UnitId{}) == 0);
+    const auto step = [&] {
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+    };
+    for (int tick = 0; tick < 50 && ladder.phase == SiegeEquipmentPhase::Carrying; ++tick)
+        step();
+    REQUIRE(ladder.phase == SiegeEquipmentPhase::Raising);
+    const auto started = ladder.phase_started;
+    float minimum_distance = 10.f;
+    while (world.tick - started < SiegeLadderRaiseTicks - 1) {
+        step();
+        for (auto id : team)
+            for (auto other : team)
+                if (id < other)
+                    minimum_distance = std::min(minimum_distance, Distance(FindUnit(world, id)->pose.position,
+                                                                          FindUnit(world, other)->pose.position));
+    }
+    CHECK(minimum_distance > .5f);
+    std::array<size_t, 2> losses{0, 1};
+    SUBCASE("the original diagonal pair falls") {}
+    SUBCASE("only the left carriers remain") { losses = {1, 3}; }
+    SUBCASE("only the right carriers remain") { losses = {0, 2}; }
+    for (auto index : losses)
+        ApplyMagicLethalHit(world, UnitId{1}, *FindUnit(world, team[index]));
+    step();
+    REQUIRE(ladder.phase == SiegeEquipmentPhase::Emplaced);
+    CHECK(ValidateFortressEquipment(world));
+    for (auto id : team)
+        if (FindUnit(world, id)->alive)
+            CHECK(IsSiegeEquipmentCrew(world, id));
+    for (int tick = 0; tick < 160; ++tick)
+        step();
+    for (auto id : team)
+        if (FindUnit(world, id)->alive)
+            CHECK(FindUnit(world, id)->pose.position.z == ladder.outer_landing->z);
+}
+
+TEST_CASE("fortress.Daykan carriers keep their corners until fewer than two can carry") {
+    auto created = CreateWorld(DaykanSiege(false), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto outer = std::ranges::find_if(world.siege_equipment, [](const auto &device) {
+        return device.outer_landing.has_value();
+    });
+    REQUIRE(outer != world.siege_equipment.end());
+    auto &ladder = *outer;
+    const auto team = ladder.crew;
+    REQUIRE(std::ranges::count(team, UnitId{}) == 0);
+    for (const auto id : FindRegiment(world, ladder.crew_regiment)->units)
+        if (!IsSiegeEquipmentCrew(world, id))
+            FindUnit(world, id)->pose.position.x -= 45.f;
+    for (size_t loss = 0; loss < 3; ++loss) {
+        const auto start = ladder.pose;
+        ApplyMagicLethalHit(world, UnitId{1}, *FindUnit(world, team[loss]));
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+        if (loss == 2) {
+            CHECK(ladder.pose == start);
+            CHECK(ladder.phase == SiegeEquipmentPhase::Parked);
+            CHECK_FALSE(IsSiegeEquipmentCrew(world, team.back()));
+            CHECK(FindUnit(world, team.back())->control == ControlMode::Returning);
+        } else {
+            CHECK(ladder.pose.position.x > start.position.x);
+            CHECK(std::ranges::count(ladder.crew, UnitId{}) == loss + 1);
+            CHECK(ValidateFortressEquipment(world));
+            for (size_t i = loss + 1; i < team.size(); ++i)
+                CHECK(ladder.crew[i] == team[i]);
+            auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+            REQUIRE(restored);
+            CHECK(StateHash(restored.value) == StateHash(world));
+        }
+    }
 }
 
 TEST_CASE("fortress.Daykan leaves a dropped ladder in place until an eligible crew returns") {

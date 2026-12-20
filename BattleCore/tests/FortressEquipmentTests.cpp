@@ -90,7 +90,15 @@ TEST_CASE("fortress.attacker claims a ladder with real soldiers and places it at
     claim.regiment = {1};
     claim.unit = attacker->id;
     attacker->pose.position = ladder.pose.position;
+    bool pair = false;
+    SUBCASE("a full crew releases the extra carriers at the wall") {}
+    SUBCASE("only two available infantrymen can still carry and climb") { pair = true; }
+    if (pair)
+        for (auto id : FindRegiment(world, {1})->units)
+            if (id.value > 3)
+                FindUnit(world, id)->pose.position.x -= 45.f;
     REQUIRE(HandleFortressEquipmentCommand(world, claim) == Status::Ok);
+    REQUIRE(std::ranges::count(ladder.crew, UnitId{}) == (pair ? 2 : 0));
     CHECK(ladder.phase == SiegeEquipmentPhase::Carrying);
     CHECK(ladder.crew[0] != attacker->id);
     CHECK(ladder.crew[0]);
@@ -107,6 +115,13 @@ TEST_CASE("fortress.attacker claims a ladder with real soldiers and places it at
     CHECK(ladder.pose.position == original);
     AdvanceEquipment(world, 135);
     CHECK(ladder.pose.position.x > original.x);
+    const auto carriers = ladder.crew;
+    if (!pair) {
+        for (auto id : carriers)
+            for (auto other : carriers)
+                if (id < other)
+                    CHECK(Distance(FindUnit(world, id)->pose.position, FindUnit(world, other)->pose.position) > .8f);
+    }
 
     const float west = fort.center.x - fort.half_width;
     StationForTest(world, ladder, {west - 2.45f, fort.center.y - 7.5f, 0.f});
@@ -116,8 +131,15 @@ TEST_CASE("fortress.attacker claims a ladder with real soldiers and places it at
     REQUIRE(HandleFortressEquipmentCommand(world, operate) == Status::Ok);
     CHECK(ladder.phase == SiegeEquipmentPhase::Raising);
     CHECK_FALSE(FortressLadderDestination(world, attacker->id, true));
-    AdvanceEquipment(world, SiegeLadderRaiseTicks + 25);
-    CHECK(ladder.phase == SiegeEquipmentPhase::Emplaced);
+    for (Tick tick = 0; tick < SiegeLadderRaiseTicks + 25 && ladder.phase == SiegeEquipmentPhase::Raising; ++tick)
+        AdvanceEquipment(world, 1);
+    REQUIRE(ladder.phase == SiegeEquipmentPhase::Emplaced);
+    CHECK(std::ranges::count(ladder.crew, UnitId{}) == 2);
+    for (auto id : carriers)
+        if (id && !IsSiegeEquipmentCrew(world, id))
+            CHECK(FindUnit(world, id)->control == ControlMode::Returning);
+    CHECK(ValidateFortressEquipment(world));
+    AdvanceEquipment(world, 25);
     attacker->pose.position = ladder.pose.position;
     const auto destination = FortressLadderDestination(world, attacker->id, true);
     REQUIRE(destination);
@@ -510,6 +532,55 @@ Scenario RamApproachScenario() {
     scenario.officers.push_back({{1}, {1}, 2, 0, 0, 0, 16.f});
     return scenario;
 }
+}
+
+TEST_CASE("fortress.a carried ladder needs two infantry at their posts even with a replacement on the way") {
+    auto created = CreateWorld(RamApproachScenario(), 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &company = *FindRegiment(world, {1});
+    auto &ladder = world.siege_equipment.front();
+    ladder.pose = company.pose;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command claim;
+    claim.kind = CommandKind::ClaimSiegeEquipment;
+    claim.unit = {1};
+    claim.regiment = company.id;
+    claim.siege_segment = 1;
+    REQUIRE(HandleFortressEquipmentCommand(world, claim) == Status::Ok);
+    const auto team = ladder.crew;
+    REQUIRE(std::ranges::count(team, UnitId{}) == 0);
+    AdvanceEquipment(world, 100);
+    UnitId relief;
+    for (auto id : company.units)
+        if (id != claim.unit && !IsSiegeEquipmentCrew(world, id)) {
+            relief = id;
+            FindUnit(world, id)->pose.position.x -= 45.f;
+        }
+    REQUIRE(relief);
+    company.pose.position.x += 8.f;
+    for (size_t loss = 0; loss < 3; ++loss) {
+        auto &fallen = *FindUnit(world, team[loss]);
+        fallen.alive = false;
+        fallen.health = 0.f;
+        fallen.control = ControlMode::Dead;
+        std::erase(company.units, fallen.id);
+        const auto start = ladder.pose;
+        if (loss == 2)
+            FindUnit(world, relief)->pose.position = start.position - Vec3{5.f, 0.f, 0.f};
+        AdvanceEquipment(world, 1);
+        CHECK(ValidateFortressEquipment(world));
+        if (loss < 2) {
+            CHECK(ladder.pose.position.x > start.position.x);
+            CHECK(SiegeEquipmentTravelLimit(world, company.id) > 0.f);
+        } else {
+            REQUIRE(IsSiegeEquipmentCrew(world, relief));
+            CHECK(ladder.pose == start);
+            CHECK(SiegeEquipmentTravelLimit(world, company.id) == 0.f);
+            AdvanceEquipment(world, 100);
+            CHECK(ladder.pose.position.x > start.position.x);
+        }
+    }
 }
 
 TEST_CASE("fortress.a living reserve replaces a fallen ladder carrier during raising") {
@@ -1104,7 +1175,8 @@ TEST_CASE("fortress.ram right of way still stops for terrain and defenders at th
     CHECK(FindUnit(world, {13})->pose.position == defender);
 }
 
-TEST_CASE("fortress.a player can take over an autonomous ram pickup with another company") {
+namespace {
+Scenario ReliefCompanyScenario() {
     auto scenario = RamApproachScenario();
     const auto &fort = *scenario.fortress;
     const float west = fort.center.x - fort.half_width;
@@ -1120,6 +1192,46 @@ TEST_CASE("fortress.a player can take over an autonomous ram pickup with another
         scenario.units.push_back(soldier);
     }
     scenario.officers.push_back({{2}, {25}, 2, 0, 0, 0, 16.f});
+    return scenario;
+}
+}
+
+TEST_CASE("fortress.a nearby player company taking the ladder supplies its own carriers") {
+    auto made = CreateWorld(ReliefCompanyScenario(), 7);
+    REQUIRE(made);
+    auto &world = made.value;
+    const auto &relief = *FindRegiment(world, {3});
+    REQUIRE(AcquireControl(world, {25}) == Status::Ok);
+    auto &ladder = world.siege_equipment.front();
+    ladder.phase = SiegeEquipmentPhase::Carrying;
+    ladder.crew_regiment = {1};
+    ladder.crew = {{{2}, {3}, {4}, {5}}};
+    ladder.siege_segment = 1;
+    ladder.pose = relief.pose;
+    const auto previous = ladder.crew;
+    for (auto id : previous)
+        FindUnit(world, id)->pose = ladder.pose;
+    REQUIRE(ValidateFortressEquipment(world));
+    Command claim;
+    claim.kind = CommandKind::ClaimSiegeEquipment;
+    claim.unit = {25};
+    claim.regiment = relief.id;
+    claim.siege_segment = 1;
+    REQUIRE(HandleFortressEquipmentCommand(world, claim) == Status::Ok);
+    CHECK(ValidateFortressEquipment(world));
+    for (auto id : previous)
+        CHECK(FindUnit(world, id)->control == ControlMode::Returning);
+    for (auto id : ladder.crew) {
+        REQUIRE(id);
+        CHECK(FindUnit(world, id)->regiment == relief.id);
+        CHECK(FindUnit(world, id)->control == ControlMode::FormationControlled);
+    }
+}
+
+TEST_CASE("fortress.a player can take over an autonomous ram pickup with another company") {
+    auto scenario = ReliefCompanyScenario();
+    const auto &relief = scenario.regiments.back();
+    const auto west = scenario.fortress->center.x - scenario.fortress->half_width;
     auto made = CreateWorld(scenario, 7);
     REQUIRE(made);
     auto &world = made.value;

@@ -1,9 +1,11 @@
 #include "ArmyStaff.h"
 #include "CommandBrainCommon.h"
+#include "FieldCombat.h"
 #include "LocalMelee.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include "battle/command/Services.h"
+#include <map>
 
 namespace battle::command {
 namespace {
@@ -44,14 +46,17 @@ Vec3 BoundStaffPosition(const World &world, Vec3 goal) {
     return goal;
 }
 
-Vec3 StaffHome(const World &world, Pose commander, SupportDuty duty, size_t index) {
-    const Vec3 offset = ArmyStaffStation(commander, duty, index).position - commander.position;
+Vec3 StaffPost(const World &world, Pose commander, Vec3 offset) {
     for (float fraction : {1.f, .75f, .5f, .25f}) {
         const auto home = BoundStaffPosition(world, commander.position + offset * fraction);
         if (Clear(world, home, home))
             return home;
     }
     return BoundStaffPosition(world, commander.position);
+}
+
+Vec3 StaffHome(const World &world, Pose commander, SupportDuty duty, size_t index) {
+    return StaffPost(world, commander, ArmyStaffStation(commander, duty, index).position - commander.position);
 }
 
 PathResult StaffPath(const World &world, const UnitState &rider, Vec3 goal, const NavigationService &navigation) {
@@ -62,6 +67,11 @@ PathResult StaffPath(const World &world, const UnitState &rider, Vec3 goal, cons
             return HillSegmentPassable(*world.scenario.hill, a.position, b.position, rider.troop);
         };
     return navigation.FindPath(request);
+}
+
+void TurnRider(UnitState &rider, float yaw) {
+    const auto turn = std::remainder(yaw - rider.pose.yaw, 2 * Pi);
+    rider.pose.yaw += std::clamp(turn, -.2f, .2f);
 }
 
 bool Ride(World &world, UnitState &rider, Vec3 goal, const NavigationService &navigation, bool face_motion = true) {
@@ -93,11 +103,63 @@ bool Ride(World &world, UnitState &rider, Vec3 goal, const NavigationService &na
         travel = travel * HillUphillSpeedMultiplier(*world.scenario.hill, from, from + travel,
                                                      rider.troop, rider.speed);
     rider.pose.position = from + travel;
-    if (face_motion) {
-        const auto turn = std::remainder(std::atan2(delta.y, delta.x) - rider.pose.yaw, 2 * Pi);
-        rider.pose.yaw += std::clamp(turn, -4.f * dt, 4.f * dt);
-    }
+    if (face_motion)
+        TurnRider(rider, std::atan2(delta.y, delta.x));
     return true;
+}
+
+std::optional<Vec3> NearestThreat(const World &world, const UnitState &general, NodeId army) {
+    const auto &hierarchy = world.command_state->hierarchy;
+    const auto *profile = FindProfile(hierarchy, FindNode(hierarchy, army)->commander);
+    const float range = profile ? profile->command_radius_m.value_or(RegimentSightRange) : RegimentSightRange;
+    const auto origin = general.pose.position;
+    const auto team = UnitTeam(world, general);
+    float best = range * range;
+    std::optional<Vec3> threat;
+    for (const auto &unit : world.units) {
+        const auto point = unit.pose.position;
+        const auto delta = point - origin;
+        const float distance = Dot(delta, delta);
+        if (!unit.alive || distance > best || (threat && distance == best))
+            continue;
+        const auto *company = FindRegiment(world, unit.regiment);
+        if (company ? company->team == team || company->panic : unit.independent_team == team)
+            continue;
+        if (!HasLineOfSight(origin, point, world.scenario.obstacles) || SmokeObscures(world, origin, point) ||
+            (world.scenario.hill && !HillHasLineOfSight(*world.scenario.hill, origin, point)))
+            continue;
+        best = distance;
+        threat = delta;
+    }
+    return threat;
+}
+
+void ScreenGeneral(World &world, const NavigationService &navigation, NodeId army,
+                   std::vector<std::pair<OfficerId, UnitState *>> &guards) {
+    const auto *general = Commander(world, army);
+    if (!general)
+        return;
+    const auto threat = NearestThreat(world, *general, army);
+    const auto post = general->pose;
+    const float yaw = threat ? std::atan2(threat->y, threat->x) : post.yaw;
+    // Keep officer order across turns, closing the gaps left by casualties.
+    std::ranges::sort(guards, {}, &std::pair<OfficerId, UnitState *>::first);
+    for (size_t i = 0; i < guards.size(); ++i) {
+        auto &guard = *guards[i].second;
+        Vec3 goal;
+        if (threat) {
+            const float angle = (float(i) - .5f * float(guards.size() - 1)) * .64f;
+            const float ahead = std::min(2.15f * std::cos(angle), .65f * std::hypot(threat->x, threat->y));
+            const float side = 2.15f * std::sin(angle);
+            goal = StaffPost(world, post, Forward(yaw) * ahead + Right(yaw) * side);
+        } else {
+            goal = StaffHome(world, post, SupportDuty::Bodyguard, i);
+        }
+        const bool at_post = Distance(guard.pose.position, goal) <= .6f;
+        Ride(world, guard, goal, navigation, !at_post);
+        if (at_post)
+            TurnRider(guard, yaw);
+    }
 }
 
 float HeadquartersClearance(const World &world, int32_t team, Vec3 from, Vec3 to) {
@@ -375,11 +437,16 @@ void AdvanceArmyStaff(World &world, const NavigationService &navigation) {
     AdvanceArmyCommanders(world, navigation);
     auto &state = *world.command_state;
     std::vector<StaffRider> riders;
+    std::map<NodeId, std::vector<std::pair<OfficerId, UnitState *>>> guards;
     for (const auto &assignment : state.hierarchy.support) {
         const auto *record = IsArmyStaffDuty(assignment.duty) ? StaffOfficer(world, assignment) : nullptr;
         auto *unit = record ? FindUnit(world, record->unit) : nullptr;
         if (!unit || !unit->alive || unit->control == ControlMode::PlayerControlled)
             continue;
+        if (assignment.duty == SupportDuty::Bodyguard) {
+            guards[assignment.command].emplace_back(record->id, unit);
+            continue;
+        }
         const auto *general = Commander(world, assignment.command);
         std::optional<Vec3> home;
         if (general) {
@@ -391,6 +458,8 @@ void AdvanceArmyStaff(World &world, const NavigationService &navigation) {
         }
         riders.push_back({unit, assignment.command, assignment.duty, home});
     }
+    for (auto &[army, escort] : guards)
+        ScreenGeneral(world, navigation, army, escort);
 
     std::vector<MessageEnvelope *> waiting;
     const auto advance = [&](MessageEnvelope &message, StaffRider &rider) {

@@ -56,7 +56,14 @@ TEST_CASE("fortress.equipment_small Daykan crews take ladders when no formation 
     for (const auto &ladder : equipment) {
         CHECK(ladder.outer_landing.has_value());
         CHECK(ladder.phase == SiegeEquipmentPhase::Carrying);
+        CHECK(std::ranges::count(ladder.crew, UnitId{}) == 2);
     }
+    for (int tick = 0; tick < 600; ++tick) {
+        ++created.value.tick;
+        AdvanceFortressEquipment(created.value);
+    }
+    for (const auto &ladder : equipment)
+        CHECK(ladder.phase == SiegeEquipmentPhase::Emplaced);
 }
 
 TEST_CASE("fortress.equipment_ram replacement marches to an abandoned ram before resuming the assault") {
@@ -357,7 +364,7 @@ TEST_CASE("fortress.equipment_ladders Daykan issues six exterior ladders to sepa
     ++world.tick;
     AdvanceFortressEquipment(world);
     REQUIRE(ladder.phase == SiegeEquipmentPhase::Carrying);
-    CHECK(ladder.pose == pickup_pose);
+    CHECK(ladder.pose.position.x > pickup_pose.position.x);
     CHECK(ladder.crew[0] != casualty.id);
     CHECK(ladder.crew[1] == original_crew[1]);
     REQUIRE(ladder.crew[0]);

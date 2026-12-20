@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "JsonBindings.h"
+#include "../src/ArmyStaff.h"
 #include "battle/Control.h"
 #include "battle/Snapshot.h"
 #include "doctest.h"
@@ -634,6 +635,88 @@ TEST_CASE("runtime.staff_guard_follows_the_general") {
         REQUIRE(Step(world, {}, {}, navigation));
     CHECK(Distance(FindUnit(world, {24})->pose.position, start) > 5.f);
     CHECK(Distance(FindUnit(world, {24})->pose.position, general->pose.position) < 3.f);
+}
+
+TEST_CASE("runtime.staff_bodyguards_screen_the_nearest_visible_threat_without_moving_the_standard_or_aides") {
+    auto scenario = StaffBattle(true, false, true);
+    for (uint64_t id = 25; id <= 28; ++id) {
+        auto staff = scenario.units.back();
+        staff.id = {id};
+        const auto duty = id == 28 ? c::SupportDuty::StandardBearer : c::SupportDuty::Bodyguard;
+        scenario.units.push_back(staff);
+        scenario.officers.push_back({{id}, {id}, c::ArmyStaffOfficerRole});
+        scenario.command_setup->hierarchy.support.push_back({{id}, {1}, duty});
+    }
+    auto enemy = scenario.units[1];
+    enemy.id = {29};
+    scenario.units.push_back(enemy);
+    auto created = CreateWorld(scenario, 17);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &general = *FindUnit(world, {20});
+    auto &nearby = *FindUnit(world, enemy.id);
+    nearby.pose.position = general.pose.position + Vec3{0.f, 8.f, 0.f};
+    const FlatNavigationService nav;
+    const auto ride = [&](int ticks) {
+        for (int tick = 0; tick < ticks; ++tick) {
+            ++world.tick;
+            c::AdvanceArmyStaff(world, nav);
+        }
+    };
+    const auto check_screen = [&](Vec3 direction, uint64_t first = 24) {
+        for (uint64_t i = first; i <= 27; ++i) {
+            const auto pose = FindUnit(world, {i})->pose;
+            CHECK(Dot(pose.position - general.pose.position, direction) > .5f);
+            CHECK(Distance(pose.position, general.pose.position) < 3.f);
+            CHECK(Dot(Forward(pose.yaw), direction) > .95f);
+            for (auto j = first; j < i; ++j)
+                CHECK(Distance(pose.position, FindUnit(world, {j})->pose.position) > .75f);
+        }
+        CHECK(Distance(FindUnit(world, {23})->pose.position, general.pose.position + Vec3{-2.5f,-1.2f,0.f}) < .1f);
+        CHECK(Distance(FindUnit(world, {28})->pose.position, general.pose.position + Vec3{-1.3f,2.1f,0.f}) < .1f);
+    };
+    ride(40);
+    check_screen({0.f, 1.f, 0.f});
+    const auto still = FindUnit(world, {24})->pose;
+    ride(5);
+    CHECK(FindUnit(world, {24})->pose == still);
+    SUBCASE("a flank change and losses leave the remaining guards in front") {
+        auto &lost = *FindUnit(world, {24});
+        lost.alive = false;
+        lost.control = ControlMode::Dead;
+        auto &detached = *FindUnit(world, {25});
+        detached.control = ControlMode::PlayerControlled;
+        const auto held = detached.pose;
+        nearby.pose.position = general.pose.position - Vec3{8.f, 0.f, 0.f};
+        const auto before = FindUnit(world, {26})->pose;
+        ride(1);
+        const auto after = FindUnit(world, {26})->pose;
+        CHECK(Distance(after.position, before.position) <= .601f);
+        CHECK(std::abs(after.yaw - before.yaw) <= .201f);
+        for (int i = 0; i < 40; ++i) {
+            general.pose.position.x -= .05f;
+            ride(1);
+        }
+        CHECK(detached.pose == held);
+        check_screen({-1.f, 0.f, 0.f}, 26);
+    }
+    SUBCASE("smoke hides the closest rider and a barrier hides the other") {
+        world.smoke.push_back({general.pose.position + Vec3{0.f, 5.f, 0.f}, 1.f, world.tick + 100});
+        ride(40);
+        check_screen({1.f, 0.f, 0.f});
+        world.scenario.obstacles.push_back({-6.f, -1.f, -4.f, 1.f});
+        ride(40);
+        CHECK(FindUnit(world, {26})->pose.position.x < general.pose.position.x);
+    }
+    SUBCASE("the screen relaxes when the enemy routs and reforms when it rallies") {
+        auto &opponent = *FindRegiment(world, {2});
+        opponent.panic = true;
+        ride(40);
+        CHECK(FindUnit(world, {26})->pose.position.x < general.pose.position.x);
+        opponent.panic = false;
+        ride(40);
+        check_screen({0.f, 1.f, 0.f});
+    }
 }
 
 TEST_CASE("runtime.staff_guard_can_die_from_ordinary_ball_damage_without_immunizing_the_general") {
