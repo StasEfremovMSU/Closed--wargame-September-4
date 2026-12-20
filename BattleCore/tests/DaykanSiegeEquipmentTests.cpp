@@ -175,7 +175,6 @@ TEST_CASE("fortress.Daykan supplied rear bows bypass their occupied staging stat
     blocker.regiment = screen.id;
     blocker.pose = screen.pose;
     blocker.speed = 0.f;
-    blocker.archer = false;
     scenario.units.push_back(blocker);
 
     auto created = CreateWorld(scenario, 8513);
