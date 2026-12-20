@@ -1283,14 +1283,13 @@ void ReinforceSector(World &world, const NavigationService &nav, std::set<Regime
         float gain;
     };
     std::vector<Candidate> candidates;
-    unsigned probes = 3;
     // One free company per review. Prefer a quiet source sector, without
     // recalling gate guards, active interceptors or a higher-priority relief.
     for (const auto &post : posts) {
         if (post.value < 40.f)
             break;
         const auto court = GroundDefenseCourt(fort, post.position);
-        candidates.clear();
+        const size_t first = candidates.size();
         bool covered = false;
         for (const auto &company : world.regiments) {
             const auto start = company.pose.position;
@@ -1320,26 +1319,29 @@ void ReinforceSector(World &world, const NavigationService &nav, std::set<Regime
                 candidates.push_back({&company, goal, gain});
         }
         if (covered)
+            candidates.resize(first);
+        else
+            std::ranges::stable_sort(std::span(candidates).subspan(first), std::greater{}, &Candidate::gain);
+    }
+    // Preserve post priority and the two best probes. Rotate the last one so
+    // blocked routes cannot permanently starve later posts or farther reserves.
+    for (size_t i = 0; i < std::min<size_t>(3, candidates.size()); ++i) {
+        const auto index = i < 2 ? i : 2 + (world.tick / 20) % (candidates.size() - 2);
+        const auto &candidate = candidates[index];
+        const auto &reserve = *candidate.company;
+        if (FindFormationRoute(nav, world, reserve, candidate.destination).status != Status::Ok)
             continue;
-        std::ranges::stable_sort(candidates, std::greater{}, &Candidate::gain);
-        for (const auto &[reserve, destination, gain] : candidates) {
-            if (!probes)
-                return;
-            --probes;
-            if (FindFormationRoute(nav, world, *reserve, destination).status != Status::Ok)
-                continue;
-            Order order;
-            order.recipient = reserve->id;
-            order.type = OrderType::MoveTo;
-            order.priority = SiegeAssaultPriority;
-            order.point = destination.position;
-            order.facing = destination.yaw;
-            order.pace = MovementPace::Run;
-            order.created_tick = order.delivery_tick = world.tick;
-            if (SubmitOrder(world, order) == Status::Ok)
-                protected_regiments.insert(reserve->id);
-            return;
-        }
+        Order order;
+        order.recipient = reserve.id;
+        order.type = OrderType::MoveTo;
+        order.priority = SiegeAssaultPriority;
+        order.point = candidate.destination.position;
+        order.facing = candidate.destination.yaw;
+        order.pace = MovementPace::Run;
+        order.created_tick = order.delivery_tick = world.tick;
+        if (SubmitOrder(world, order) == Status::Ok)
+            protected_regiments.insert(reserve.id);
+        return;
     }
 }
 
@@ -2221,7 +2223,9 @@ std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &world, SiegePo
             if (UnitTerrainLimit(world, point, point, .2f) < 1.f)
                 continue;
             const auto value = SiegeGroundScore(fort, sources, point, layer);
-            points.push_back({point, SiegePotentialKind::Terrain, value, pitch});
+            const auto court = GroundDefenseCourt(fort, point);
+            const uint8_t enclosure = !court ? 0 : *court == DefenseCourt::Outer ? 1 : 2;
+            points.push_back({point, SiegePotentialKind::Terrain, value, pitch, enclosure});
         }
     }
     return points;

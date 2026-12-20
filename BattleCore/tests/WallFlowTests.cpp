@@ -366,6 +366,10 @@ TEST_CASE("fortress.potential an empty Daykan citadel outranks the lower town an
     REQUIRE(keep != points.end());
     const auto inner = std::ranges::find(points, SiegePotentialKind::InnerCourt, &SiegePotentialPoint::kind);
     REQUIRE(inner != points.end());
+    for (unsigned enclosure = 0; enclosure < 3; ++enclosure)
+        CHECK(std::ranges::any_of(points, [&](const auto &p) {
+            return p.kind == SiegePotentialKind::Terrain && p.enclosure == enclosure;
+        }));
     CHECK(keep->value == 100.f);
     CHECK(keep->value > inner->value);
     CHECK(inner->value > outer->value);

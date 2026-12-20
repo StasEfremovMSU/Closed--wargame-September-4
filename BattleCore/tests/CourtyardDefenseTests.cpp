@@ -163,3 +163,43 @@ TEST_CASE("fortress.potential an open gate draws an idle reserve even before con
     REQUIRE(ReserveOrder(world));
     CHECK(ReserveOrder(world)->point == post->position);
 }
+
+TEST_CASE("fortress.potential bounded probes eventually reach a fourth free reserve") {
+    struct Screen : NavigationService {
+        mutable unsigned calls{};
+        PathResult FindPath(const PathRequest &request) const override {
+            ++calls;
+            if (request.start.position.y < 5.f)
+                return {Status::Conflict, {}};
+            return {Status::Ok, {{request.goal, request.arrival_yaw.value_or(0.f)}}};
+        }
+    } nav;
+    const auto fort = MarchFortressLayout({360, 260}, MarchTerrain::AntiqueFortress);
+    auto scenario = CourtPenetration(MarchTerrain::AntiqueFortress, fort.center, {-80.f, 0.f, 0.f});
+    for (uint64_t id = 3; id <= 5; ++id) {
+        auto reserve = scenario.regiments.front();
+        reserve.id = {id};
+        reserve.pose.position.y = float(id - 2) * 2.f;
+        scenario.regiments.push_back(reserve);
+        auto unit = scenario.units.front();
+        unit.id = {id};
+        unit.regiment = reserve.id;
+        unit.pose = reserve.pose;
+        scenario.units.push_back(unit);
+    }
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    FindRegiment(world, {2})->order = Order{.recipient = {2}, .type = OrderType::Hold,
+        .priority = PlayerOrderPriority, .status = OrderStatus::Active};
+    world.tick = 0;
+    PlanFortressAssault(world, nav);
+    CHECK(nav.calls == 3);
+    CHECK(std::ranges::find(world.pending_orders, RegimentId{5}, &Order::recipient) == world.pending_orders.end());
+    nav.calls = 0;
+    world.tick = 20;
+    PlanFortressAssault(world, nav);
+    CHECK(nav.calls == 3);
+    CHECK(std::ranges::find(world.pending_orders, RegimentId{5}, &Order::recipient) != world.pending_orders.end());
+}

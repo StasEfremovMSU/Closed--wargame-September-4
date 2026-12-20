@@ -36,6 +36,7 @@ struct SiegePotentialPoint {
     SiegePotentialKind kind;
     float value;
     float spacing{};
+    uint8_t enclosure{}; // Terrain samples only. 0 outside, 1 outer, 2 inner.
 };
 // Ground values range from 0 to 100. Only terrain samples have nonzero spacing.
 // Rampart values are ranks, with 1 the highest priority.
