@@ -2061,6 +2061,10 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         regiment.order->id == transit.order && regiment.order->priority != SiegeAssaultPriority;
     const bool outer_gate = world.scenario.siege_segments[transit.segment - 1].kind == SiegeSegmentKind::OuterGate;
     const bool close_files = inward_assault || outer_gate;
+    const bool yield_to_ram = daykan_passage && outer_gate && axis.x > .99f &&
+        std::ranges::any_of(world.siege_equipment, [](const auto &equipment) {
+            return equipment.kind == SiegeEquipmentKind::Ram && equipment.phase == SiegeEquipmentPhase::Carrying;
+        });
     const auto court = (axis.x > .99f || (axis.x < -.99f && FortressOuterGateSegment(world))) &&
         transit.segment == FortressGateSegment(world)
         ? ActivePalaepaphosCourt(*world.scenario.fortress, world.scenario.obstacles) : std::nullopt;
@@ -2291,6 +2295,10 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         // release its files as soon as they leave the gate, to form under fire.
         cleared = cleared && crossed && (!finish_at_posts || Distance(from, station) <= .15f);
         unit.slot = {target, transit.destination.yaw};
+        // Keep the queued file assignment, but do not step back under the reserve ram
+        // immediately after its crew has made the infantry yield at the west gate.
+        if (yield_to_ram && !crossed)
+            target = FortressRamClearanceGoal(world, regiment, unit, target);
         if (contact && contact->HoldForWindup(unit))
             continue;
         const float speed = RankRefillSpeed(unit, pace, fatigue, regiment.disordered,

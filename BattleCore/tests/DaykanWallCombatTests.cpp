@@ -375,6 +375,35 @@ TEST_CASE("fortress.Daykan infantry uses a practicable open gate while queued at
     CHECK(through_gate);
 }
 
+TEST_CASE("fortress.Daykan the west gate queue yields to the moving reserve ram and then resumes") {
+    auto scenario = DaykanWall({8.f, -11.f, 0.f});
+    auto &attack = scenario.regiments.back();
+    attack.formation = {1, 1.1f, .25f};
+    attack.speed = 4.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_towers.clear();
+    const auto outer = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, outer, {2}, SiegeGateHits));
+    world.siege_equipment = {{.kind = SiegeEquipmentKind::Ram, .phase = SiegeEquipmentPhase::Carrying,
+        .pose = {{-51.5f, -20.f, 0.f}, 0.f}, .siege_segment = FortressGateSegment(world)}};
+    auto &company = *FindRegiment(world, {2});
+    company.fortress_transit = FortressTransit{.segment = outer, .entry = {-52.76f, -20.f, 0.f},
+        .exit = {-47.24f, -20.f, 0.f}, .destination = {{-42.f, -20.f, 0.f}, 0.f}};
+    auto &soldier = *FindUnit(world, {2});
+    soldier.pose.position = {-52.78f, -20.59f, 0.f};
+    for (unsigned tick = 0; tick < 15; ++tick)
+        AdvanceFormations(world, .05f);
+    CHECK(soldier.pose.position.y < -21.5f);
+    REQUIRE(company.fortress_transit);
+    world.siege_equipment.clear();
+    for (unsigned tick = 0; tick < 150 && company.fortress_transit; ++tick)
+        AdvanceFormations(world, .05f);
+    CHECK_FALSE(company.fortress_transit);
+    CHECK(soldier.pose.position.x > -48.f);
+}
+
 TEST_CASE("fortress.Daykan a full infantry company enters the ward beside the gate axis") {
     auto scenario = DaykanWall({8.f, -11.f, 0.f});
     auto &attacker = scenario.regiments.back();
