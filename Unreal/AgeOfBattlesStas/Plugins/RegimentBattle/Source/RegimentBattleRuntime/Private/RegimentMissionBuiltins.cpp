@@ -250,7 +250,15 @@ void DeployDaykanAssault(FMissionPreset& Preset)
 {
     // Each original entry is a weight in the 10,000-figure deployment. Split the weights,
     // keeping odd soldiers with the first file. Both halves stay in the same assault lane.
-    constexpr int32 Companies = 24;
+    // Pair centres in the four assault ranks. Keep the two battery lanes clear between
+    // the reserves and leave space around the centre road for the ram and its relief crew.
+    constexpr battle::Vec3 Centres[] = {
+        {-68,-20}, {-77,-55}, {-75,18}, {-88,-87}, {-88,52}, {-86,-20},
+        {-105,-26}, {-91,-3}, {-102,-55}, {-102,18}, {-81,-117}, {-77,85},
+        {-125,-87}, {-129,-57}, {-131,-23}, {-128,17}, {-132,50}, {-128,85},
+        {-157,-104}, {-157,-68}, {-157,-31}, {-157,-4}, {-157,32}, {-162,70}
+    };
+    constexpr int32 Companies = UE_ARRAY_COUNT(Centres);
     static_assert(Companies * 2 + 2 <= MissionMaxRegimentsPerTeam);
     for (int32 Slot = 0; Slot < Companies; ++Slot)
     {
@@ -262,11 +270,14 @@ void DeployDaykanAssault(FMissionPreset& Preset)
             Second.*Role /= 2;
             First.*Role -= Second.*Role;
         }
+        // Scale both dimensions by sqrt(1/2). Halving only the frontage creates deep
+        // columns that cannot turn between the approaching towers and their escorts.
+        First.FormationFiles = Second.FormationFiles = FMath::RoundToInt(First.FormationFiles * .707107f);
         const float Spacing = First.Archers ? 1.8f : 1.1f;
-        Second.FormationFiles = First.FormationFiles / 2;
-        First.FormationFiles -= Second.FormationFiles;
-        *First.StartY -= .5f * Spacing * Second.FormationFiles;
-        *Second.StartY += .5f * Spacing * First.FormationFiles;
+        const float Offset = .5f * Spacing * (First.FormationFiles + 1);
+        First.StartX = Second.StartX = Centres[Slot].x;
+        First.StartY = Centres[Slot].y - Offset;
+        Second.StartY = Centres[Slot].y + Offset;
     }
 
     // Captured royal engines fire over the outer rampart at the west wall of the citadel.
@@ -278,8 +289,8 @@ void DeployDaykanAssault(FMissionPreset& Preset)
     Preset.Briefing += LOCTEXT("DaykanBatteries",
         "\n\nУ Легиона две трофейные катапульты. Каждая может выпустить 12 камней по западной стене цитадели. "
         "Прикройте возможные проломы.").ToString();
-    Place(Preset, MissionRosterIndex(1, 2 * Companies), Battery.Clamped(), -61.f, -33.f, 1);
-    Place(Preset, MissionRosterIndex(1, 2 * Companies + 1), Battery.Clamped(), -61.f, -6.f, 3);
+    Place(Preset, MissionRosterIndex(1, 2 * Companies), Battery.Clamped(), -123.f, -40.f, 1);
+    Place(Preset, MissionRosterIndex(1, 2 * Companies + 1), Battery.Clamped(), -123.f, -7.f, 3);
 }
 
 struct FHistoricalPreset

@@ -109,6 +109,8 @@ bool FRegimentChronicleSiegeTest::RunTest(const FString&)
                     continue;
                 ++Batteries;
                 TestEqual(TEXT("Each captured catapult has twelve stones"), Gun.ammunition_remaining, 12u);
+                TestTrue(TEXT("Both batteries deploy beyond bow range of the outer curtain"),
+                    Gun.pose.position.x <= -115.f);
                 bool bWallInRange = false;
                 for (uint32 Segment = 1; Segment <= World.siege_segments.size(); ++Segment)
                 {

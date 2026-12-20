@@ -1978,6 +1978,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.speed = Troop.Speed;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
+            if (Unit.platform == battle::BattlePlatform::Catapult && Preset.HistoricalIdentity == MissionDaykanId)
+                Unit.weapon.range = battle::CastleTownCatapultRange;
             Unit.d20 = Troop.D20;
             if (Roster[Slot].InfantryProfile == TEXT("berserker_dual_axes"))
                 Unit.equipment.push_back(battle::PairedAxesEquipmentId);
