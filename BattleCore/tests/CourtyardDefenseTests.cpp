@@ -118,3 +118,23 @@ TEST_CASE("fortress.courtyard reserve stays put for ineligible intrusions or whe
         return order.recipient == RegimentId{1} && order.type == OrderType::MoveTo;
     }));
 }
+
+TEST_CASE("fortress.potential a quiet reserve reinforces a threatened intact curtain from the inside") {
+    const auto fort = MarchFortressLayout({360, 260}, MarchTerrain::Palaepaphos);
+    const Vec3 reserve = fort.center + Vec3{1.f, -9.f, 0.f};
+    const Vec3 enemy = fort.center + Vec3{fort.half_width + 3.f, -9.f, 0.f};
+    auto built = CreateWorld(CourtPenetration(MarchTerrain::Palaepaphos, reserve, enemy), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const auto points = SiegePotentialDebug(world, SiegePotentialLayer::Defense);
+    const auto threat = std::ranges::find(points, SiegePotentialKind::Threat, &SiegePotentialPoint::kind);
+    REQUIRE(threat != points.end());
+    CHECK(threat->position.x < fort.center.x + fort.half_width);
+    CHECK(threat->value > 40.f);
+    CHECK(world.pending_orders.empty());
+    FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    REQUIRE(ReserveOrder(world));
+    CHECK(ReserveOrder(world)->type == OrderType::MoveTo);
+    CHECK(Distance(ReserveOrder(world)->point, threat->position) < 4.f);
+}

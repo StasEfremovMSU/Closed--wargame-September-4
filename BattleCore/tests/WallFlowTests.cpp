@@ -353,3 +353,27 @@ TEST_CASE("fortress.potential rampart debug exposes target position and its prio
     CHECK(archer->position == bow_post);
     CHECK(ballista->value < archer->value);
 }
+ 
+TEST_CASE("fortress.potential an empty Daykan citadel outranks the lower town and draws autonomous files") {
+    const Vec3 start{12.f, -13.f, 0.f};
+    auto built = CreateWorld(WallFlow(MarchTerrain::EasternDaykan, start, {-70.f, -20.f, 0.f}), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const auto points = SiegePotentialDebug(world, SiegePotentialLayer::Attack);
+    const auto outer = std::ranges::find(points, SiegePotentialKind::OuterCourt, &SiegePotentialPoint::kind);
+    const auto keep = std::ranges::find(points, SiegePotentialKind::CitadelCourt, &SiegePotentialPoint::kind);
+    REQUIRE(outer != points.end());
+    REQUIRE(keep != points.end());
+    CHECK(keep->value > outer->value);
+    CHECK(std::ranges::all_of(points, [](const auto &p) { return p.value >= 0.f && p.value <= 100.f; }));
+    CHECK(std::ranges::any_of(points, [](const auto &p) {
+        return p.kind == SiegePotentialKind::Terrain && p.spacing >= 3.f && p.spacing <= 5.f;
+    }));
+    auto &company = *FindRegiment(world, {2});
+    company.order = Order{.recipient = {2}, .type = OrderType::HoldLine, .priority = SiegeAssaultPriority,
+                          .point = start, .status = OrderStatus::Active};
+    auto &file = *FindUnit(world, {2});
+    file.pose.position = start;
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(Distance(file.pose.position, keep->position) < Distance(start, keep->position));
+}
