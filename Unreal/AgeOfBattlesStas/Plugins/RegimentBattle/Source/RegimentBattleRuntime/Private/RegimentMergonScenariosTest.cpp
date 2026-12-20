@@ -309,6 +309,8 @@ bool FRegimentGoldenLionGateTraversalTest::RunTest(const FString&)
 
     const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
     constexpr float StepSeconds = float(FRegimentBattlePlayback::StepSeconds);
+    // The road movement bonus adds five centimetres per walking step.
+    constexpr float WaypointTolerance = .075f;
     const auto WalkTo = [&](battle::Vec3 Destination)
     {
         battle::Command Move;
@@ -320,7 +322,7 @@ bool FRegimentGoldenLionGateTraversalTest::RunTest(const FString&)
             const auto From = Hero->pose.position;
             const auto Delta = Destination - From;
             const float Distance = battle::Length(Delta);
-            if (Distance < .04f)
+            if (Distance < WaypointTolerance)
                 return true;
             const float Speed = FMath::Min(2.f, Distance / StepSeconds);
             Move.velocity = Delta * (Speed / Distance);
