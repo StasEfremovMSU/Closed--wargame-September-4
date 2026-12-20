@@ -480,6 +480,9 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         Tick Sampled = 0, StallStart = 0;
         TMap<uint64, FGateSample> Previous;
         TSet<uint64> Entrants;
+        TSet<uint64> MarkedUnits, ClearedUnits;
+        Tick FirstMarked = 0, LastCleared = 0;
+        int32 Marks = 0, Clears = 0;
         int32 Crossings = 0, PeakQueue = 0, PeakStagnant = 0;
         int32 PeakMelee = 0, PeakScreened = 0, PeakUnscreened = 0;
         std::vector<std::pair<Tick, Tick>> Stalls;
@@ -1033,6 +1036,29 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         if (bGateOpened || World.tick % GateSamplePeriod == 0 || World.tick == Deadline ||
             World.outcome != BattleOutcome::Running)
             SampleGates();
+        for (const auto& Jam : World.gate_jams)
+        {
+            const bool bMarked = Jam.marked_tick == World.tick;
+            const bool bCleared = Jam.cleared_tick == World.tick;
+            if (!bMarked && !bCleared)
+                continue;
+            const auto Gate = std::ranges::find(GateProgress, Jam.segment, &FGateProgress::Segment);
+            if (Gate == GateProgress.end())
+                continue;
+            if (bMarked)
+            {
+                if (!Gate->FirstMarked)
+                    Gate->FirstMarked = World.tick;
+                ++Gate->Marks;
+                Gate->MarkedUnits.Add(Jam.unit.value);
+            }
+            if (bCleared)
+            {
+                Gate->LastCleared = World.tick;
+                ++Gate->Clears;
+                Gate->ClearedUnits.Add(Jam.unit.value);
+            }
+        }
 
         for (size_t Index = 0; Index < Tracks.size(); ++Index)
         {
@@ -1094,6 +1120,10 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             Gate.Segment, Gate.Center.x, Gate.Center.y, Gate.Opened, Gate.Crossings, Gate.Entrants.Num(),
             Gate.FirstCrossing, Gate.LastCrossing, Gate.PeakQueue, Gate.PeakStagnant, Gate.PeakMelee,
             Gate.PeakScreened, Gate.PeakUnscreened, Longest, Intervals.IsEmpty() ? TEXT("-") : *Intervals));
+        AddInfo(FString::Printf(
+            TEXT("Daykan gate %u watchdog markEpisodes=%d markedSoldiers=%d firstMark=%llu successfulMoves=%d movedSoldiers=%d lastMove=%llu"),
+            Gate.Segment, Gate.Marks, Gate.MarkedUnits.Num(), Gate.FirstMarked,
+            Gate.Clears, Gate.ClearedUnits.Num(), Gate.LastCleared));
     }
 
     AddInfo(FString::Printf(
