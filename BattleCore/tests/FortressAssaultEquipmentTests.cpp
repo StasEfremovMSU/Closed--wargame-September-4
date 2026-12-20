@@ -720,6 +720,7 @@ TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a sh
                           .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
     auto &company = *FindRegiment(world, {3});
     company.siege_assault_release = 0;
+    Tick plan_tick = 13;
     bool waiting_for_recovery = false;
     SUBCASE("ordinary Hold at a fully screened forward lane") {
         company.order = Order{.recipient = company.id, .type = OrderType::Hold,
@@ -738,8 +739,20 @@ TEST_CASE("fortress.equipment_reinforcements a blocked Daykan reserve finds a sh
             company.march_lane->recovery_attempts = 0;
             waiting_for_recovery = true;
         }
+        SUBCASE("an allied march has not cleared the lane") {
+            blocker.order->type = OrderType::MoveTo;
+            blocker.order->point = {-140.f, 2.f, 0.f};
+            blocker.route = {{blocker.order->point, 0.f}};
+            company.march_lane->recovery_attempts = 0;
+            company.march_lane->yield_to = blocker.id;
+            plan_tick = 213;
+            SUBCASE("brief wait when the orders first cross") {
+                plan_tick = 13;
+                waiting_for_recovery = true;
+            }
+        }
     }
-    world.tick = 13;
+    world.tick = plan_tick;
 
     const FlatNavigationService nav;
     PlanFortressAssault(world, nav);
