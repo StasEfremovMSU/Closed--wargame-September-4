@@ -5,6 +5,7 @@
 #include "battle/Control.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/Magic.h"
 #include "battle/MarchMission.h"
 #include "battle/Snapshot.h"
 #include "doctest.h"
@@ -1173,6 +1174,12 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     blocker.speed = 0.f;
     blocker.weapon.damage = 0.f;
     scenario.units.push_back(blocker);
+    if (magically_stopped) {
+        OfficerSpec caster{{1}, {1}, 1};
+        caster.magic_school = MagicSchool::Time;
+        caster.time_mana_crystals = 30;
+        scenario.officers.push_back(caster);
+    }
     auto created = CreateWorld(scenario, 42);
     REQUIRE(created);
     auto &world = created.value;
@@ -1199,6 +1206,8 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed gate")
     for (unsigned tick = 0; tick < 25; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(FindUnit(world, blocker.id)->pose == blocker.pose);
+    if (magically_stopped)
+        REQUIRE(IsTimeSuspended(world, company.id));
     if (!active_transit)
         CHECK_FALSE(company.fortress_transit);
     std::optional<World> replay;
