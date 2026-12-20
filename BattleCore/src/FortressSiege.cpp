@@ -2213,14 +2213,14 @@ bool AdvanceDaykanBowReserve(World &world, RegimentState &regiment, const Approa
     auto from_post = regiment;
     for (const float fraction : {1.f, .67f, .33f, 0.f}) {
         for (const float flank : {0.f, -shoulder, shoulder, -2.f * shoulder, 2.f * shoulder,
-                                  -3.f * shoulder, 3.f * shoulder}) {
+                                  -.9f * LegLength, .9f * LegLength}) {
             const auto leg = lead * fraction + side.lateral * flank;
             const float length = Length(leg);
             if (length < 3.f)
                 continue;
             const Pose post{start + leg * std::min(1.f, LegLength / length), side.yaw};
             const float distance = Distance(post.position, firing_post.position);
-            if (distance > remaining + shoulder || InDaykanOuterCurtain(fort, post.position) != ward ||
+            if (InDaykanOuterCurtain(fort, post.position) != ward ||
                 InFortressCourtyard(fort, post.position) || !SiegePostFree(world, regiment, post) ||
                 FindFormationRoute(FlatNavigationService{}, world, regiment, post).status != Status::Ok)
                 continue;
