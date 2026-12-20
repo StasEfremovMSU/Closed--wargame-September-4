@@ -10,7 +10,8 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
 
 StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
                                               const DefenseStationCheck &fits_defense_station,
-                                              const StationFootprint &footprint_of) {
+                                              const StationFootprint &footprint_of,
+                                              const TerrainFieldBounds *siege_bounds) {
     using namespace detail;
     auto checked = Prepare(c, Level::Army);
     if (checked.status != StubStatus::Ready)
@@ -591,7 +592,7 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
     if (p.task && p.task->action == TaskKind::MoveToArea && action == TaskKind::MoveToArea &&
         p.task->priority < PlayerOrderPriority && !p.task->supersede_player_orders_through)
         FitAdvanceStations(out.subordinate_tasks, {option.destination, yaw}, c.children_status,
-                           fits_defense_station, group_footprint);
+                           fits_defense_station, group_footprint, siege_bounds, Level::Army);
     if (center || (searching && !probe_issued)) {
         out.explanation = !center ? "Hold position because no clear route reaches the search area."
                           : sector_attacks ? "Attack the observed opposition in the assigned sectors."

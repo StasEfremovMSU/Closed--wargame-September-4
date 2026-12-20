@@ -5,6 +5,7 @@
 #include "battle/Snapshot.h"
 #include "battle/Officers.h"
 #include "battle/Formation.h"
+#include "battle/MarchMission.h"
 #include "battle/command/Services.h"
 #include "doctest.h"
 #include <array>
@@ -203,6 +204,119 @@ TEST_CASE("runtime.defense_station_uses_the_recipient_formation_facing") {
     REQUIRE(wing_order != group->sent_tasks.end());
     CHECK(wing_order->action == c::TaskKind::HoldArea);
     CHECK(wing_order->intent.objective_position == post);
+}
+
+TEST_CASE("runtime.siege_advance_fits_the_gate_approach_at_each_command_level") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{180.f, 130.f};
+    scenario.fortress = MarchFortressLayout({360, 260}, MarchTerrain::EasternDaykan);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.obstacles = MarchObstacles(MarchTerrain::EasternDaykan, {360, 260});
+    auto &setup = *scenario.command_setup;
+    c::CommandTask mission;
+    mission.recipient = {3};
+    mission.action = c::TaskKind::MoveToArea;
+    mission.intent.objective_position = {-53.85f, -20.f, 0.f};
+    mission.intent.objective_radius_m = 4.f;
+    mission.authority.initiative = c::InitiativePolicy::WithinIntent;
+    mission.authority.may_change_target = true;
+    scenario.regiments[0].pose.position = {-120.f, -20.f, 0.f};
+    scenario.regiments[2].pose.position = {-150.f, 80.f, 0.f};
+    unsigned columns = 16;
+    SUBCASE("a broad army sends its left flank toward the gate inside the field") {
+        columns = 56;
+        auto &nodes = setup.hierarchy.nodes;
+        auto &left = nodes.front();
+        left.parent = {1};
+        left.sector_role = c::SectorRole::LeftFlank;
+        left.children = {{4}};
+        auto center = left;
+        center.id = {2};
+        center.commander = {3};
+        center.sector_role = c::SectorRole::Center;
+        center.children = {{5}};
+        nodes.back().parent = center.id;
+        nodes.push_back(center);
+        c::CommandNode army;
+        army.id = {1};
+        army.level = c::Level::Army;
+        army.commander = {4};
+        army.children = {{3}, {2}};
+        nodes.push_back(army);
+        for (auto officer : {center.commander, army.commander}) {
+            auto profile = setup.hierarchy.officers.front();
+            profile.officer = officer;
+            setup.hierarchy.officers.push_back(profile);
+        }
+        mission.recipient = army.id;
+        scenario.regiments[2].pose.position.y = -20.f;
+    }
+    SUBCASE("the group keeps an already valid approach even beside the closed wall") {}
+    SUBCASE("the group fits a regiment whose center would leave the field") {
+        mission.intent.objective_position.y = 105.f;
+    }
+    SUBCASE("the group fits a regiment whose outer files would leave the field") {
+        mission.intent.objective_position.y = 93.f;
+    }
+    SUBCASE("a crowded approach cannot displace the lead or exceed the assignment") {
+        mission.intent.objective_position.y = 114.f;
+    }
+    SUBCASE("a fortress defense keeps its assigned sector") {
+        mission.action = c::TaskKind::Defend;
+        mission.intent.objective_position.y = 93.f;
+    }
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    for (unsigned index : {0u, 2u}) {
+        auto &regiment = scenario.regiments[index];
+        regiment.formation.columns = columns;
+        auto member = index ? scenario.units[8] : scenario.units[0];
+        for (unsigned i = index ? 1 : 4; i < columns; ++i) {
+            member.id = {scenario.units.size() + 1};
+            scenario.units.push_back(member);
+        }
+    }
+    setup.missions.push_back(mission);
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const NoPathNavigation nav;
+    REQUIRE(c::UpdateCommand(world, nav).status == c::StubStatus::Ready);
+    const auto &nodes = world.command_state->nodes;
+    const auto parent = std::ranges::find(nodes, mission.recipient, &c::NodeRuntime::node);
+    REQUIRE(parent != nodes.end());
+    const auto &orders = parent->sent_tasks;
+    REQUIRE(orders.size() == 2);
+    const auto goal = mission.intent.objective_position;
+    CHECK(parent->memory.goal == goal);
+    const auto a = orders[0].intent.objective_position;
+    const auto b = orders[1].intent.objective_position;
+    CHECK(orders[0].action == mission.action);
+    if (mission.recipient == c::NodeId{1}) {
+        CHECK(orders[1].action == c::TaskKind::MoveToArea);
+        CHECK(a == goal);
+        CHECK(b.y < goal.y);
+        CHECK(b.x > -120.f);
+        CHECK(std::abs(b.y) + 55.3f <= 130.f);
+        CHECK_FALSE(RectanglesOverlap({a, 0.f}, {110.6f, .6f}, {b, 0.f}, {110.6f, .6f}));
+    } else {
+        CHECK(a == goal);
+        if (mission.action == c::TaskKind::Defend || goal.y == -20.f) {
+            CHECK(orders[1].action == mission.action);
+            CHECK(b.x == goal.x);
+            CHECK(b.y == doctest::Approx(goal.y + 32.6f));
+        } else if (goal.y == 114.f) {
+            CHECK(orders[1].action == c::TaskKind::HoldArea);
+            CHECK(b == scenario.regiments[2].pose.position);
+        } else {
+            CHECK(orders[1].action == c::TaskKind::MoveToArea);
+            CHECK(b.y > goal.y);
+            CHECK(b.y + 15.3f <= 130.f);
+            CHECK(Distance(b, goal) <= 32.61f);
+            CHECK_FALSE(RectanglesOverlap({a, 0.f}, {30.6f, .6f}, {b, 0.f}, {30.6f, .6f}));
+        }
+    }
 }
 
 TEST_CASE("runtime.hill_crest_occludes_officer_observation") {

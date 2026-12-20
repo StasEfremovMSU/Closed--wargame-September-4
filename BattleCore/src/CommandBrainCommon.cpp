@@ -359,10 +359,19 @@ DecisionProposal Finish(const BrainContext &c, Prepared p, FsmState state, TaskS
     out.next_memory = std::move(p.memory);
     return out;
 }
+
+bool StationInBounds(const TerrainFieldBounds &bounds, Pose station, FormationFootprint footprint) {
+    const auto limit = TerrainFieldInset(bounds, station.yaw, footprint.depth_m * .5f, footprint.width_m * .5f);
+    return limit.x > 0.f && limit.y > 0.f && std::abs(station.position.x) <= limit.x &&
+        std::abs(station.position.y) <= limit.y;
+}
+
 void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<const ChildStatus> statuses,
-                        const DefenseStationCheck &fits, const StationFootprint &footprint_of) {
-    if (!fits)
+                        const DefenseStationCheck &field_check, const StationFootprint &footprint_of,
+                        const TerrainFieldBounds *siege_bounds, Level parent) {
+    if (!field_check && !siege_bounds)
         return;
+    const bool siege_front = siege_bounds && parent == Level::Army;
     struct AdvanceStation {
         CommandTask *task;
         Pose ordered;
@@ -384,11 +393,18 @@ void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<con
             continue;
         const float allowed = std::max(Distance(task.intent.objective_position, center.position),
                                        task.authority.pursuit_limit_m.value_or(0.f));
-        stations.push_back({&task, {task.intent.objective_position, status->pose.yaw},
+        // The wing spans the approach axis even when its officer turns. Individual
+        // regiments still need room for their actual formation facing.
+        const float yaw = siege_front ? center.yaw : status->pose.yaw;
+        stations.push_back({&task, {task.intent.objective_position, yaw},
                             status->formation_center.value_or(status->pose.position), footprint, allowed, {}});
     }
+    const auto fits = [&](const AdvanceStation &station, Vec3 point) {
+        return siege_bounds ? StationInBounds(*siege_bounds, {point, station.ordered.yaw}, station.footprint)
+                            : field_check(station.task->recipient, point);
+    };
     if (std::ranges::all_of(stations, [&](const auto &station) {
-            return fits(station.task->recipient, station.ordered.position);
+            return fits(station, station.ordered.position);
         }))
         return;
     const auto in_envelope = [&](const AdvanceStation &station, Vec3 point) {
@@ -400,17 +416,21 @@ void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<con
     };
     const auto scaled = [](Vec3 from, Vec3 to, float scale) { return from + (to - from) * scale; };
 
-    // Narrow the frontage uniformly and set overlapping files back in depth.
+    // Wide siege wings can follow one another in depth on a narrow gate approach.
     constexpr float Step = 1.f / 16.f;
-    constexpr float MinimumFrontage = .25f;
-    for (float scale = 1.f - Step; scale >= MinimumFrontage; scale -= Step) {
+    const float minimum_frontage = siege_front ? Step : .25f;
+    float setback_step = 4.f;
+    if (siege_front)
+        for (const auto &station : stations)
+            setback_step = std::max(setback_step, station.footprint.depth_m * .5f);
+    for (float scale = 1.f - Step; scale >= minimum_frontage; scale -= Step) {
         for (auto &station : stations)
             station.fitted.reset();
         for (auto &station : stations) {
             const auto nominal = scaled(center.position, station.ordered.position, scale);
-            for (float setback : {0.f, 4.f, 8.f, 12.f, 16.f, 20.f, 24.f}) {
-                const auto point = nominal - Forward(center.yaw) * setback;
-                if (!in_envelope(station, point) || !fits(station.task->recipient, point))
+            for (int rank = 0; rank <= 6; ++rank) {
+                const auto point = nominal - Forward(center.yaw) * (setback_step * float(rank));
+                if (!in_envelope(station, point) || !fits(station, point))
                     continue;
                 if (std::ranges::any_of(stations, [&](const auto &other) {
                         return other.fitted && overlaps(station, point, other, *other.fitted);
@@ -432,14 +452,14 @@ void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<con
     // Keep valid orders where the full frontage cannot fit. A revised order
     // still has to clear their endpoints and any neighboring fallback posts.
     for (auto &station : stations)
-        station.fitted = fits(station.task->recipient, station.ordered.position)
+        station.fitted = fits(station, station.ordered.position)
             ? std::optional{station.ordered.position} : std::nullopt;
     for (auto &station : stations) {
         if (station.fitted)
             continue;
         for (float scale = 1.f - Step; scale >= Step; scale -= Step) {
             const auto point = scaled(station.current, station.ordered.position, scale);
-            if (!in_envelope(station, point) || !fits(station.task->recipient, point) ||
+            if (!in_envelope(station, point) || !fits(station, point) ||
                 std::ranges::any_of(stations, [&](const auto &other) {
                     return &station != &other && overlaps(station, point, other, other.fitted.value_or(other.current));
                 }))

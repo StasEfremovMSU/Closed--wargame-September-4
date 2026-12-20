@@ -1139,12 +1139,8 @@ ChildStatus StatusOf(const World &world, const CommandHierarchy &hierarchy,
 
 bool DefenseStationFits(const World &world, const NavigationService &navigation, Pose station,
                         FormationFootprint footprint) {
-    if (const auto &bounds = world.scenario.field_bounds) {
-        const auto limit = TerrainFieldInset(*bounds, station.yaw, footprint.depth_m * .5f,
-                                             footprint.width_m * .5f);
-        return limit.x > 0.f && limit.y > 0.f && std::abs(station.position.x) <= limit.x &&
-            std::abs(station.position.y) <= limit.y;
-    }
+    if (const auto &bounds = world.scenario.field_bounds)
+        return detail::StationInBounds(*bounds, station, footprint);
     // A stationary query checks an independently configured grid without re-routing
     // the formation or rejecting a post because an ally is passing through it.
     return navigation.FindPath({station, station.position, footprint, station.yaw, {}, true}).status == Status::Ok;
@@ -2148,8 +2144,11 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         if (const auto *parent = FindNode(state.hierarchy, node.parent))
             context.parent_level = parent->level;
 
-        const bool validate_field_defense = world.scenario.rules.local_melee &&
-            !world.scenario.fortress && world.scenario.siege_segments.empty();
+        const bool siege = world.scenario.fortress || !world.scenario.siege_segments.empty();
+        const bool validate_field_defense = world.scenario.rules.local_melee && !siege;
+        // A siege objective can be a closed wall. Check the map edge without testing passability.
+        const auto *siege_bounds = world.scenario.rules.local_melee && siege && world.scenario.field_bounds
+            ? &*world.scenario.field_bounds : nullptr;
         StubResult<DecisionProposal> decision;
         switch (node.level) {
         case Level::Army: {
@@ -2171,7 +2170,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return status != child_statuses.end() &&
                         DefenseStationFits(world, navigation, {goal, status->pose.yaw}, group_footprint(*status));
                 };
-            if (validate_field_defense)
+            if (validate_field_defense || siege_bounds)
                 footprint_of = [&](NodeId group) {
                     const auto status = std::ranges::find(child_statuses, group, &ChildStatus::node);
                     return status != child_statuses.end() ? group_footprint(*status) : FormationFootprint{};
@@ -2221,7 +2220,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 };
             }
             decision = ThinkWithFork(world, state, navigation, context, [&](const BrainContext &input) {
-                return detail::ThinkArmy(input, fits_defense_station, footprint_of);
+                return detail::ThinkArmy(input, fits_defense_station, footprint_of, siege_bounds);
             });
             break;
         }
@@ -2250,7 +2249,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return regiment && DefenseStationFits(world, navigation, {goal, regiment->pose.yaw},
                                                           Footprint(*regiment));
                 };
-            if (validate_field_defense)
+            if (validate_field_defense || siege_bounds)
                 footprint_of = [&](NodeId mover) {
                     const auto *regiment = regiment_of(mover);
                     return regiment ? Footprint(*regiment) : FormationFootprint{};
@@ -2298,7 +2297,8 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         player_regiments.push_back(child.id);
                 }
                 decision = ThinkWithFork(world, state, navigation, context, [&](const BrainContext &input) {
-                    auto plan = detail::ThinkGroup(input, player_regiments, fits_defense_station, footprint_of);
+                    auto plan = detail::ThinkGroup(input, player_regiments, fits_defense_station,
+                                                   footprint_of, siege_bounds);
                     if (recover_field_stations && plan.value)
                         RecoverGroupStations(world, state, navigation, *runtime, *plan.value);
                     return plan;

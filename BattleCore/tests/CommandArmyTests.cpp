@@ -1,6 +1,7 @@
 #include "CommandSupport.h"
 #include "../src/CommandBrainCommon.h"
 #include "battle/Snapshot.h"
+#include "battle/Formation.h"
 #include "doctest.h"
 #include <array>
 using namespace battle;
@@ -287,6 +288,54 @@ TEST_CASE("army_fsm.a_narrow_field_preserves_the_moving_flank_lanes") {
         CHECK(right <= 20.f);
     } else {
         CHECK(right == 22.f);
+    }
+}
+
+TEST_CASE("army_fsm.siege_wings_can_advance_in_depth_when_the_gate_frontage_is_too_narrow") {
+    test::UpperBrainFixture f(c::Level::Army);
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::MoveToArea;
+    task.intent = {};
+    task.intent.objective_position = {-53.85f, -20.f, 0.f};
+    task.intent.objective_radius_m = 4.f;
+    f.situation.own.pose.position = {-120.f, -20.f, 0.f};
+    f.children[0].sector_role = c::SectorRole::Center;
+    f.children[1].sector_role = c::SectorRole::LeftFlank;
+    f.children[2].sector_role = c::SectorRole::RightFlank;
+    const FormationFootprint sizes[]{{110.f, 11.f}, {133.f, 24.f}, {144.f, 23.f}};
+    const float lanes[]{-20.f, -75.f, 54.f};
+    for (unsigned i = 0; i < 3; ++i) {
+        f.children[i].commander = {f.children[i].id.value};
+        f.children[i].level = c::Level::Group;
+        f.statuses[i].width_m = sizes[i].width_m;
+        f.statuses[i].pose.position = {-120.f, lanes[i], 0.f};
+    }
+    SUBCASE("the group officers face the gate") {}
+    SUBCASE("individual officers turn while their regiments approach") {
+        f.statuses[0].pose.yaw = -.15f;
+        f.statuses[1].pose.yaw = .15f;
+        f.statuses[2].pose.yaw = .60f;
+    }
+    const auto footprint = [&](c::NodeId id) { return sizes[id.value - f.children.front().id.value]; };
+    const auto fits = [&](c::NodeId id, Vec3 point) {
+        return std::abs(point.y) + footprint(id).width_m * .5f <= 130.f &&
+            std::abs(point.x) + footprint(id).depth_m * .5f <= 180.f;
+    };
+    const TerrainFieldBounds bounds{180.f, 130.f};
+    const auto plan = c::detail::ThinkArmy(f.Context(), {}, footprint, &bounds);
+    REQUIRE(plan.value);
+    const auto &orders = plan.value->subordinate_tasks;
+    REQUIRE(orders.size() == 3);
+    CHECK(orders[0].intent.objective_position == task.intent.objective_position);
+    CHECK(orders[1].intent.objective_position.y < task.intent.objective_position.y);
+    CHECK(orders[2].intent.objective_position.y > task.intent.objective_position.y);
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto goal = orders[i].intent.objective_position;
+        CHECK(orders[i].action == c::TaskKind::MoveToArea);
+        CHECK(fits(orders[i].recipient, goal));
+        CHECK(goal.x > -120.f);
+        for (unsigned j = 0; j < i; ++j)
+            CHECK_FALSE(RectanglesOverlap({goal, 0.f}, sizes[i], {orders[j].intent.objective_position, 0.f}, sizes[j]));
     }
 }
 

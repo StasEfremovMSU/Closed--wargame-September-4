@@ -1,5 +1,6 @@
 #pragma once
 #include "battle/Navigation.h"
+#include "battle/Terrain.h"
 #include "battle/command/Brains.h"
 namespace battle {
 struct World;
@@ -22,12 +23,15 @@ std::optional<Tick> RecentSupportRequest(const BrainContext &, NodeId child,
 bool KnownEnemy(const BrainContext &, const KnownContact &);
 using DefenseStationCheck = std::function<bool(NodeId, Vec3)>;
 using StationFootprint = std::function<FormationFootprint(NodeId)>;
+bool StationInBounds(const TerrainFieldBounds &, Pose, FormationFootprint);
 void FitAdvanceStations(std::span<CommandTask>, Pose center, std::span<const ChildStatus>,
-                        const DefenseStationCheck &, const StationFootprint &);
+                        const DefenseStationCheck &, const StationFootprint &, const TerrainFieldBounds *, Level);
 StubResult<DecisionProposal> ThinkArmy(const BrainContext &, const DefenseStationCheck &,
-                                      const StationFootprint & = {});
+                                      const StationFootprint & = {},
+                                      const TerrainFieldBounds *siege_bounds = nullptr);
 StubResult<DecisionProposal> ThinkGroup(const BrainContext &, std::span<const NodeId> player_regiments,
-                                       const DefenseStationCheck &, const StationFootprint & = {});
+                                       const DefenseStationCheck &, const StationFootprint & = {},
+                                       const TerrainFieldBounds *siege_bounds = nullptr);
 const KnownContact *Contact(const BrainContext &, RegimentId = {}, bool enemy = true);
 const KnownContact *AttackContact(const BrainContext &, const Prepared &);
 const KnownContact *AttackContact(const BrainContext &, const Prepared &,
