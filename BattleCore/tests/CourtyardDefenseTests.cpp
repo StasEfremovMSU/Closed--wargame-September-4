@@ -229,8 +229,12 @@ TEST_CASE("fortress.potential an emplaced ladder draws an idle reserve to its la
             point.position.x > landing.x && std::abs(point.position.y - landing.y) < 1.f;
     });
     REQUIRE(post != points.end());
-    const FlatNavigationService nav;
+    const GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
     PlanFortressAssault(world, nav);
     REQUIRE(ReserveOrder(world));
+    CAPTURE(post->position.x);
+    CAPTURE(post->position.y);
+    CAPTURE(ReserveOrder(world)->point.x);
+    CAPTURE(ReserveOrder(world)->point.y);
     CHECK(ReserveOrder(world)->point == post->position);
 }
