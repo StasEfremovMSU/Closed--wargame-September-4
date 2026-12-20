@@ -582,6 +582,45 @@ TEST_CASE("fortress.equipment_reinforcements a rear company moves to an occupied
           Distance(rear, tower.pose.position) - 10.f);
 }
 
+TEST_CASE("fortress.equipment_reinforcements a distant company advances when both ram posts are filled") {
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-69.f, -10.f, 0.f});
+    const Vec3 rear{-155.f, -10.f, 0.f};
+    AddCompany(scenario, {3}, 1, rear);
+    constexpr Vec3 ram_point{-69.f, -10.f, 0.f};
+    const auto size = Footprint(scenario.regiments.back().formation, 8);
+    for (unsigned index = 0; index < 2; ++index)
+        AddCompany(scenario, {4 + index}, 1, ram_point +
+            Vec3{-.5f * size.depth_m - 4.f, (index ? 1.f : -1.f) * (size.width_m + .7f), 0.f});
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_towers.clear();
+    world.siege_equipment.clear();
+    auto &ram = world.siege_equipment.emplace_back();
+    ram.kind = SiegeEquipmentKind::Ram;
+    ram.phase = SiegeEquipmentPhase::Approaching;
+    ram.pose.position = ram_point;
+    ram.crew_regiment = {2};
+    ram.crew = {{{21}, {22}, {23}, {24}}};
+    ram.siege_segment = FortressOuterGateSegment(world);
+    for (const auto id : {RegimentId{4}, RegimentId{5}}) {
+        auto &company = *FindRegiment(world, id);
+        company.order = Order{.recipient = id, .type = OrderType::HoldLine, .priority = SiegeAssaultPriority - 1,
+                              .point = company.pose.position, .status = OrderStatus::Completed, .facing = 0.f};
+    }
+
+    const FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, RegimentId{3}, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->point.x >= rear.x + 15.f);
+    CHECK(order->point.x <= rear.x + 24.f);
+    CHECK(std::abs(order->point.y - rear.y) <= 5.f);
+}
+
 TEST_CASE("fortress.equipment_reinforcements a rear file advances from its old post to a busy breach") {
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, {360, 260});
     AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
