@@ -2157,8 +2157,10 @@ bool StageDaykanBowSupport(World &world, const NavigationService &nav, RegimentS
             !EvaluateTerrainShot(post.position, target, world.scenario.obstacles).blocked &&
             (!world.scenario.hill || HillHasLineOfSight(*world.scenario.hill, post.position, target));
     };
-    using Target = std::pair<float, const UnitState *>;
-    std::array<Target, 3> nearest{};
+    using Target = std::pair<float, Vec3>;
+    std::map<std::pair<float, float>, Target> sectors;
+    const float sector_width = std::clamp(.5f * Footprint(regiment).width_m, 4.f, 12.f);
+    const bool stalled = StalledSiegeStage(regiment);
     const bool failed = regiment.order && regiment.order->priority == SiegeStagePriority &&
         regiment.order->status == OrderStatus::Failed;
     for (const auto &unit : world.units) {
@@ -2166,28 +2168,43 @@ bool StageDaykanBowSupport(World &world, const NavigationService &nav, RegimentS
         if (!unit.alive || !unit.archer || unit.platform != BattlePlatform::None ||
             point.z < fort.center.z + .5f * fort.walk_height || UnitTeam(world, unit) != fort.defending_team)
             continue;
-        if (!failed && regiment.siege_firing_post && clear(*regiment.siege_firing_post, point))
+        if (!failed && !stalled && regiment.siege_firing_post && clear(*regiment.siege_firing_post, point))
             return false;
-        const float gap = Distance(stand, point);
-        for (auto &candidate : nearest) {
-            if (!candidate.second || gap < candidate.first) {
-                std::move_backward(&candidate, nearest.data() + nearest.size() - 1, nearest.data() + nearest.size());
-                candidate = {gap, &unit};
-                break;
-            }
-        }
+        const auto local = point - fort.center;
+        const std::pair sector{std::floor(local.x / sector_width), std::floor(local.y / sector_width)};
+        const Target target{ProjectileDistance(stand, point), point};
+        const auto [entry, added] = sectors.try_emplace(sector, target);
+        if (!added && target.first < entry->second.first)
+            entry->second = target;
     }
     regiment.siege_firing_post.reset();
-    if (!nearest.front().second)
+    if (sectors.empty())
         return false;
     DeploySiegeBowFormation(world, nav, regiment);
     const auto size = Footprint(regiment);
-    const float depth = std::max(.58f * range, .5f * size.depth_m + 4.f * (fort.wall_half_thickness / .8f));
+    const float minimum_depth = .5f * size.depth_m + 4.f * (fort.wall_half_thickness / .8f);
     const float shoulder = .5f * size.width_m + .5f;
-    for (const auto &[distance, target] : nearest) {
-        if (!target)
-            break;
-        auto wall = target->pose.position;
+    std::vector<Target> nearest;
+    nearest.reserve(sectors.size());
+    for (const auto &sector : sectors)
+        nearest.push_back(sector.second);
+    std::ranges::stable_sort(nearest, {}, &Target::first);
+
+    std::vector<Pose> detours;
+    const auto occupy = [&](Pose post) {
+        regiment.siege_firing_post = post;
+        StageRegiment(world, regiment, post.position, post.yaw);
+        return true;
+    };
+    const auto retry = world.tick / RetryTicks;
+    // Sample separate wall sectors, then look behind and beside the preferred
+    // position before spending a grid search on a blocked line of march.
+    constexpr size_t SectorsPerRetry = 6;
+    for (size_t index = 0; index < std::min(nearest.size(), SectorsPerRetry); ++index) {
+        const size_t sector = index < 3 || nearest.size() <= SectorsPerRetry ? index :
+            3 + (3 * retry + index - 3) % (nearest.size() - 3);
+        const auto &[distance, target] = nearest[sector];
+        auto wall = target;
         wall.z = fort.center.z;
         const auto post_at = [&](Vec3 point) {
             const auto aim = wall - point;
@@ -2195,22 +2212,30 @@ bool StageDaykanBowSupport(World &world, const NavigationService &nav, RegimentS
         };
         const auto use_post = [&](Pose post) {
             if (InDaykanOuterCurtain(fort, post.position) != ward || InFortressCourtyard(fort, post.position) ||
-                !clear(post, target->pose.position) || !SiegePostFree(world, regiment, post))
+                ((failed || stalled) && Distance(post.position, regiment.order->point) < .75f) ||
+                !clear(post, target) || !SiegePostFree(world, regiment, post))
                 return false;
-            if (post.position != stand && FindFormationRoute(nav, world, regiment, post).status != Status::Ok)
-                return false;
-            regiment.siege_firing_post = post;
-            StageRegiment(world, regiment, post.position, post.yaw);
-            return true;
+            if (post.position == stand ||
+                FindFormationRoute(FlatNavigationService{}, world, regiment, post).status == Status::Ok)
+                return occupy(post);
+            if (std::ranges::find(detours, post) == detours.end())
+                detours.push_back(post);
+            return false;
         };
         if (distance <= range && use_post(post_at(stand)))
             return true;
-        const auto origin = wall - side.inward * depth;
-        const auto rotation = world.tick / RetryTicks % 3;
         constexpr std::array offsets{0.f, -1.f, 1.f};
-        const auto post = post_at(origin + side.lateral * (offsets[rotation] * shoulder));
-        if (use_post(post))
-            return true;
+        for (const float fraction : {.58f, .73f, .88f, .95f}) {
+            const auto origin = wall - side.inward * std::max(fraction * range, minimum_depth);
+            for (size_t offset = 0; offset < offsets.size(); ++offset)
+                if (use_post(post_at(origin + side.lateral * (offsets[(retry + offset) % offsets.size()] * shoulder))))
+                    return true;
+        }
+    }
+    if (!detours.empty()) {
+        const auto post = detours[(retry + regiment.id.value) % detours.size()];
+        if (FindFormationRoute(EquipmentApproachNavigation(nav), world, regiment, post).status == Status::Ok)
+            return occupy(post);
     }
     return false;
 }
