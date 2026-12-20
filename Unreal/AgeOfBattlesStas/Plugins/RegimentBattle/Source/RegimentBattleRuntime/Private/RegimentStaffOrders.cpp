@@ -68,8 +68,20 @@ const cmd::NodeRuntime* Runtime(const cmd::CommandState& State, cmd::NodeId Node
     return Found == State.nodes.end() ? nullptr : &*Found;
 }
 
+std::vector<battle::Command> Plan(const battle::World& World, O Order, battle::RegimentId Selected,
+    std::optional<battle::Vec3> Point, battle::RegimentId Enemy, std::span<const battle::RegimentId> Excluded)
+{
+    // Reinforcement picks a single group. Remove inaccessible candidates before comparing distances.
+    std::vector<cmd::NodeId> Unavailable;
+    if (Order == O::GeneralReinforce && World.command_state)
+        for (const auto& Node : World.command_state->hierarchy.nodes)
+            if (Node.level == cmd::Level::Group && !ArmyMember(World, Node.id.value, Excluded))
+                Unavailable.push_back(Node.id);
+    return cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected, Point, Enemy, Unavailable);
+}
+
 std::vector<battle::Command> Preview(const battle::World& World, O Order, battle::RegimentId Selected,
-    std::optional<battle::Vec3> Point, battle::RegimentId Enemy)
+    std::optional<battle::Vec3> Point, battle::RegimentId Enemy, std::span<const battle::RegimentId> Excluded)
 {
     if (!Enemy && RegimentOrderTarget(Order) == ERegimentOrderTarget::Enemy)
     {
@@ -88,8 +100,7 @@ std::vector<battle::Command> Preview(const battle::World& World, O Order, battle
         }
         return {};
     }
-    return cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected,
-        Point.value_or(battle::Vec3{}), Enemy);
+    return Plan(World, Order, Selected, Point.value_or(battle::Vec3{}), Enemy, Excluded);
 }
 
 bool HasProtectedReserve(const battle::World& World, const battle::Command& Packet,
@@ -253,7 +264,15 @@ static void FilterRecipients(const battle::World& World, O Order, battle::Regime
         {
             const auto& Nodes = World.command_state->hierarchy.nodes;
             const auto Leaf = std::ranges::find(Nodes, Selected, &cmd::CommandNode::regiment);
-            return Leaf == Nodes.end() || Leaf->parent != Group;
+            if (Leaf == Nodes.end() || Leaf->parent != Group)
+                return true;
+            if (Packet.command_task.staff_directive == D::GeneralReinforce)
+            {
+                const auto& Hierarchy = World.command_state->hierarchy;
+                const auto* Target = cmd::FindNode(Hierarchy, Packet.command_task.intent.target_command);
+                const auto* Reserve = Target ? battle::FindRegiment(World, Target->regiment) : nullptr;
+                return !Reserve || Target->parent != Group || Reserve->units.empty() || Reserve->panic;
+            }
         }
         return false;
     });
@@ -299,7 +318,7 @@ std::vector<battle::RegimentId> PreviewRecipients(const battle::World& World, O 
     std::span<const battle::RegimentId> Excluded, std::optional<battle::Vec3> Point)
 {
     std::vector<battle::RegimentId> Result;
-    auto Packets = Preview(World, Order, Selected, Point, {});
+    auto Packets = Preview(World, Order, Selected, Point, {}, Excluded);
     FilterRecipients(World, Order, Selected, Excluded, Packets);
     for (const auto& Packet : Packets)
     {
@@ -367,7 +386,7 @@ FMainAttackTarget PointedMainAttack(const battle::World& World, battle::Regiment
 FText Describe(const battle::World& World, O Order, battle::RegimentId Selected,
     std::optional<battle::Vec3> Point, battle::RegimentId Enemy, std::span<const battle::RegimentId> Excluded)
 {
-    auto Packets = Preview(World, Order, Selected, Point, Enemy);
+    auto Packets = Preview(World, Order, Selected, Point, Enemy, Excluded);
     FilterRecipients(World, Order, Selected, Excluded, Packets);
     if (Packets.empty())
         return LOCTEXT("NoPreview", "Нет доступного получателя");
@@ -450,7 +469,8 @@ static FText DescribeDispatch(const battle::World& World, const cmd::CommandTask
             Recipients.Add(Child->recipient.value, &Message);
     TArray<FText> Details;
     const auto* Group = cmd::FindNode(State.hierarchy, Task.recipient);
-    if (Group && !PlayerArmy(World))
+    const bool bArmy = PlayerArmy(World) != nullptr;
+    if (Group && !bArmy)
         for (const auto Child : Group->children)
             if (const auto* const* Receipt = Recipients.Find(Child.value))
             {
@@ -465,8 +485,9 @@ static FText DescribeDispatch(const battle::World& World, const cmd::CommandTask
         if (Received != Recipient->orders.end())
         {
             if (Received->status == cmd::TaskStatus::Failed)
-                Summary = Details.IsEmpty() ? LOCTEXT("NoExecution", "нет полка, способного выполнить приказ") :
-                                              LOCTEXT("PartialFailure", "не все полки выполнили приказ");
+                Summary = bArmy ? LOCTEXT("ArmyExecutionFailed", "сорван")
+                    : Details.IsEmpty() ? LOCTEXT("NoExecution", "нет полка, способного выполнить приказ")
+                    : LOCTEXT("PartialFailure", "не все полки выполнили приказ");
             else if (Received->status == cmd::TaskStatus::Completed)
                 Summary = LOCTEXT("StaffComplete", "выполнен");
             else if (Received->status == cmd::TaskStatus::Cancelled)
@@ -551,7 +572,7 @@ FText Queue(const battle::World& World, const battle::NavigationService&, O Orde
     std::optional<battle::Vec3> Point, battle::RegimentId Enemy,
     std::vector<battle::CommandEnvelope>& Pending, uint64& Sequence, std::span<const battle::RegimentId> Excluded)
 {
-    auto Packets = cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected, Point, Enemy);
+    auto Packets = Plan(World, Order, Selected, Point, Enemy, Excluded);
     const auto Before = Packets.size();
     const bool bProtected = std::ranges::any_of(Packets, [&](const auto& Packet)
         { return HasProtectedReserve(World, Packet, Excluded); });
@@ -572,7 +593,7 @@ FText Queue(const battle::World& World, const battle::NavigationService&, O Orde
         // The simulation's rejection event names the regiment from the envelope.
         if (Packet.command_task.staff_directive == D::GeneralMainAttack)
             Packet.regiment = Packet.command_task.intent.target_regiment;
-        Pending.push_back({World.tick, ++Sequence, Packet});
+        Pending.push_back({World.tick, Sequence++, Packet});
     }
     if (Order == O::GeneralMainAttack)
         return MainAttackPrepared(World, Packets.front().command_task);

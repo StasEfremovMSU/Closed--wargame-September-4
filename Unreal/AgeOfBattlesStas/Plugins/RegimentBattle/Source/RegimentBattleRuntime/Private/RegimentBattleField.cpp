@@ -7026,10 +7026,54 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
         TEXT("полков доступно"), TEXT("До полка"), TEXT("Голосовые приказы")})
         TestFalse(FString::Printf(TEXT("No local controls on army sheet: %s"), Label),
             Locate(Locate, FArrangedWidget(Hud, View), Label).IsSet());
-    const auto FirstGroup = State.SelectedArmyGroup;
-    Field->IssueOfficerOrder(O::NextArmyGroup);
-    TestTrue(TEXT("The keyboard cycles to another group without selecting a regiment"),
-        FirstGroup && State.SelectedArmyGroup && State.SelectedArmyGroup != FirstGroup && !Field->GetSelectedRegimentCard());
+    auto* Controller = World->SpawnActor<APlayerController>();
+    if (!Controller)
+        return false;
+    Controller->PlayerInput = NewObject<UPlayerInput>(Controller);
+    const FRegimentOfficerSettings Bindings;
+    const auto Press = [&](const FKey& Key)
+    {
+        for (const auto Edge : {IE_Pressed, IE_Released})
+        {
+            Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Edge,
+                Edge == IE_Pressed ? 1.f : 0.f, 0, INPUTDEVICEID_NONE));
+            Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
+            Field->ProcessOfficerInput(Controller, Bindings, true);
+        }
+    };
+    for (const bool bOpen : {false, true})
+    {
+        Press(EKeys::Tab);
+        TestEqual(TEXT("Tab switches between direct and staff controls"), Field->OfficerCommandsOpen(), bOpen);
+        const uint64 Previous = State.SelectedArmyGroup;
+        Press(EKeys::R);
+        Simulation.tick += 6;
+        Field->UpdateOfficerCamera(0.f);
+        TestTrue(TEXT("R changes group through the next camera refresh without selecting a regiment"),
+            Previous && State.SelectedArmyGroup && State.SelectedArmyGroup != Previous && !Field->GetSelectedRegimentCard());
+        const auto Next = Session.NextCommandSequence;
+        Press(EKeys::K);
+        TestTrue(TEXT("K sends one hold to the group selected with R"),
+            Session.PendingCommands.size() == 1 &&
+            Session.PendingCommands.front().command.command_task.recipient.value == State.SelectedArmyGroup &&
+            Session.PendingCommands.front().command.command_task.staff_directive == battle::command::StaffDirective::HoldWing);
+        TestTrue(TEXT("One staff order consumes exactly the next available sequence"),
+            Session.PendingCommands.size() == 1 && Session.PendingCommands.front().sequence == Next &&
+            Session.NextCommandSequence == Next + 1);
+        auto Trial = Simulation;
+        if (!TestTrue(TEXT("The simulation processes the selected group's hold"),
+            bool(battle::Step(Trial, Session.PendingCommands, {}, *Session.Navigation)) && Trial.controlled == Officer))
+            return false;
+        Session.PendingCommands.clear();
+        Press(EKeys::G);
+        if (!TestTrue(TEXT("One G queues the exit after dispatch"), Session.PendingCommands.size() == 1 &&
+            Session.PendingCommands.front().command.kind == battle::CommandKind::ReleaseControl))
+            return false;
+        FRegimentStepWorker::Retarget(Session.PendingCommands.front(), Trial.tick);
+        TestTrue(TEXT("The next simulation tick releases the general on the first G after K"),
+            bool(battle::Step(Trial, Session.PendingCommands, {}, *Session.Navigation)) && !Trial.controlled);
+        Session.PendingCommands.clear();
+    }
     Field->SelectArmyGroup(General->Node);
     TestTrue(TEXT("An army root is not a recipient"), State.SelectedArmyGroup != General->Node);
     for (uint64 Id : {1u, 3u})
@@ -7051,7 +7095,12 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     TestFalse(TEXT("The staff does not offer a retry before any dispatch failed"), OnDesk(TEXT("Повторить отправку")));
     TestTrue(TEXT("An army-wide nearest-target action can be issued despite the local signal limit"),
         OnDesk(TEXT("Всем атаковать ближайшего")));
+    const auto FirstSequence = Session.NextCommandSequence;
     Field->IssueOfficerOrder(ERegimentPlayerOrder::CommandAttackNearest);
+    TestTrue(TEXT("Army-wide dispatch uses consecutive numbers and leaves the next number free"),
+        Session.PendingCommands.size() == 3 && Session.PendingCommands[0].sequence == FirstSequence &&
+        Session.PendingCommands[1].sequence == FirstSequence + 1 && Session.PendingCommands[2].sequence == FirstSequence + 2 &&
+        Session.NextCommandSequence == FirstSequence + 3);
     TestTrue(TEXT("The nearest-target action dispatches a staff task to each of the three subordinate groups"),
         Session.PendingCommands.size() == 3 && std::ranges::all_of(Session.PendingCommands, [&](const auto& Packet)
         {

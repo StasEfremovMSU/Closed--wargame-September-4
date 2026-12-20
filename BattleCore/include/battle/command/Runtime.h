@@ -32,7 +32,8 @@ StubResult<bool> InitializeCommand(World &);
 StubResult<TaskId> SubmitTask(World &, CommandTask);
 bool CanOrderScopedAttack(const World &, UnitId);
 std::vector<Command> PlanStaffOrders(const World &, UnitId, StaffDirective, RegimentId selected,
-                                     std::optional<Vec3> point, RegimentId enemy);
+                                     std::optional<Vec3> point, RegimentId enemy,
+                                     std::span<const NodeId> unavailable_reserve_groups = {});
 bool StaffTaskAddress(const CommandHierarchy &, const CommandTask &);
 NodeId StaffReserveRegiment(const CommandState &, NodeId group);
 std::vector<Command> PlanScopedAttacks(const World &, const NavigationService &, UnitId,

@@ -122,6 +122,99 @@ bool FRegimentMainAttackOrderTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentArmyReserveEligibilityTest, "RegimentBattle.OfficerOrders.ArmyReserveEligibility",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentArmyReserveEligibilityTest::RunTest(const FString&)
+{
+    using namespace battle::command;
+    using O = ERegimentPlayerOrder;
+    FMissionPreset Preset;
+    Preset.Roster = MakeDefaultMissionRoster();
+    const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!Created || !Created.value.command_state)
+        return false;
+    auto& World = Created.value;
+    auto& State = *World.command_state;
+    auto& Nodes = State.hierarchy.nodes;
+    const auto Army = std::ranges::find_if(Nodes, [](const auto& Node) { return !Node.team && Node.level == Level::Army; });
+    if (Army == Nodes.end() || battle::AcquireControl(World, RegimentOfficerOrders::FindOfficer(World, Army->id.value)) != battle::Status::Ok)
+        return false;
+    for (auto& Node : Nodes)
+        if (!Node.team && Node.level == Level::Group)
+            Node.sector_role = SectorRole::Reserve;
+    for (uint64 Id = 1; Id <= 6; ++Id)
+    {
+        auto* Regiment = battle::FindRegiment(World, {Id});
+        if (!Regiment)
+            return false;
+        Regiment->pose.position = {float(Id * 10), 0.f, 0.f};
+    }
+    const battle::RegimentId Protected[] = {{2}};
+    const battle::FlatNavigationService Navigation;
+    const battle::Vec3 Point{11.f, 0.f, 0.f};
+    std::vector<battle::CommandEnvelope> Commands;
+    uint64 Sequence = 1;
+    const auto Preview = RegimentStaffOrders::PreviewRecipients(World, O::GeneralReinforce, {3}, Protected);
+    TestTrue(TEXT("A protected group nearest the origin cannot hide another available reserve"),
+        Preview.size() == 1 && Preview.front() == battle::RegimentId{3});
+    RegimentStaffOrders::Queue(World, Navigation, O::GeneralReinforce, {3}, Point, {}, Commands, Sequence, Protected);
+    const auto Third = std::ranges::find(Nodes, battle::RegimentId{3}, &CommandNode::regiment);
+    if (Third == Nodes.end())
+        return false;
+    TestTrue(TEXT("At the clicked sector the closest eligible group sends its own reserve"),
+        Commands.size() == 1 && Commands.front().command.command_task.recipient == Third->parent &&
+        Commands.front().command.command_task.intent.target_command == Third->id);
+    RegimentOfficerOrders::QueueOrder(World, Navigation, {3}, O::Hold, {}, Commands, Sequence);
+    TestTrue(TEXT("A first staff dispatch and a subsequent direct order have distinct consecutive sequences"),
+        Commands.size() == 2 && Commands.front().sequence == 1 && Commands.back().sequence == 2 && Sequence == 3);
+
+    Commands.clear();
+    RegimentStaffOrders::Queue(World, Navigation, O::GeneralReinforce, {3}, battle::Vec3{30.f, 0.f, 0.f}, {}, Commands, Sequence);
+    if (Commands.size() != 1)
+        return false;
+    auto Task = Commands.front().command.command_task;
+    Task.id = {9001};
+    auto& Lost = State.communications.messages.emplace_back();
+    Lost.id = {9001};
+    Lost.sender = Army->id;
+    Lost.recipient = Third->parent;
+    Lost.payload = Task;
+    Lost.status = DeliveryStatus::Lost;
+    Commands.clear();
+    TestTrue(TEXT("A failed reinforcement with an intact reserve can be retried"),
+        !RegimentStaffOrders::PreviewRecipients(World, O::StaffRetry, {4}).empty());
+    battle::FindRegiment(World, {3})->units.clear();
+    TestTrue(TEXT("Another surviving regiment does not make the lost reserve available for retry"),
+        RegimentStaffOrders::PreviewRecipients(World, O::StaffRetry, {4}).empty());
+    RegimentStaffOrders::Queue(World, Navigation, O::StaffRetry, {4}, {}, {}, Commands, Sequence);
+    TestTrue(TEXT("A retry cannot queue an order to a destroyed reserve"), Commands.empty());
+
+    Task.staff_directive = StaffDirective::GeneralDefend;
+    Task.intent.target_command = {};
+    Task.status = TaskStatus::Failed;
+    Lost.payload = Task;
+    Lost.status = DeliveryStatus::Delivered;
+    auto Receiver = std::ranges::find(State.nodes, Third->parent, &NodeRuntime::node);
+    if (Receiver == State.nodes.end())
+        return false;
+    Receiver->orders.push_back(Task);
+    for (const auto Child : FindNode(State.hierarchy, Third->parent)->children)
+    {
+        CommandTask Detail;
+        Detail.parent_task = Task.id;
+        Detail.recipient = Child;
+        auto& Message = State.communications.messages.emplace_back();
+        Message.payload = Detail;
+        Message.status = Child == Third->id ? DeliveryStatus::RecipientUnavailable : DeliveryStatus::Delivered;
+    }
+    const auto Receipt = RegimentStaffOrders::Latest(World, {4}).ToString();
+    TestTrue(TEXT("Partial failure does not claim that the entire group was unavailable"),
+        !Receipt.IsEmpty() && !Receipt.Contains(TEXT("нет полка, способного выполнить приказ")));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIncomingOrderTest, "RegimentBattle.OfficerOrders.ReceivedDispatch",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
