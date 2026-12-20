@@ -677,6 +677,7 @@ struct DeckTopology {
     std::vector<std::pair<uint32_t, GatehouseRoof>> gates;
     std::vector<std::vector<float>> edges;
     std::vector<size_t> rampart_components;
+    std::vector<size_t> damaged_rampart_ladders;
     std::vector<FortressWallBay> bays;
     std::vector<std::vector<size_t>> adjacent_bays;
     float longest_climb{};
@@ -691,8 +692,11 @@ struct DeckTopology {
         const auto append = [&](Vec3 lower, Vec3 upper, std::optional<std::array<Vec3, 2>> roof_lip = {}) {
             if (Distance(lower, upper) < EndpointTolerance)
                 return;
-            const bool connected = FortressDeckMeleePath(world, upper, upper) &&
+            const bool upper_supported = FortressDeckMeleePath(world, upper, upper);
+            const bool connected = upper_supported &&
                 (lower.z == fort.center.z || FortressDeckMeleePath(world, lower, lower));
+            if (upper_supported && !connected && lower.z > fort.center.z)
+                damaged_rampart_ladders.push_back(links.size());
             links.push_back({lower, upper, connected, roof_lip});
             if (connected)
                 longest_climb = std::max(longest_climb, links.back().Length());
@@ -1219,11 +1223,11 @@ public:
     }
 
     DeckDestination RecoverDamagedRampartLadder(Vec3 from) const {
-        if (SameDeck(from, from))
+        if (topology_->damaged_rampart_ladders.empty() || SameDeck(from, from))
             return {};
-        for (size_t i = 0; i < links_.size(); ++i) {
+        for (const auto i : topology_->damaged_rampart_ladders) {
             const auto &link = links_[i];
-            if (link.connected || !OnSurvivingRampartLadder(world_, link, from))
+            if (!OnClimb(link, from))
                 continue;
             if (!link.roof_lip)
                 return {link.upper, Distance(from, link.upper), true};
