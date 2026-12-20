@@ -279,10 +279,10 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
     const uint64 Selected = Battle->GetSelectedRegimentCard();
     const auto Cards = Battle->GetRegimentCards();
     const auto *Unit = Cards.FindByPredicate([Selected](const auto &Card) { return Card.Id == Selected && Card.Living > 0; });
-    if (!Unit)
+    if (!Unit && State.CommandTier != 3)
         Unit =
             Cards.FindByPredicate([](const auto &Card) { return Card.bInCommand && Card.Living > 0 && Card.Cohesion.IsSet(); });
-    if (!Unit)
+    if (!Unit && State.CommandTier != 3)
         Unit = Cards.FindByPredicate([](const auto &Card) { return Card.Living > 0 && Card.Cohesion.IsSet(); });
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     const StaffPainter P{Geometry, Elements, Layer + 1, *Measure};
@@ -353,6 +353,46 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
             P.Text(PresenceX, 120, PresenceWidth, State.TacticalSkill.ToString(), Small, Quiet);
     }
     const double U = A + 14., UW = B - U - 13.;
+    if (State.CommandTier == 3)
+    {
+        if (const auto* Group = State.FindArmyGroup(State.SelectedArmyGroup))
+        {
+            P.Text(U, HeadingY, UW, Group->Name.ToString(), Title, Ivory);
+            P.Text(U, 46, UW, Group->Strength.ToString(), Small, Quiet);
+            P.Text(U, 73, UW, Group->Status.ToString(), Key, Gold);
+            P.Text(U, 100, UW, FText::Format(LOCTEXT("GroupMorale", "Боевой дух · {0}%"), Group->Morale).ToString(),
+                Small, Ivory);
+            P.Bar(U, 129, UW, 6, Group->Morale * .01, Green);
+        }
+        else
+            P.Text(U, HeadingY, UW, LOCTEXT("NoArmyGroup", "Нет доступной группы").ToString(), Title, Quiet);
+        const double X = B + 14., Width = (HQ ? C : W) - X - 12.;
+        if (HQ)
+        {
+            P.Text(X, HeadingY, Width, LOCTEXT("Army", "Состояние армии").ToString(), Title, Ivory);
+            int32 Row = 0;
+            for (const auto& Group : State.ArmyGroups)
+            {
+                if (Row == 3)
+                    break;
+                const double Y = 45. + 35. * Row++;
+                const FString Count = FString::FromInt(Group.Living);
+                const double CountWidth = Measure->Measure(Count, Key).X + 4.;
+                P.Box(X, Y + 4, 3, 14, Group.Node == State.SelectedArmyGroup ? Gold : Group.bAvailable ? Green : Red);
+                P.Text(X + 9, Y, Width - CountWidth - 14, Group.Name.ToString(), Small, Ivory);
+                P.Text(X + Width - CountWidth, Y, CountWidth, Count, Key, Gold);
+            }
+            PaintStaffMap(P, *Battle, Cards, C + 9, 10, W - C - 18, H - 18);
+        }
+        else
+        {
+            P.Text(X, HeadingY, Width, LOCTEXT("ArmyGroupCycle", "R · Следующая группа").ToString(), Title, Gold);
+            P.Text(X, 49, Width, State.CommandScope.ToString(), Small, Ivory);
+            P.Text(X, 76, Width, LOCTEXT("ArmyShortcuts", "H · На рубеж     K · Держать фланг     J · Удерживать всем").ToString(),
+                Small, Quiet);
+        }
+        return Layer + 1;
+    }
     if (Unit)
     {
         const FString Count = FString::Printf(TEXT("%d / %d"), Unit->Living, Unit->Starting);

@@ -2791,7 +2791,7 @@ struct FRegimentBattleSession
         std::vector<battle::RegimentId> Result;
         if (MissionProgress)
             for (const auto& Regiment : Simulation.regiments)
-                if (MissionProgress->AwaitsReserveRelease(Regiment.id))
+                if (MissionProgress->AwaitsReserveRelease(Regiment.id) || MissionProgress->HidesRegiment(Regiment.id))
                     Result.push_back(Regiment.id);
         return Result;
     }
@@ -6991,13 +6991,24 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     };
     SetGroupRole(Sector::MainBody);
     Field->OfficerInput.bCommandsOpen = true;
-    Field->SelectedOfficerRegiment = 1;
     auto& State = Field->OfficerHudState;
-    State.bActive = State.bCanCommand = State.bAdditionalRegiments = true;
-    State.CommandTier = 3;
-    State.Regiment = FText::FromString(TEXT("Французские вольтижёры 3"));
-    State.SignalWarning = FText::FromString(TEXT("Вне слышимости"));
-    State.SignalStatus = FText::FromString(TEXT("До полка 202 м · радиус 18 м"));
+    using O = ERegimentPlayerOrder;
+    TestTrue(TEXT("The actual army officer has no selected regiment or local signal"),
+        State.CommandTier == 3 && !Field->GetSelectedRegimentCard() && !State.bAdditionalRegiments &&
+        State.SignalStatus.IsEmpty() && State.SignalWarning.IsEmpty() && State.Regiment.IsEmpty());
+    Field->SelectRegimentCard(3, false);
+    TestFalse(TEXT("Selecting a regiment card cannot redirect army orders"), bool(Field->GetSelectedRegimentCard()));
+    for (const auto Action : {O::NextRegiment, O::Maneuver, O::Hold, O::Follow, O::Line, O::FireSector,
+        O::MeleeAssault, O::GroupLine, O::GroupManeuver, O::Pace})
+    {
+        TestFalse(TEXT("No direct orders for the general"), Field->IsOfficerOrderVisible(Action));
+        Field->IssueOfficerOrder(Action);
+    }
+    TestTrue(TEXT("Old shortcuts cannot queue a local order or begin targeting"),
+        !Session.PlotOrder && Session.PendingCommands.empty() && !Field->GetSelectedRegimentCard());
+    Field->CancelOfficerTarget();
+    Field->OfficerInput.bCommandsOpen = true;
+    Session.PendingCommands.clear();
     const auto Hud = SNew(SRegimentBattleHud).Field(Field);
     const auto OnDesk = [&](const FString& Caption)
     {
@@ -7009,14 +7020,33 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     };
     for (const auto* Action : {TEXT("Всем группам выдвинуться"), TEXT("Назначить главный удар"),
         TEXT("Группе выйти на рубеж"), TEXT("Группе оборонять сектор"), TEXT("Группе отойти"),
-        TEXT("Усилить участок резервом"), TEXT("Переместить полк"), TEXT("Вне слышимости")})
+        TEXT("Усилить участок резервом")})
         TestTrue(FString::Printf(TEXT("Visible above the officer strip without scrolling: %s"), Action), OnDesk(Action));
+    for (const auto* Label : {TEXT("Переместить полк"), TEXT("Выбранный полк"), TEXT("Следующий полк"),
+        TEXT("полков доступно"), TEXT("До полка"), TEXT("Голосовые приказы")})
+        TestFalse(FString::Printf(TEXT("No local controls on army sheet: %s"), Label),
+            Locate(Locate, FArrangedWidget(Hud, View), Label).IsSet());
+    const auto FirstGroup = State.SelectedArmyGroup;
+    Field->IssueOfficerOrder(O::NextArmyGroup);
+    TestTrue(TEXT("The keyboard cycles to another group without selecting a regiment"),
+        FirstGroup && State.SelectedArmyGroup && State.SelectedArmyGroup != FirstGroup && !Field->GetSelectedRegimentCard());
+    Field->SelectArmyGroup(General->Node);
+    TestTrue(TEXT("An army root is not a recipient"), State.SelectedArmyGroup != General->Node);
     for (uint64 Id : {1u, 3u})
     {
-        Field->SelectedOfficerRegiment = Id;
         const auto* Leaf = Entries.FindByPredicate([Id](const auto& Entry) { return Entry.Regiment == Id; });
         const auto* Group = Leaf ? Entries.FindByPredicate([Leaf](const auto& Entry) { return Entry.Node == Leaf->Parent; }) : nullptr;
-        TestTrue(TEXT("Changing the selected regiment updates the named recipient group"), Group && OnDesk(Group->Name.ToString()));
+        if (!TestNotNull(TEXT("The hierarchy contains the expected group"), Group))
+            return false;
+        TestTrue(TEXT("Each group is visible and selectable on the desk"), OnDesk(Group->Name.ToString()) &&
+            Click(Hud, FName(*FString::Printf(TEXT("ArmyGroup_%llu"), Group->Node))));
+        TestTrue(TEXT("The preview addresses the clicked group"),
+            Field->GetStaffOrderPreview(O::GeneralDefend).ToString().Contains(Group->Name.ToString()));
+        Field->IssueOfficerOrder(O::WingHold);
+        TestTrue(TEXT("The hold order reaches the clicked group as a single staff task"),
+            Session.PendingCommands.size() == 1 && Session.PendingCommands.front().command.command_task.recipient.value == Group->Node &&
+            Session.PendingCommands.front().command.command_task.staff_directive == battle::command::StaffDirective::HoldWing);
+        Session.PendingCommands.clear();
     }
     TestFalse(TEXT("The staff does not offer a retry before any dispatch failed"), OnDesk(TEXT("Повторить отправку")));
     TestTrue(TEXT("An army-wide nearest-target action can be issued despite the local signal limit"),
@@ -7036,7 +7066,41 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     SetGroupRole(Sector::Reserve);
     TestTrue(TEXT("A live reserve enables reinforcement and clears its blocker"),
         OnDesk(Reinforce) && LocatedButtonEnabled && *LocatedButtonEnabled && !OnDesk(NoReserve));
-    State.CommandTier = 1;
+    Session.PendingCommands.clear();
+    Field->IssueOfficerOrder(O::GeneralDefend);
+    auto* Third = battle::FindRegiment(Simulation, {3});
+    auto* Fourth = battle::FindRegiment(Simulation, {4});
+    if (!Third || !Fourth)
+        return false;
+    const auto BeforeLoss = Field->GetStaffOrderPreview(O::GeneralDefend);
+    const auto Lost = int32(Third->units.size());
+    Fourth->morale = .47f;
+    Third->units.clear();
+    SetGroupRole(Sector::Reserve);
+    const auto* Remaining = State.FindArmyGroup(State.SelectedArmyGroup);
+    TestTrue(TEXT("The group counts survivors, losses and their remaining morale"),
+        Remaining && Remaining->Living == int32(Fourth->units.size()) && Remaining->Losses == Lost && Remaining->Morale == 47);
+    TestTrue(TEXT("Losing one member preserves the chosen group and the plotted order"),
+        Session.PlotOrder && Field->GetStaffOrderPreview(O::GeneralDefend).EqualTo(BeforeLoss));
+    Fourth->units.clear();
+    SetGroupRole(Sector::Reserve);
+    TestTrue(TEXT("A lost group cancels the plotted order without redirecting it"),
+        !Session.PlotOrder && Session.PendingCommands.empty() &&
+        !Field->GetStaffOrderPreview(O::GeneralDefend).EqualTo(BeforeLoss));
+    Field->IssueOfficerOrder(O::CommandHold);
+    TestEqual(TEXT("Army-wide orders skip destroyed groups"), Session.PendingCommands.size(), size_t(2));
+    Session.PendingCommands.clear();
+    const auto* Captain = Entries.FindByPredicate([](const auto& Entry) { return Entry.Regiment == 1; });
+    if (!Captain || battle::AcquireControl(Simulation, {Captain->Commander}) != battle::Status::Ok)
+        return false;
+    Field->UpdateOfficerCamera(0.f);
+    Field->OfficerInput.bCommandsOpen = true;
+    TestEqual(TEXT("A captain retains his actual regiment"), Field->GetSelectedRegimentCard(), uint64(1));
+    TestTrue(TEXT("A captain retains local controls"), Field->IsOfficerOrderVisible(O::Hold));
+    const auto CaptainHud = SNew(SRegimentBattleHud).Field(Field);
+    CaptainHud->SlatePrepass();
+    TestTrue(TEXT("The captain sees his own movement order"),
+        Locate(Locate, FArrangedWidget(CaptainHud, View), TEXT("Переместить полк")).IsSet());
     TestFalse(TEXT("A regimental officer has no army-wide attack control"), OnDesk(TEXT("Назначить главный удар")));
     Field->IssueOfficerOrder(ERegimentPlayerOrder::GeneralMainAttack);
     TestFalse(TEXT("A stale staff click cannot enter army targeting after a tier change"), Session.PlotOrder.IsSet());
@@ -8966,7 +9030,7 @@ bool ARegimentBattleField::ProjectCommander(uint64 UnitId, FVector2D& Normalized
 
 void ARegimentBattleField::ToggleSkirmishers(uint64 NodeId)
 {
-    if (!Session || Session->Simulation.outcome != battle::BattleOutcome::Running)
+    if (!Session || RegimentStaffOrders::PlayerArmy(Session->Simulation) || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return;
     const auto* Entry = Session->DecisionEntries.FindByPredicate(
         [NodeId](const auto& Decision) { return Decision.Node == NodeId; });
@@ -8985,7 +9049,7 @@ void ARegimentBattleField::ToggleSkirmishers(uint64 NodeId)
 
 void ARegimentBattleField::RallyRegiment(uint64 NodeId)
 {
-    if (!Session || Session->Simulation.outcome != battle::BattleOutcome::Running)
+    if (!Session || RegimentStaffOrders::PlayerArmy(Session->Simulation) || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return;
     const auto* Entry = Session->DecisionEntries.FindByPredicate(
         [NodeId](const auto& Decision) { return Decision.Node == NodeId; });
@@ -9691,10 +9755,107 @@ bool IsSelectedArtillery(const battle::World& World, const battle::RegimentState
 }
 }
 
+uint64 ARegimentBattleField::StaffSelection() const
+{
+    if (!Session || OfficerHudState.CommandTier != 3)
+        return SelectedOfficerRegiment;
+    return RegimentStaffOrders::ArmyMember(Session->Simulation, OfficerHudState.SelectedArmyGroup,
+        Session->ProtectedReserves()).value;
+}
+
+void ARegimentBattleField::SelectArmyGroup(uint64 Node)
+{
+    if (!Session || OfficerHudState.CommandTier != 3 || !OfficerHudState.bActive ||
+        !RegimentStaffOrders::ArmyMember(Session->Simulation, Node, Session->ProtectedReserves()))
+        return;
+    if (OfficerHudState.SelectedArmyGroup != Node)
+    {
+        CancelOfficerTarget();
+        OfficerHudState.SelectedArmyGroup = Node;
+        OfficerHudState.bCanRetryDispatch = false;
+        Session->LastStatusOfficer = {};
+        ShowOfficerNotice(FText::GetEmpty());
+    }
+}
+
+void ARegimentBattleField::RefreshArmyGroups()
+{
+    using namespace battle::command;
+    auto& State = OfficerHudState;
+    auto& Groups = State.ArmyGroups;
+    const auto& World = Session->Simulation;
+    Groups.Reset();
+    const auto* Army = RegimentStaffOrders::PlayerArmy(World);
+    if (!Army)
+        return;
+    const auto& Command = *World.command_state;
+    const auto Excluded = Session->ProtectedReserves();
+    int32 Living = 0, Losses = 0;
+    for (const auto& Node : Command.hierarchy.nodes)
+    {
+        if (!RegimentStaffOrders::ArmyOwnsGroup(Command.hierarchy, *Army, Node))
+            continue;
+        FRegimentArmyGroup Row;
+        Row.Node = Node.id.value;
+        double Morale = 0.;
+        bool bVisible = false;
+        for (const auto Id : OwnedRegiments(Command.hierarchy, Node.id))
+        {
+            const auto* Regiment = battle::FindRegiment(World, Id);
+            if (!Regiment || Regiment->team != Army->team ||
+                (Session->MissionProgress && Session->MissionProgress->HidesRegiment(Id)))
+                continue;
+            bVisible = true;
+            const int32 Count = int32(Regiment->units.size());
+            Row.Living += Count;
+            Row.Losses += FMath::Max(0, int32(Regiment->initial_count) - Count);
+            Morale += Count * Regiment->morale;
+        }
+        if (!bVisible)
+            continue;
+        Living += Row.Living;
+        Losses += Row.Losses;
+        Row.Morale = Row.Living ? FMath::RoundToInt(100. * Morale / Row.Living) : 0;
+        Row.bAvailable = bool(RegimentStaffOrders::ArmyMember(World, Row.Node, Excluded));
+        Row.Name = Node.name.empty() ? FText::Format(LOCTEXT("ArmyGroup", "Группа {0}"), Row.Node)
+            : FText::AsCultureInvariant(UTF8_TO_TCHAR(Node.name.c_str()));
+        if (const auto* Part = FindNode(Command.hierarchy, Node.parent); Part && Part->level == Level::Part)
+        {
+            const auto Wing = Part->name.empty() ? FText::Format(LOCTEXT("ArmyPart", "Соединение {0}"), Part->id.value)
+                : FText::AsCultureInvariant(UTF8_TO_TCHAR(Part->name.c_str()));
+            Row.Name = FText::Format(LOCTEXT("ArmyWingAndGroup", "{0} · {1}"), Wing, Row.Name);
+        }
+        Row.Strength = FText::Format(LOCTEXT("ArmyStrength", "В строю {0} · Потери {1}"), Row.Living, Row.Losses);
+        const auto Runtime = std::ranges::find(Command.nodes, Node.id, &NodeRuntime::node);
+        Row.Status = !Row.Living ? LOCTEXT("ArmyGroupLost", "Выбыла из боя")
+            : !Row.bAvailable ? LOCTEXT("ArmyGroupUnavailable", "Недоступна для приказов")
+            : Runtime != Command.nodes.end() ? DecisionState(Runtime->memory.state) : LOCTEXT("UnknownGroupState", "Нет донесения");
+        if (Row.bAvailable && Node.sector_role == SectorRole::Reserve && Runtime != Command.nodes.end() &&
+            Runtime->memory.state != FsmState::Reserve)
+            Row.Status = FText::Format(LOCTEXT("ArmyReserveState", "Резерв · {0}"), Row.Status);
+        Groups.Add(MoveTemp(Row));
+    }
+    State.CommandScope = FText::Format(LOCTEXT("ArmyCommandScope", "Группы · {0}     В строю · {1}     Потери · {2}"),
+        Groups.Num(), Living, Losses);
+    const auto* Current = State.FindArmyGroup(State.SelectedArmyGroup);
+    if (!Current || !Current->bAvailable)
+    {
+        if (State.SelectedArmyGroup)
+            CancelOfficerTarget();
+        const auto* First = Groups.FindByPredicate([](const auto& Group) { return Group.bAvailable; });
+        State.SelectedArmyGroup = First ? First->Node : 0;
+    }
+}
+
 bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) const
 {
     using O = ERegimentPlayerOrder;
     const auto& State = OfficerHudState;
+    if (Order == O::NextArmyGroup)
+        return State.CommandTier == 3 && State.ArmyGroups.Num() > 1;
+    if (State.CommandTier == 3 && Order != O::Release && Order != O::AscendFortress &&
+        Order != O::DescendFortress && !RegimentStaffOrders::IsStaffOrder(Order))
+        return false;
     if (State.DragonTorsoLimit)
         return Order == O::Release || Order == O::FlightGround ||
             ((Order == O::FlightLow || Order == O::FlightHigh) && State.DragonWoundCounts[3] < 2);
@@ -9750,7 +9911,7 @@ FText ARegimentBattleField::GetStaffOrderPreview(ERegimentPlayerOrder Order) con
 {
     if (!Session || !RegimentStaffOrders::IsStaffOrder(Order))
         return FText::GetEmpty();
-    return RegimentStaffOrders::Describe(Session->Simulation, Order, {SelectedOfficerRegiment}, {}, {});
+    return RegimentStaffOrders::Describe(Session->Simulation, Order, {StaffSelection()}, {}, {}, Session->ProtectedReserves());
 }
 
 bool ARegimentBattleField::IsGeneralOrderOverview() const
@@ -9787,6 +9948,22 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         ShowOfficerNotice(IsBattlePaused()
             ? LOCTEXT("CommandDuringPossessionChangePaused", "Продолжите бой, чтобы завершить смену управления.")
             : LOCTEXT("CommandDuringPossessionChange", "Смена управления ещё выполняется."));
+        return;
+    }
+    if (Order == ERegimentPlayerOrder::NextArmyGroup)
+    {
+        const auto& Groups = OfficerHudState.ArmyGroups;
+        const int32 Current = Groups.IndexOfByPredicate([this](const auto& Group)
+            { return Group.Node == OfficerHudState.SelectedArmyGroup; });
+        for (int32 Step = 1; Step <= Groups.Num(); ++Step)
+        {
+            const auto& Next = Groups[(Current + Step) % Groups.Num()];
+            if (Next.bAvailable)
+            {
+                SelectArmyGroup(Next.Node);
+                break;
+            }
+        }
         return;
     }
     if (Order == ERegimentPlayerOrder::Release)
@@ -9957,6 +10134,12 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         return;
     }
     const bool bStaff = RegimentStaffOrders::IsStaffOrder(Order);
+    if (bStaff && OfficerHudState.CommandTier == 3 && !StaffSelection())
+    {
+        CancelOfficerTarget();
+        ShowOfficerNotice(LOCTEXT("ArmyUnavailable", "Нет доступной группы"));
+        return;
+    }
     if (!bStaff && !OfficerHudState.bCanCommand)
         return;
     if (Order == ERegimentPlayerOrder::Pace)
@@ -10066,7 +10249,7 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
     const auto Excluded = bStaff ? Session->ProtectedReserves() : std::vector<battle::RegimentId>{};
     const auto Before = Session->NextCommandSequence;
     ShowOfficerNotice(bStaff
-        ? RegimentStaffOrders::Queue(World, *Session->Navigation, Order, {SelectedOfficerRegiment}, {}, {},
+        ? RegimentStaffOrders::Queue(World, *Session->Navigation, Order, {StaffSelection()}, {}, {},
             Session->PendingCommands, Session->NextCommandSequence, Excluded)
         : RegimentOfficerOrders::QueueOrder(World, *Session->Navigation, {SelectedOfficerRegiment}, Order, {},
             Session->PendingCommands, Session->NextCommandSequence, Session->FormationContext(Regiment ? Regiment->team : 0)));
@@ -10277,6 +10460,8 @@ uint64 ARegimentBattleField::GetSelectedRegimentCard() const
         return 0;
     if (!Session->Simulation.controlled)
         return Session->OverviewRegiment.Get(0);
+    if (OfficerHudState.CommandTier == 3)
+        return 0;
     if (SelectedOfficerRegiment)
         return SelectedOfficerRegiment;
     if (const auto* Direct = Session->FieldCards.FindByPredicate([](const auto& Card)
@@ -10322,7 +10507,8 @@ void ARegimentBattleField::SelectRegimentCard(uint64 Id, bool bFollowCamera)
         }
         return;
     }
-    if (Card->bMagic || RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
+    if (RegimentStaffOrders::PlayerArmy(World) || Card->bMagic ||
+        RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
         return;
     if (!RegimentOfficerOrders::CanSelectRegiment(World, World.controlled, {Id}))
     {
@@ -10510,6 +10696,12 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     const auto* Regiment = battle::FindRegiment(World, {SelectedOfficerRegiment});
     if (!Regiment && !bStaff)
         return;
+    const battle::RegimentId StaffMember{bStaff ? StaffSelection() : 0};
+    if (bStaff && (!IsOfficerOrderVisible(*Session->PlotOrder) || (OfficerHudState.CommandTier == 3 && !StaffMember)))
+    {
+        CancelOfficerTarget();
+        return;
+    }
     const bool bRelease = Session->PlotOrder && Session->DragAnchor &&
         Controller.WasInputKeyJustReleased(EKeys::LeftMouseButton);
     // Repeated press events during a held gesture must not move the first endpoint.
@@ -10594,22 +10786,22 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 Session->FieldLines.Add({GroundAt(Flank - HalfDepth), GroundAt(Flank + HalfDepth), Kind});
             }
         };
-        if (bStaff)
+        const auto OutlineRecipients = [&](std::optional<battle::Vec3> Point)
         {
             constexpr int32 MaxOutlinedRegiments = 24;
             int32 Outlined = 0;
-            for (const auto Id : RegimentStaffOrders::PreviewRecipients(World, Mode, {SelectedOfficerRegiment}))
+            for (const auto Id : RegimentStaffOrders::PreviewRecipients(World, Mode, StaffMember, Session->ProtectedReserves(), Point))
             {
                 if (const auto* Recipient = battle::FindRegiment(World, Id);
-                    Recipient && (!Session->MissionProgress || !Session->MissionProgress->AwaitsReserveRelease(Id)))
+                    Recipient && !Recipient->units.empty() && !Recipient->panic)
                 {
                     MarkFormation(*Recipient, ERegimentFieldLineKind::OrderRecipient);
                     if (++Outlined == MaxOutlinedRegiments)
                         break;
                 }
             }
-        }
-        else
+        };
+        if (!bStaff)
             MarkFormation(*Regiment, ERegimentFieldLineKind::OrderRecipient);
 
         FVector RayOrigin, Ray;
@@ -10685,13 +10877,15 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         if (bStaff || bEnemy || Mode == ERegimentPlayerOrder::FireArea)
         {
             const bool bScreen = Mode == ERegimentPlayerOrder::FireScreen;
-            const auto Excluded = bStaff && (bMainAttack || bRelease)
+            if (bStaff)
+                OutlineRecipients(Point);
+            const auto Excluded = bStaff
                 ? Session->ProtectedReserves() : std::vector<battle::RegimentId>{};
             const auto EnemyPick = bEnemy && !bMainAttack ? RegimentOfficerOrders::PointedEnemyRay(World,
                 (RayOrigin - BattleOrigin) / CentimetersPerMeter, Ray, Cursor, Mode == ERegimentPlayerOrder::Pursue, bScreen)
                 : std::nullopt;
             const auto MainAttackPick = bMainAttack && Cursor
-                ? RegimentStaffOrders::PointedMainAttack(World, {SelectedOfficerRegiment}, Point, CursorMargin, Excluded)
+                ? RegimentStaffOrders::PointedMainAttack(World, StaffMember, Point, CursorMargin, Excluded)
                 : RegimentStaffOrders::FMainAttackTarget{};
             const auto Enemy = EnemyPick ? EnemyPick->Regiment : MainAttackPick.Regiment;
             const auto* TargetRegiment = battle::FindRegiment(World, Enemy);
@@ -10720,8 +10914,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             }
             if (bStaff)
                 OfficerHudState.TargetPreview = bMainAttack && !bCanAim ? MainAttackPick.Blocker
-                    : RegimentStaffOrders::Describe(World, Mode, {SelectedOfficerRegiment},
-                        bEnemy ? std::nullopt : std::optional{Point}, Enemy);
+                    : RegimentStaffOrders::Describe(World, Mode, StaffMember,
+                        bEnemy ? std::nullopt : std::optional{Point}, Enemy, Excluded);
             else
                 OfficerHudState.TargetPreview = bAboveArtillery ? AirborneTarget : TargetRegiment
                     ? FText::Format(bScreen
@@ -10744,7 +10938,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 }
                 const auto Before = Session->NextCommandSequence;
                 ShowOfficerNotice(bStaff
-                    ? RegimentStaffOrders::Queue(World, *Session->Navigation, Mode, {SelectedOfficerRegiment},
+                    ? RegimentStaffOrders::Queue(World, *Session->Navigation, Mode, StaffMember,
                         bEnemy ? std::nullopt : std::optional{Point}, Enemy,
                         Session->PendingCommands, Session->NextCommandSequence, Excluded)
                     : RegimentOfficerOrders::QueueOrder(World, *Session->Navigation, Regiment->id,
@@ -11039,8 +11233,8 @@ void ARegimentBattleField::UpdateVoiceOrderReadiness()
 {
     const auto& Rules = Session->Simulation.scenario.rules;
     const bool bFullSheet = OfficerCommandsOpen();
-    if (!bFullSheet && (!OfficerHudState.bActive || !Rules.local_player_signals ||
-        OfficerHudState.bMage || OfficerHudState.DragonTorsoLimit || !SelectedOfficerRegiment))
+    if (OfficerHudState.CommandTier == 3 || (!bFullSheet && (!OfficerHudState.bActive || !Rules.local_player_signals ||
+        OfficerHudState.bMage || OfficerHudState.DragonTorsoLimit || !SelectedOfficerRegiment)))
     {
         Session->VoiceOrderReadiness.Reset();
         return;
@@ -11112,7 +11306,7 @@ FText ARegimentBattleField::GetVoiceOrderRange() const
 
 void ARegimentBattleField::IssueVoiceOrder(battle::OfficerOrderAction Action)
 {
-    if (!battle::IsOfficerOrderAction(Action) || !VoiceOrderInputBlocker().IsEmpty())
+    if (OfficerHudState.CommandTier == 3 || !battle::IsOfficerOrderAction(Action) || !VoiceOrderInputBlocker().IsEmpty())
         return;
     const auto& World = Session->Simulation;
     const battle::RegimentId Recipient{SelectedOfficerRegiment};
@@ -11149,7 +11343,7 @@ FText ARegimentBattleField::GetHeroEraTip() const
 FText ARegimentBattleField::GetVoiceOrderCue() const
 {
     using namespace RegimentVoiceOrders;
-    if (!Session || IsChoosingOfficer() || PreparedSpell || Session->PlotOrder ||
+    if (!Session || OfficerHudState.CommandTier == 3 || IsChoosingOfficer() || PreparedSpell || Session->PlotOrder ||
         OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed || (Mission && Mission->IsBattleReportOpen()))
         return FText::GetEmpty();
     const auto& World = Session->Simulation;
@@ -12479,7 +12673,8 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         {EKeys::Nine, ERegimentPlayerOrder::Pursue}, {EKeys::M, ERegimentPlayerOrder::Maneuver},
         {EKeys::H, RegimentHigherManeuverShortcut(OfficerHudState.CommandTier)}, {EKeys::T, ERegimentPlayerOrder::Pace},
         {EKeys::B, ERegimentPlayerOrder::Cover}, {EKeys::Y, ERegimentPlayerOrder::FireSector},
-        {EKeys::F, bShift ? ERegimentPlayerOrder::FollowRearRank : ERegimentPlayerOrder::Follow}, {EKeys::R, ERegimentPlayerOrder::NextRegiment},
+        {EKeys::F, bShift ? ERegimentPlayerOrder::FollowRearRank : ERegimentPlayerOrder::Follow},
+        {EKeys::R, OfficerHudState.CommandTier == 3 ? ERegimentPlayerOrder::NextArmyGroup : ERegimentPlayerOrder::NextRegiment},
         {EKeys::J, ERegimentPlayerOrder::CommandHold}, {EKeys::K, ERegimentPlayerOrder::WingHold}
     };
     if (bStationPressed && CanUsePersonalOfficerInput(bViewportFocused))
@@ -14021,6 +14216,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             RestoreOfficerCamera();
         }
         PossessedOfficer = SelectedOfficerRegiment = 0;
+        OfficerHudState.ArmyGroups.Reset();
+        OfficerHudState.SelectedArmyGroup = 0;
         CloseMagicPicker();
         ClearPreparedMagic();
         SelectedMagicSchool.Reset();
@@ -14209,7 +14406,21 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     OfficerHudState.TacticalSkill = Entry ? Entry->TacticalSkill : FText::GetEmpty();
     OfficerHudState.RankIcon = FText::FromString(Entry ? Entry->RankIcon : TEXT("◆"));
     OfficerHudState.Portrait = Entry ? Entry->Portrait : TWeakObjectPtr<UTexture2D>{};
-    OfficerHudState.CommandTier = Entry ? Entry->CommandTier : 1;
+    const bool bArmy = RegimentStaffOrders::PlayerArmy(World) != nullptr;
+    if (bNewOfficer || bArmy != (OfficerHudState.CommandTier == 3))
+    {
+        OfficerHudState.ArmyGroups.Reset();
+        OfficerHudState.SelectedArmyGroup = 0;
+        Session->LastStatusOfficer = {};
+        if (bArmy)
+        {
+            Session->bFireSector = false;
+            Session->VoiceOrderReadiness.Reset();
+            Session->VoiceOrderReceipt.Reset();
+        }
+        CancelOfficerTarget();
+    }
+    OfficerHudState.CommandTier = bArmy ? 3 : Entry && !Entry->bGeneral ? Entry->CommandTier : 1;
     OfficerHudState.CommandTitle = OfficerHudState.CommandTier == 3 ? LOCTEXT("ArmyOrders", "Приказы армии")
         : OfficerHudState.CommandTier == 2 ? LOCTEXT("GroupOrders", "Приказы группе") : LOCTEXT("RegimentOrders", "Приказы полку");
     if (bNewOfficer || !Session->LastAdjutantStatus.IsSet() ||
@@ -14226,19 +14437,21 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                     Staff->ready, Staff->delivering, Staff->coming_to_staff, Staff->lost, Staff->recruited);
                 const auto* Donor = battle::FindRegiment(World, Staff->donor);
                 OfficerHudState.AdjutantDonor = Donor
-                    ? FText::Format(LOCTEXT("AdjutantDonor", "Пополнение · {0}"), RegimentName(*Donor))
+                    ? LOCTEXT("ArmyAdjutantDonor", "Пополнение · из ближайшей конницы")
                     : LOCTEXT("AdjutantNoAvailableDonor", "Пополнение · нет доступного кавалерийского полка");
                 OfficerHudState.bCanRequestAdjutant = Donor && World.outcome == battle::BattleOutcome::Running;
             }
     }
-    const auto Regiments = bDragon ? std::vector<battle::RegimentId>{Unit->regiment} :
-        RegimentOfficerOrders::Regiments(World, Unit->id);
-    const auto Posts = World.scenario.fortress && !OfficerHudState.bMagicCircle
+    const auto Regiments = bArmy ? std::vector<battle::RegimentId>{} :
+        bDragon ? std::vector<battle::RegimentId>{Unit->regiment} : RegimentOfficerOrders::Regiments(World, Unit->id);
+    const auto Posts = !bArmy && World.scenario.fortress && !OfficerHudState.bMagicCircle
         ? RegimentOfficerOrders::WallPosts(World, Unit->id)
         : std::vector<battle::RegimentId>{};
     const battle::RegimentId Selected{SelectedOfficerRegiment};
     OfficerHudState.bWallPost = std::ranges::find(Posts, Selected) != Posts.end();
-    if (!OfficerHudState.bWallPost && std::ranges::find(Regiments, Selected) == Regiments.end())
+    if (bArmy)
+        SelectedOfficerRegiment = 0;
+    else if (!OfficerHudState.bWallPost && std::ranges::find(Regiments, Selected) == Regiments.end())
     {
         if (SelectedOfficerRegiment)
         {
@@ -14466,15 +14679,19 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Session->LastStatusOfficer = Unit->id;
         Session->LastStatusRegiment = {SelectedOfficerRegiment};
         Session->LastOfficerStatusTick = World.tick;
+        if (bArmy)
+            RefreshArmyGroups();
+        const battle::RegimentId StaffMember{StaffSelection()};
+        const auto Excluded = Session->ProtectedReserves();
         OfficerHudState.StaffOrderStatus = OfficerHudState.CommandTier >= 2
-            ? RegimentStaffOrders::Latest(World, {SelectedOfficerRegiment}, Session->PendingCommands) : FText::GetEmpty();
+            ? RegimentStaffOrders::Latest(World, StaffMember, Session->PendingCommands) : FText::GetEmpty();
         // A destination changes which reserve is closest. Availability only needs the planner's preview.
-        OfficerHudState.bCanReinforceSector = OfficerHudState.CommandTier == 3 &&
+        OfficerHudState.bCanReinforceSector = bArmy && StaffMember &&
             !RegimentStaffOrders::PreviewRecipients(World, ERegimentPlayerOrder::GeneralReinforce,
-                {SelectedOfficerRegiment}).empty();
+                StaffMember, Excluded).empty();
         OfficerHudState.bCanRetryDispatch = OfficerHudState.CommandTier >= 2 &&
-            !battle::command::PlanStaffOrders(World, Unit->id, battle::command::StaffDirective::Retry,
-                {SelectedOfficerRegiment}, {}, {}).empty();
+            !RegimentStaffOrders::PreviewRecipients(World, ERegimentPlayerOrder::StaffRetry,
+                StaffMember, Excluded).empty();
         OfficerHudState.FireActivity = Regiment ? RegimentOfficerOrders::DescribeFireActivity(World, *Regiment)
             : FText::GetEmpty();
         OfficerHudState.BatteryActivity = FText::GetEmpty();
@@ -14585,8 +14802,9 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         }
     }
     OfficerHudState.bAdditionalRegiments = Regiments.size() > 1 || (OfficerHudState.bWallPost && !Regiments.empty());
-    OfficerHudState.CommandScope = FText::Format(LOCTEXT("OfficerScope", "{0} · полков доступно: {1}"),
-        Entry ? Entry->Name : OfficerHudState.Officer, int32(Regiments.size()));
+    if (!bArmy)
+        OfficerHudState.CommandScope = FText::Format(LOCTEXT("OfficerScope", "{0} · полков доступно: {1}"),
+            Entry ? Entry->Name : OfficerHudState.Officer, int32(Regiments.size()));
     const auto PreviousSignalWarning = MoveTemp(OfficerHudState.SignalWarning);
     OfficerHudState.SignalStatus = OfficerHudState.SignalWarning = OfficerHudState.SignalSupport = FText::GetEmpty();
     OfficerHudState.bTemporaryCommand = false;
@@ -14653,7 +14871,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 : Session->bHintSeesEnemy ? ERegimentContextHint::Enemy : ERegimentContextHint::Maneuver;
         }
     }
-    OfficerHudState.Regiment = OfficerHudState.bMagicCircle ? MagicSchoolName(ControlledMagicSchool(World))
+    OfficerHudState.Regiment = bArmy ? FText::GetEmpty() : OfficerHudState.bMagicCircle ? MagicSchoolName(ControlledMagicSchool(World))
         : Regiment ? RegimentName(*Regiment) : OfficerHudState.bMage ? LOCTEXT("IndependentMage", "Самостоятельный маг")
         : LOCTEXT("NoSubordinateRegiment", "Нет боеспособных полков");
     OfficerHudState.RegimentCondition = Regiment ? FText::Format(LOCTEXT("OfficerRegimentCondition",

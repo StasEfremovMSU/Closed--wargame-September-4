@@ -85,7 +85,7 @@ enum class ERegimentPlayerOrder : uint8
     StaffRelease, StaffRetry, OpenOrder,
     NextWallPost, ReinforceWall, AscendFortress, DescendFortress,
     ClaimSiegeLadder, RaiseSiegeLadder, ClaimSiegeRam, StrikeSiegeGate, AttackSiegeSegment,
-    Avalanche, FlightGround, FlightLow, FlightHigh
+    Avalanche, FlightGround, FlightLow, FlightHigh, NextArmyGroup
 };
 
 enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
@@ -287,8 +287,27 @@ struct FRegimentPersonalCombatHudState
     float Counter = 0.f;
 };
 
+struct FRegimentArmyGroup
+{
+    uint64 Node = 0;
+    FText Name;
+    FText Status;
+    FText Strength;
+    int32 Living = 0;
+    int32 Losses = 0;
+    int32 Morale = 0;
+    bool bAvailable = false;
+};
+
 struct FRegimentOfficerHudState
 {
+    TArray<FRegimentArmyGroup> ArmyGroups;
+    uint64 SelectedArmyGroup = 0;
+    const FRegimentArmyGroup* FindArmyGroup(uint64 Node) const
+    {
+        return ArmyGroups.FindByPredicate([Node](const auto& Group) { return Group.Node == Node; });
+    }
+
     bool bMage = false;
     bool bTimeSpellBook = false;
     static constexpr int32 SpellsPerPage = 3;
@@ -562,6 +581,7 @@ public:
     uint64 GetPreferredOfficerNode() const { return PreferredOfficerNode; }
     void CloseOfficerPicker();
     void ChooseOfficer(uint64 NodeId);
+    void SelectArmyGroup(uint64 Node);
     void IssueOfficerOrder(ERegimentPlayerOrder Order);
     bool IsOfficerOrderVisible(ERegimentPlayerOrder Order) const;
     FText GetStaffOrderPreview(ERegimentPlayerOrder Order) const;
@@ -704,6 +724,8 @@ private:
     uint64 PreferredOfficerNode = 0;
     uint64 PossessedOfficer = 0;
     uint64 SelectedOfficerRegiment = 0;
+    uint64 StaffSelection() const;
+    void RefreshArmyGroups();
     float OfficerNoticeSeconds = 0.f;
     float OfficerCueSeconds = 0.f;
     float OfficerAimSeconds = 0.f;

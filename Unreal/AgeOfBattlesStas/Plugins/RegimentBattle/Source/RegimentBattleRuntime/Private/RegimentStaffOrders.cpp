@@ -182,6 +182,83 @@ FText RegimentExecution(const battle::World& World, const cmd::CommandTask& Task
 }
 }
 
+const cmd::CommandNode* PlayerArmy(const battle::World& World)
+{
+    if (!World.command_state || !World.controlled)
+        return nullptr;
+    const auto* Unit = battle::FindUnit(World, World.controlled);
+    const auto Officer = std::ranges::find(World.officers, World.controlled, &battle::OfficerSpec::unit);
+    if (!Unit || !Unit->alive || Officer == World.officers.end())
+        return nullptr;
+    const auto& Nodes = World.command_state->hierarchy.nodes;
+    const auto Root = std::ranges::find_if(Nodes, [&](const auto& Node)
+    {
+        return Node.level == cmd::Level::Army && Node.commander == Officer->id &&
+            Node.team == battle::UnitTeam(World, *Unit);
+    });
+    return Root == Nodes.end() ? nullptr : &*Root;
+}
+
+bool ArmyOwnsGroup(const cmd::CommandHierarchy& Hierarchy, const cmd::CommandNode& Army, const cmd::CommandNode& Group)
+{
+    if (Group.level != cmd::Level::Group || Group.team != Army.team)
+        return false;
+    const auto* Parent = cmd::FindNode(Hierarchy, Group.parent);
+    return Parent && (Parent->id == Army.id || (Parent->level == cmd::Level::Part &&
+        Parent->parent == Army.id && Parent->team == Army.team));
+}
+
+// Only the legacy staff planner needs a leaf. Resolve it from the live group at the point of use.
+battle::RegimentId ArmyMember(const battle::World& World, uint64 GroupId, std::span<const battle::RegimentId> Excluded)
+{
+    const auto* Army = PlayerArmy(World);
+    if (!Army || !GroupId)
+        return {};
+    const auto& Hierarchy = World.command_state->hierarchy;
+    const auto* Group = cmd::FindNode(Hierarchy, {GroupId});
+    if (!Group || !ArmyOwnsGroup(Hierarchy, *Army, *Group))
+        return {};
+    const auto Officer = std::ranges::find(World.officers, Group->commander, &battle::OfficerSpec::id);
+    const auto* Commander = Officer == World.officers.end() ? nullptr : battle::FindUnit(World, Officer->unit);
+    if (!Commander || !Commander->alive)
+        return {};
+    battle::RegimentId Member;
+    for (const auto Child : Group->children)
+    {
+        const auto* Leaf = cmd::FindNode(Hierarchy, Child);
+        if (!Leaf || Leaf->parent != Group->id || Leaf->team != Army->team || !Leaf->regiment)
+            continue;
+        if (std::ranges::find(Excluded, Leaf->regiment) != Excluded.end())
+            return {};
+        const auto* Regiment = battle::FindRegiment(World, Leaf->regiment);
+        if (!Member && Regiment && Regiment->team == Army->team && !Regiment->panic && !Regiment->units.empty())
+            Member = Regiment->id;
+    }
+    return Member;
+}
+
+static void FilterRecipients(const battle::World& World, O Order, battle::RegimentId Selected,
+    std::span<const battle::RegimentId> Excluded, std::vector<battle::Command>& Packets)
+{
+    const bool bArmy = PlayerArmy(World) != nullptr;
+    std::erase_if(Packets, [&](const auto& Packet)
+    {
+        if (!bArmy)
+            return HasProtectedReserve(World, Packet, Excluded);
+        const auto Group = Packet.command_task.recipient;
+        if (!ArmyMember(World, Group.value, Excluded))
+            return true;
+        // The planner can fall back to another group's lost message if this one has no history.
+        if (Order == O::StaffRetry)
+        {
+            const auto& Nodes = World.command_state->hierarchy.nodes;
+            const auto Leaf = std::ranges::find(Nodes, Selected, &cmd::CommandNode::regiment);
+            return Leaf == Nodes.end() || Leaf->parent != Group;
+        }
+        return false;
+    });
+}
+
 FText NoReserveAvailable()
 {
     return LOCTEXT("NoReserveAvailable", "Нет доступного резерва");
@@ -218,10 +295,13 @@ FText Action(D Directive)
     }
 }
 
-std::vector<battle::RegimentId> PreviewRecipients(const battle::World& World, O Order, battle::RegimentId Selected)
+std::vector<battle::RegimentId> PreviewRecipients(const battle::World& World, O Order, battle::RegimentId Selected,
+    std::span<const battle::RegimentId> Excluded, std::optional<battle::Vec3> Point)
 {
     std::vector<battle::RegimentId> Result;
-    for (const auto& Packet : Preview(World, Order, Selected, {}, {}))
+    auto Packets = Preview(World, Order, Selected, Point, {});
+    FilterRecipients(World, Order, Selected, Excluded, Packets);
+    for (const auto& Packet : Packets)
     {
         const auto& Task = Packet.command_task;
         const auto& State = *World.command_state;
@@ -285,9 +365,10 @@ FMainAttackTarget PointedMainAttack(const battle::World& World, battle::Regiment
 }
 
 FText Describe(const battle::World& World, O Order, battle::RegimentId Selected,
-    std::optional<battle::Vec3> Point, battle::RegimentId Enemy)
+    std::optional<battle::Vec3> Point, battle::RegimentId Enemy, std::span<const battle::RegimentId> Excluded)
 {
-    const auto Packets = Preview(World, Order, Selected, Point, Enemy);
+    auto Packets = Preview(World, Order, Selected, Point, Enemy);
+    FilterRecipients(World, Order, Selected, Excluded, Packets);
     if (Packets.empty())
         return LOCTEXT("NoPreview", "Нет доступного получателя");
     TArray<FText> Groups;
@@ -302,6 +383,8 @@ FText Describe(const battle::World& World, O Order, battle::RegimentId Selected,
     if (Task.staff_directive == D::GroupReserve || Task.staff_directive == D::GroupCommitReserve ||
         Task.staff_directive == D::GeneralReinforce)
     {
+        if (Task.staff_directive == D::GeneralReinforce)
+            return FText::Format(LOCTEXT("ReserveGroup", "Резерв · {0}"), Groups[0]);
         const auto Reserve = Task.intent.target_command;
         return Reserve ? FText::Format(LOCTEXT("SelectedReserve", "Резерв — {0}"), NodeName(World, Reserve)) :
             LOCTEXT("NoReserve", "Сначала назначьте полк в резерв");
@@ -367,7 +450,7 @@ static FText DescribeDispatch(const battle::World& World, const cmd::CommandTask
             Recipients.Add(Child->recipient.value, &Message);
     TArray<FText> Details;
     const auto* Group = cmd::FindNode(State.hierarchy, Task.recipient);
-    if (Group)
+    if (Group && !PlayerArmy(World))
         for (const auto Child : Group->children)
             if (const auto* const* Receipt = Recipients.Find(Child.value))
             {
@@ -470,12 +553,10 @@ FText Queue(const battle::World& World, const battle::NavigationService&, O Orde
 {
     auto Packets = cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected, Point, Enemy);
     const auto Before = Packets.size();
-    if (!Excluded.empty() && World.command_state)
-        std::erase_if(Packets, [&](const auto& Packet)
-        {
-            return HasProtectedReserve(World, Packet, Excluded);
-        });
-    if (Packets.empty() && Before)
+    const bool bProtected = std::ranges::any_of(Packets, [&](const auto& Packet)
+        { return HasProtectedReserve(World, Packet, Excluded); });
+    FilterRecipients(World, Order, Selected, Excluded, Packets);
+    if (Packets.empty() && Before && bProtected)
         return RestrictedReserve();
     if (Packets.empty())
     {
