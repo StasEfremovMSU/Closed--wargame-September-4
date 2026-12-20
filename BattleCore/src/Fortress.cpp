@@ -581,7 +581,6 @@ struct DeckDestination {
     bool recover_old_climb{};
     std::optional<size_t> departure{};
     std::optional<Vec3> ground_anchor{}, ground_onward{};
-    bool direct_engagement{};
     bool reserved_landing{};
     const UnitState *enemy{};
 };
@@ -774,7 +773,7 @@ public:
     explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
         : world_(world), fort_(*world.scenario.fortress), topology_(GetDeckTopology(world)),
           links_(topology_->links), ends_(topology_->ends),
-          bays_(topology_->bays), local_advance_(bays_.size()), gate_advance_(topology_->gates.size()) {
+          bays_(topology_->bays), rampart_approach_(ends_.size()) {
         std::vector<const UnitState *> roof_attackers;
         for (const auto &unit : world.units) {
             if (!unit.alive)
@@ -796,19 +795,14 @@ public:
                      FortressDeckMeleePath(world_, position, position))
                 garrison_.push_back(&unit);
         }
-        advance_ = RouteToDeck(garrison_);
-        if (!ordered) {
+        if (!ordered && fort_.castle_town) {
             for (size_t i = 0; i < topology_->gates.size(); ++i) {
                 const auto &[id, roof] = topology_->gates[i];
                 const auto &state = world.siege_segments[id - 1];
                 const bool captured = IsCapturedFortressGate(state);
-                const size_t guards = fort_.castle_town && (state.remaining_hits || captured)
-                    ? ReadGateGuards(i, roof_attackers, captured) : 0;
-                if (state.remaining_hits || (captured && guards < FortressGateGuardCount))
-                    gates_.push_back(roof.center);
+                if (state.remaining_hits || captured)
+                    ReadGateGuards(i, roof_attackers, captured);
             }
-            if (!gates_.empty())
-                capture_ = RouteToDeck({}, nullptr, true);
         }
     }
 
@@ -852,10 +846,11 @@ public:
 
         std::vector<std::pair<Vec3, DeckDestination>> goals;
         const auto append_ladders = [&](bool need_space_nearby) {
+            const auto &advance = Advance();
             for (size_t i = 0; i < ends_.size(); ++i) {
-                if (OnGround(ends_[i]) && advance_[i].distance != NoRoute &&
+                if (OnGround(ends_[i]) && advance[i].distance != NoRoute &&
                     (!need_space_nearby || GroundLadderHasSpace(from, radius, ends_[i]))) {
-                    auto onward = advance_[i];
+                    auto onward = advance[i];
                     if (onward.climbing)
                         onward.departure = i;
                     goals.emplace_back(ends_[i], onward);
@@ -1001,13 +996,12 @@ public:
         return best;
     }
 
-    DeckDestination Choose(Vec3 from, float radius, bool descend, bool capture = false,
-                           bool limit_contour = false) const {
+    DeckDestination Choose(Vec3 from, float radius, bool descend) const {
         if (!descend)
-            return ChooseRoute(from, radius, capture, limit_contour, nullptr);
+            return ChooseRoute(from, radius, nullptr);
         const auto &exits = Descents();
-        const auto clear = ChooseRoute(from, radius, false, false, &exits.clear);
-        return clear.distance != NoRoute ? clear : ChooseRoute(from, radius, false, false, &exits.available);
+        const auto clear = ChooseRoute(from, radius, &exits.clear);
+        return clear.distance != NoRoute ? clear : ChooseRoute(from, radius, &exits.available);
     }
 
     const DeckDescents &Descents() const {
@@ -1028,12 +1022,11 @@ public:
         return descents_.emplace(DeckDescents{RouteToDeck({}, &clear), RouteToDeck({}, &available)});
     }
 
-    DeckDestination ChooseRoute(Vec3 from, float radius, bool capture, bool limit_contour,
-                                 const std::vector<DeckDestination> *descent,
-                                 const DeckAdvance *ranked = nullptr) const {
-        const auto *local = ranked ? ranked : limit_contour ? LocalAdvance(from) : nullptr;
-        const auto &route = descent ? *descent : capture ? capture_ : local ? local->route : advance_;
+    DeckDestination ChooseRoute(Vec3 from, float radius, const std::vector<DeckDestination> *descent,
+                                const DeckAdvance *ranked = nullptr, std::optional<size_t> blocked = {}) const {
+        const auto &route = descent ? *descent : ranked ? ranked->route : Advance();
         DeckDestination best;
+        float cost = NoRoute;
         if (route.empty())
             return best;
         const bool on_ground = OnGround(from);
@@ -1054,48 +1047,45 @@ public:
                 continue;
             if (!link.connected)
                 return {link.lower, Distance(from, link.lower), true};
-            const auto *upper = limit_contour ? LocalAdvance(link.upper) : nullptr;
             // Once inside a stair flight, stay on it even if the exit fills again.
-            if ((descent || (upper && upper->targets.empty())) && OnGround(link.lower))
+            if (descent && OnGround(link.lower))
                 return {link.lower, Distance(from, link.lower), true};
-            const auto &on_ladder_route = upper ? upper->route : route;
             // Either endpoint can lead toward a defender. Use the remaining route
             // cost to avoid turning the soldier around on every other rung.
             for (const size_t end : {2 * i, 2 * i + 1}) {
-                const float distance = Distance(from, ends_[end]) + on_ladder_route[end].distance;
+                const float distance = Distance(from, ends_[end]) + route[end].distance;
                 if (distance < best.distance)
-                    best = {ends_[end], distance, true, on_ladder_route[end].point};
+                    best = {ends_[end], distance, true, route[end].point};
             }
             return best;
         }
         if (!descent && !on_ground) {
             const auto consider = [&](Vec3 point, const UnitState *enemy = nullptr) {
                 const float distance = Distance(from, point);
-                if (distance < best.distance && SameDeck(from, point)) {
+                if (distance < cost && SameDeck(from, point)) {
                     best = {point, distance, false};
-                    best.direct_engagement = enemy != nullptr;
                     best.enemy = enemy;
+                    cost = distance;
                 }
             };
-            if (capture) {
-                for (const auto point : gates_)
+            if (ranked)
+                for (const auto point : ranked->posts)
                     consider(point);
-            } else {
-                if (ranked)
-                    for (const auto point : ranked->posts)
-                        consider(point);
-                for (const auto *unit : local ? local->targets : garrison_)
-                    consider(unit->pose.position, unit);
-            }
+            for (const auto *unit : ranked ? ranked->targets : garrison_)
+                consider(unit->pose.position, unit);
         }
         for (size_t i = 0; i < ends_.size(); ++i) {
-            if (route[i].distance == NoRoute || on_ground != OnGround(ends_[i]))
+            if (route[i].distance == NoRoute || on_ground != OnGround(ends_[i]) || blocked == i)
                 continue;
             const auto distance = Distance(from, ends_[i]);
-            if (distance + route[i].distance >= best.distance)
+            const float pressure = ranked && distance > EndpointTolerance
+                ? .75f * float(rampart_approach_[i]) : 0.f;
+            const float candidate = distance + route[i].distance + pressure;
+            if (candidate >= cost)
                 continue;
             if (distance <= EndpointTolerance) {
                 best = route[i];
+                cost = candidate;
                 if (best.climbing) {
                     if (!descent)
                         best.departure = i;
@@ -1107,6 +1097,7 @@ public:
             } else if (on_ground ? UnitTerrainLimit(world_, from, ends_[i], radius) >= 1.f :
                                   SameDeck(from, ends_[i])) {
                 best = {ends_[i], distance + route[i].distance, false};
+                cost = candidate;
             }
         }
         return best;
@@ -1130,7 +1121,6 @@ public:
                 UnitTeam(world_, *enemy) == fort_.defending_team && SameDeck(from, point)) {
                 contact = {point, gap, false};
                 contact.enemy = enemy;
-                contact.direct_engagement = true;
             }
         }
         if (contact.enemy)
@@ -1138,7 +1128,9 @@ public:
         for (const auto &tier : *rampart_) {
             if (tier.targets.empty() && tier.posts.empty())
                 continue;
-            const auto goal = ChooseRoute(from, radius, false, false, nullptr, &tier);
+            auto goal = ChooseRoute(from, radius, nullptr, &tier);
+            if (goal.departure && ReserveClimb(bodies, unit, radius, goal).distance == NoRoute)
+                goal = ChooseRoute(from, radius, nullptr, &tier, goal.departure);
             if (goal.distance == NoRoute)
                 continue;
             if (goal.enemy) {
@@ -1152,6 +1144,11 @@ public:
                 if (const auto post = SpreadGatehouse(unit, radius, bodies, claims, gate->first, gate->second))
                     return *post;
                 continue;
+            }
+            if (!goal.climbing) {
+                const auto end = std::ranges::find(ends_, goal.point);
+                if (end != ends_.end())
+                    ++rampart_approach_[end - ends_.begin()];
             }
             return goal;
         }
@@ -1401,7 +1398,7 @@ private:
         }
         for (auto &tier : *rampart_)
             if (!tier.targets.empty() || !tier.posts.empty())
-                tier.route = RouteToDeck(tier.targets, nullptr, false, tier.posts);
+                tier.route = RouteToDeck(tier.targets, nullptr, tier.posts);
     }
 
     std::optional<DeckDestination> FollowRoofLadder(Vec3 from, size_t index,
@@ -1500,77 +1497,6 @@ private:
         return nearest;
     }
 
-    const DeckAdvance *LocalAdvance(Vec3 from) const {
-        if (const auto start = ConnectingBay(from)) {
-            auto &cached = local_advance_[*start];
-            if (!cached)
-                cached = BuildLocalAdvance(std::span(&*start, 1));
-            return &*cached;
-        }
-        if (fort_.castle_town)
-            for (size_t i = 0; i < topology_->gates.size(); ++i) {
-                const auto &roof = topology_->gates[i].second;
-                if (OnGatehouseRoof(roof, from, .12f * (fort_.wall_half_thickness / .8f)))
-                    return &GateAdvance(i);
-            }
-        return nullptr;
-    }
-
-    const DeckAdvance &GateAdvance(size_t gate) const {
-        auto &cached = gate_advance_[gate];
-        if (!cached) {
-            const auto roof = topology_->gates[gate].second.center;
-            std::vector<size_t> approaches;
-            for (const auto &link : links_) {
-                if (!link.connected || !SameDeck(roof, link.upper))
-                    continue;
-                if (const auto bay = ConnectingBay(link.lower))
-                    approaches.push_back(*bay);
-            }
-            cached = BuildLocalAdvance(approaches);
-        }
-        return *cached;
-    }
-
-    DeckAdvance BuildLocalAdvance(std::span<const size_t> starts) const {
-        constexpr unsigned Reach = 5;
-        std::vector<unsigned> hops(bays_.size(), Reach + 1);
-        std::vector<size_t> frontier;
-        for (const auto start : starts) {
-            if (hops[start] == 0)
-                continue;
-            hops[start] = 0;
-            frontier.push_back(start);
-        }
-        for (size_t i = 0; i < frontier.size() && hops[frontier[i]] < Reach; ++i) {
-            for (const size_t j : topology_->adjacent_bays[frontier[i]]) {
-                if (hops[j] <= Reach)
-                    continue;
-                hops[j] = hops[frontier[i]] + 1;
-                frontier.push_back(j);
-            }
-        }
-        DeckAdvance advance;
-        const auto near = [&](Vec3 point) {
-            const auto bay = ConnectingBay(point);
-            return bay && hops[*bay] <= Reach;
-        };
-        // A corner roof may have an entrance on each of two disconnected curtains.
-        std::vector<Vec3> nearby_roofs;
-        for (const auto &link : links_)
-            if (link.connected && near(link.lower))
-                nearby_roofs.push_back(link.upper);
-        for (const auto *unit : garrison_) {
-            const auto point = unit->pose.position;
-            if (near(point) || std::ranges::any_of(nearby_roofs, [&](Vec3 landing) {
-                    return SameDeck(point, landing);
-                }))
-                advance.targets.push_back(unit);
-        }
-        advance.route = RouteToDeck(advance.targets);
-        return advance;
-    }
-
     bool GroundLadderHasSpace(Vec3 from, float radius, Vec3 foot) const {
         // Leave the next two places for files already heading onto this ladder.
         // A later arrival can take another ladder or approach the courtyard line.
@@ -1589,18 +1515,17 @@ private:
         return true;
     }
 
+    const std::vector<DeckDestination> &Advance() const {
+        return advance_ ? *advance_ : advance_.emplace(RouteToDeck(garrison_));
+    }
+
     std::vector<DeckDestination> RouteToDeck(std::span<const UnitState *const> targets,
-                                             const std::vector<bool> *exits = nullptr, bool capture = false,
+                                             const std::vector<bool> *exits = nullptr,
                                              std::span<const Vec3> posts = {}) const {
-        std::vector<Vec3> positions;
-        if (capture) {
-            positions = gates_;
-        } else {
-            positions.reserve(targets.size() + posts.size());
-            positions.insert(positions.end(), posts.begin(), posts.end());
-            for (const auto *unit : targets)
-                positions.push_back(unit->pose.position);
-        }
+        std::vector<Vec3> positions(posts.begin(), posts.end());
+        positions.reserve(positions.size() + targets.size());
+        for (const auto *unit : targets)
+            positions.push_back(unit->pose.position);
         // Geometry is immutable. Target seeds are reusable only at the exact
         // same positions, in the same order. Exit availability is always live.
         auto &cache = topology_->reverse_routes;
@@ -1653,7 +1578,7 @@ private:
         return route;
     }
 
-    size_t ReadGateGuards(size_t gate, std::span<const UnitState *const> attackers, bool captured) {
+    void ReadGateGuards(size_t gate, std::span<const UnitState *const> attackers, bool captured) {
         const auto &[id, roof] = topology_->gates[gate];
         const float tolerance = .12f * (fort_.wall_half_thickness / .8f);
         const auto posts = GatehouseGuardPosts(world_, id, roof);
@@ -1671,13 +1596,12 @@ private:
             // Keep a sentry in control of the door. The other guards are
             // needed on the neighboring curtain while defenders still hold it.
             const bool support_wall = captured && count && !garrison_.empty() &&
-                ChooseRoute(unit->pose.position, 0.f, false, true, nullptr).distance != NoRoute;
+                ChooseRoute(unit->pose.position, 0.f, nullptr).distance != NoRoute;
             guards_.push_back({unit->id, *post, holding && !support_wall});
             filled[post - posts.begin()] = true;
             if (++count == FortressGateGuardCount)
                 break;
         }
-        return count;
     }
 
     const World &world_;
@@ -1685,14 +1609,13 @@ private:
     std::shared_ptr<const DeckTopology> topology_;
     const std::vector<DeckLink> &links_;
     const std::vector<Vec3> &ends_;
-    std::vector<Vec3> gates_;
     std::vector<GateGuard> guards_;
     std::vector<const UnitState *> courtyard_, garrison_, outer_yard_;
-    std::vector<DeckDestination> advance_, capture_;
+    mutable std::optional<std::vector<DeckDestination>> advance_;
     mutable std::optional<DeckDescents> descents_;
     mutable std::optional<std::array<DeckAdvance, 5>> rampart_;
     const std::vector<FortressWallBay> &bays_;
-    mutable std::vector<std::optional<DeckAdvance>> local_advance_, gate_advance_;
+    mutable std::vector<unsigned> rampart_approach_;
 };
 
 float CourtyardBodyRadius(const RegimentState &regiment, const UnitState &unit, const LocalMelee *contact) {
