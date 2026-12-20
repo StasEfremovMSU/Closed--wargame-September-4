@@ -89,7 +89,6 @@ struct FortressWallBay {
 };
 std::vector<FortressWallBay> FortressWallBays(const World &);
 std::optional<size_t> FortressWallBayAt(std::span<const FortressWallBay>, Vec3);
-std::optional<Vec3> FortressLadderDeckClearance(const World &, const UnitState &, float step);
 bool UsesCourtyardAssault(const World &, const RegimentState &);
 bool IsInwardAssaultTransit(const World &, const RegimentState &);
 const UnitState *CourtyardAttackTarget(const World &, const RegimentState &);

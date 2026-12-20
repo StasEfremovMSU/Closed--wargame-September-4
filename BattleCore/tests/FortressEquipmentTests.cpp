@@ -134,7 +134,7 @@ TEST_CASE("fortress.attacker claims a ladder with real soldiers and places it at
     for (Tick tick = 0; tick < SiegeLadderRaiseTicks + 25 && ladder.phase == SiegeEquipmentPhase::Raising; ++tick)
         AdvanceEquipment(world, 1);
     REQUIRE(ladder.phase == SiegeEquipmentPhase::Emplaced);
-    CHECK(std::ranges::count(ladder.crew, UnitId{}) == 2);
+    CHECK(std::ranges::count(ladder.crew, UnitId{}) == 3);
     for (auto id : carriers)
         if (id && !IsSiegeEquipmentCrew(world, id))
             CHECK(FindUnit(world, id)->control == ControlMode::Returning);
@@ -147,15 +147,12 @@ TEST_CASE("fortress.attacker claims a ladder with real soldiers and places it at
     // A defender holds one landing, but a climber must still be able to reach the deck and fight.
     const auto guarded_landing = *destination + Right(ladder.pose.yaw) * -.38f;
     FindUnit(world, guard.id)->pose.position = guarded_landing;
-    const std::array climbers{ladder.crew[0], ladder.crew[1]};
+    const auto climber = *std::ranges::find_if(ladder.crew, [](UnitId id) { return bool(id); });
     for (Tick tick = 0; tick < 65; ++tick) {
         AdvanceEquipment(world, 1);
-        for (const auto id : climbers)
-            CHECK(Distance(FindUnit(world, id)->pose.position, guarded_landing) >= .5f);
+        CHECK(Distance(FindUnit(world, climber)->pose.position, guarded_landing) >= .5f);
     }
-    CHECK(std::ranges::all_of(climbers, [&](UnitId id) {
-        return IsFortressAssaultTrooper(world, *FindUnit(world, id));
-    }));
+    CHECK(IsFortressAssaultTrooper(world, *FindUnit(world, climber)));
     const GridNavigationService navigation(world.scenario.obstacles, 1.f, 161, 109, {-80.f, -54.f, 0.f});
     for (Tick tick = 0; tick < 140; ++tick)
         REQUIRE(Step(world, {}, {}, navigation));

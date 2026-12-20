@@ -129,7 +129,7 @@ TEST_CASE("fortress.wall_flow a ladder with a live defender at its mouth admits 
     }) == 1);
 }
 
-TEST_CASE("fortress.wall_flow a late defender limits climbers already on both lanes to one fighter") {
+TEST_CASE("fortress.wall_flow an undefended ladder serves one file at a time even with two free shoulders") {
     constexpr MarchTerrain terrain = MarchTerrain::Palaepaphos;
     const auto fort = MarchFortressLayout({360, 260}, terrain);
     const Vec3 top{fort.center.x - 18.f, -8.f, 4.8f};
@@ -154,10 +154,10 @@ TEST_CASE("fortress.wall_flow a late defender limits climbers already on both la
     FlatNavigationService nav;
     PlanFortressLadder(world, nav, {});
     REQUIRE(IsSiegeEquipmentCrew(world, first.id));
-    REQUIRE(IsSiegeEquipmentCrew(world, second.id));
+    REQUIRE_FALSE(IsSiegeEquipmentCrew(world, second.id));
     AdvanceFortressEquipment(world);
     REQUIRE(first.pose.position.z > 0.f);
-    REQUIRE(second.pose.position.z > 0.f);
+    REQUIRE(second.pose.position.z == 0.f);
     defender.pose.position = top;
 
     for (unsigned tick = 0; tick < 60; ++tick)
@@ -198,6 +198,9 @@ TEST_CASE("fortress.wall_flow Daykan follows the wall toward a distant defender 
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
     auto &world = created.value;
+    for (size_t i = 0; i < world.siege_segments.size(); ++i)
+        if (world.scenario.siege_segments[i].kind != SiegeSegmentKind::Wall)
+            world.siege_segments[i].remaining_hits = 0;
     auto &attacker = *FindUnit(world, {2});
     attacker.pose.position = start;
     FindUnit(world, {1})->pose.position = enemy;
@@ -206,4 +209,53 @@ TEST_CASE("fortress.wall_flow Daykan follows the wall toward a distant defender 
         AdvanceCourtyardAssault(world, .05f, nullptr);
     CHECK(attacker.pose.position.z == doctest::Approx(start.z));
     CHECK(Distance(attacker.pose.position, enemy) <= 2.f);
+}
+
+
+TEST_CASE("fortress.wall_flow a connected gatehouse outranks garrison positions on either side") {
+    const Vec3 start{-50.f, -30.f, 4.8f};
+    const Vec3 defender{-50.f, -38.f, 4.8f};
+    auto scenario = WallFlow(MarchTerrain::EasternDaykan, start, defender);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = start;
+    FindUnit(world, {1})->pose.position = defender;
+    REQUIRE(FortressDeckMeleePath(world, start, defender));
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(attacker.pose.position.y > start.y);
+}
+
+TEST_CASE("fortress.wall_flow selects reachable archer positions ahead of ordinary wall infantry") {
+    const Vec3 start{-50.f, -31.f, 4.8f};
+    const Vec3 infantry{-50.f, -27.f, 4.8f};
+    const Vec3 bow_post{-50.f, -39.f, 4.8f};
+    auto scenario = WallFlow(MarchTerrain::EasternDaykan, start, infantry);
+    auto archer = scenario.units.front();
+    archer.id = {3};
+    archer.pose.position = bow_post;
+    archer.archer = true;
+    archer.ranged_weapon = RangedWeapon::Bow;
+    archer.ammunition = 10;
+    scenario.units.push_back(archer);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    for (size_t i = 0; i < world.siege_segments.size(); ++i)
+        if (world.scenario.siege_segments[i].kind != SiegeSegmentKind::Wall)
+            world.siege_segments[i].remaining_hits = 0;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = start;
+    FindUnit(world, {1})->pose.position = infantry;
+    auto &bow = *FindUnit(world, {3});
+    bow.pose.position = bow_post;
+    REQUIRE(FortressDeckMeleePath(world, start, infantry));
+    REQUIRE(FortressDeckMeleePath(world, start, bow_post));
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(attacker.pose.position.y < start.y);
 }
