@@ -1129,13 +1129,16 @@ public:
         if (contact.enemy)
             return contact;
         const auto descent = Choose(from, radius, true);
-        const float local_gate_reach = 5.f * fort_.wall_half_thickness / .8f;
         const bool at_deck = SameDeck(from, from);
-        const auto near_gate = [&](Vec3 center) {
-            return SameDeck(from, center) || std::ranges::any_of(links_, [&](const DeckLink &link) {
-                return link.connected && SameDeck(link.upper, center) &&
-                    (OnClimb(link, from) || (Distance(from, link.lower) <= local_gate_reach &&
-                                             SameDeck(from, link.lower)));
+        const auto near_gate = [&](const auto &entry) {
+            if (!SiegeSegmentIntact(world_, entry.first))
+                return false;
+            const auto &roof = entry.second;
+            const auto &bounds = roof.bounds;
+            const float approach = std::max(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
+            return SameDeck(from, roof.center) || std::ranges::any_of(links_, [&](const DeckLink &link) {
+                return link.connected && SameDeck(link.upper, roof.center) &&
+                    (OnClimb(link, from) || (Distance(from, link.lower) <= approach && SameDeck(from, link.lower)));
             });
         };
         for (size_t rank = 0; rank < rampart_->size(); ++rank) {
@@ -1146,7 +1149,7 @@ public:
             // should not turn a landing party away from an open ward entrance
             // or a fight on its own stretch of curtain.
             if (rank == 0 && (descent.distance != NoRoute || !garrison_.empty()) &&
-                std::ranges::none_of(tier.posts, near_gate))
+                std::ranges::none_of(topology_->gates, near_gate))
                 continue;
             std::vector<const UnitState *> unavailable;
             for (;;) {
@@ -1154,7 +1157,7 @@ public:
                 if (goal.departure && ReserveClimb(bodies, unit, radius, goal).distance == NoRoute)
                     goal = ChooseRoute(from, radius, nullptr, &tier, goal.departure, unavailable);
                 if (goal.distance == NoRoute ||
-                    (rank != 0 && fort_.castle_town && at_deck &&
+                    (rank != 0 && fort_.castle_town && at_deck && !goal.climbing &&
                      descent.distance != NoRoute && goal.distance > descent.distance))
                     break;
                 if (goal.enemy) {
@@ -1406,9 +1409,12 @@ private:
 
     void BuildRampartPotential() const {
         auto &[gatehouses, ballista_towers, bow_towers, wall_bows, defended_walls] = rampart_.emplace();
-        for (const auto &[id, roof] : topology_->gates)
-            if (SiegeSegmentIntact(world_, id))
+        for (const auto &[id, roof] : topology_->gates) {
+            if (SiegeSegmentIntact(world_, id) && std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
+                    return OnGatehouseRoof(roof, enemy->pose.position, .18f);
+                }))
                 gatehouses.posts.push_back(roof.center);
+        }
         for (const auto *enemy : garrison_) {
             const auto point = enemy->pose.position;
             const bool gate = std::ranges::any_of(topology_->gates, [&](const auto &entry) {
