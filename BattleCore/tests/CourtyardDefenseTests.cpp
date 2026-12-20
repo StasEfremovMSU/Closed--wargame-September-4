@@ -175,7 +175,10 @@ TEST_CASE("fortress.potential bounded probes eventually reach a fourth free rese
         }
     } nav;
     const auto fort = MarchFortressLayout({360, 260}, MarchTerrain::AntiqueFortress);
-    auto scenario = CourtPenetration(MarchTerrain::AntiqueFortress, fort.center, {-80.f, 0.f, 0.f});
+    // Beyond 25 m from the breached gate post, all four start at zero
+    // defensive pressure. Travel distance then puts the northernmost file last.
+    const auto rear = fort.center + Vec3{10.f, 0.f, 0.f};
+    auto scenario = CourtPenetration(MarchTerrain::AntiqueFortress, rear, {-80.f, 0.f, 0.f});
     for (uint64_t id = 3; id <= 5; ++id) {
         auto reserve = scenario.regiments.front();
         reserve.id = {id};
