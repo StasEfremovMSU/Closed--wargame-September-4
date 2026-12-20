@@ -71,37 +71,46 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
         FLinearColor(FColor(255, 142, 175)), 1.f);
     static const FSlateRoundedBoxBrush ClearBox(FLinearColor(FColor(16, 50, 42, 248)), 4.f,
         FLinearColor(FColor(133, 239, 191)), 1.f);
+    static const FSlateRoundedBoxBrush ImmobilizedBox(FLinearColor(FColor(29, 34, 66, 248)), 4.f,
+        FLinearColor(FColor(166, 181, 255)), 1.f);
+    const FLinearColor JamInk(FColor(255, 184, 209));
+    const FLinearColor ClearInk(FColor(164, 248, 211));
+    const FLinearColor ImmobilizedInk(FColor(187, 200, 255));
+    const FBox2D JamLabelArea(FVector2D(6., MarkerTop), FVector2D(Width - 6., Bottom));
     for (const auto& Jam : View.GateJams)
     {
         FVector2D At;
         if (!Project(Jam.Location, At) || At.X < 6. || At.X > Width - 6. || At.Y < MarkerTop || At.Y > Bottom)
             continue;
-        const bool bBlocked = Jam.Blocked > 0;
-        const auto& Box = bBlocked ? JamBox : ClearBox;
-        const FLinearColor Ink(bBlocked ? FColor(255, 184, 209) : FColor(164, 248, 211));
+        const auto& AnchorInk = Jam.Blocked ? JamInk : Jam.Immobilized ? ImmobilizedInk : ClearInk;
         FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(),
             {At + FVector2D(0., -5.), At + FVector2D(5., 0.), At + FVector2D(0., 5.),
-             At + FVector2D(-5., 0.), At + FVector2D(0., -5.)}, ESlateDrawEffect::None, Ink, true, 2.f);
-        FString Label = bBlocked ? FString::Printf(TEXT("Затор · %d"), Jam.Blocked)
-            : FString::Printf(TEXT("Сдвинуто · %d"), Jam.Cleared);
-        if (bBlocked && Jam.Cleared)
-            Label += FString::Printf(TEXT(" / сдвинуто %d"), Jam.Cleared);
-        const FVector2D TextSize = Measure->Measure(Label, Bold);
-        const FVector2D LabelSize = TextSize + FVector2D(14., 7.);
-        FBox2D Bounds;
-        const FBox2D LabelArea(FVector2D(6., MarkerTop), FVector2D(Width - 6., Bottom));
-        if (!PlaceCourtLabel(At, LabelSize, LabelArea, Used, Bounds))
-            continue;
-        Used.Add(Bounds);
-        const FVector2D Tail(FMath::Clamp(At.X, Bounds.Min.X + 4., Bounds.Max.X - 4.),
-            At.Y > Bounds.Max.Y ? Bounds.Max.Y : Bounds.Min.Y);
-        FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(), {Tail, At},
-            ESlateDrawEffect::None, Ink, true, 1.f);
-        FSlateDrawElement::MakeBox(Elements, Layer + 3, Geometry.ToPaintGeometry(LabelSize, FSlateLayoutTransform(Bounds.Min)),
-            &Box, ESlateDrawEffect::None, Box.GetTint(FWidgetStyle()));
-        FSlateDrawElement::MakeText(Elements, Layer + 4,
-            Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(Bounds.Min + FVector2D(7., 3.))),
-            Label, Bold, ESlateDrawEffect::None, Ink);
+             At + FVector2D(-5., 0.), At + FVector2D(0., -5.)}, ESlateDrawEffect::None, AnchorInk, true, 2.f);
+        const auto PaintLabel = [&](const FString& Label, const FSlateRoundedBoxBrush& Box, FLinearColor Ink)
+        {
+            const FVector2D TextSize = Measure->Measure(Label, Bold);
+            const FVector2D LabelSize = TextSize + FVector2D(14., 7.);
+            FBox2D Bounds;
+            if (!PlaceCourtLabel(At, LabelSize, JamLabelArea, Used, Bounds))
+                return;
+            Used.Add(Bounds);
+            const FVector2D Tail(FMath::Clamp(At.X, Bounds.Min.X + 4., Bounds.Max.X - 4.),
+                At.Y > Bounds.Max.Y ? Bounds.Max.Y : Bounds.Min.Y);
+            FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(), {Tail, At},
+                ESlateDrawEffect::None, Ink, true, 1.f);
+            FSlateDrawElement::MakeBox(Elements, Layer + 3,
+                Geometry.ToPaintGeometry(LabelSize, FSlateLayoutTransform(Bounds.Min)),
+                &Box, ESlateDrawEffect::None, Box.GetTint(FWidgetStyle()));
+            FSlateDrawElement::MakeText(Elements, Layer + 4,
+                Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(Bounds.Min + FVector2D(7., 3.))),
+                Label, Bold, ESlateDrawEffect::None, Ink);
+        };
+        if (Jam.Blocked)
+            PaintLabel(FString::Printf(TEXT("Затор · %d"), Jam.Blocked), JamBox, JamInk);
+        if (Jam.Immobilized)
+            PaintLabel(FString::Printf(TEXT("Обездвижены · %d"), Jam.Immobilized), ImmobilizedBox, ImmobilizedInk);
+        if (Jam.Cleared)
+            PaintLabel(FString::Printf(TEXT("Сдвинуто · %d"), Jam.Cleared), ClearBox, ClearInk);
     }
 
     struct FPlacedLabel

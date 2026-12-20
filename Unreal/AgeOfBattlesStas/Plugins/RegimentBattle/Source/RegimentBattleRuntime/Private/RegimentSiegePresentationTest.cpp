@@ -79,6 +79,29 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
         TestEqual(TEXT("The outer marker is anchored at the gate"), View.GateJams[1].Location.Y, 10.);
     }
 
+    World.units.resize(2);
+    World.units[0].id = {1};
+    World.units[0].pose.position.x = 15.f;
+    auto& FrozenFigure = World.units[1];
+    FrozenFigure.id = {2};
+    World.magic_effects.push_back({.spell = battle::SpellKind::BookTimeStasis, .expires_tick = World.tick + 120,
+        .location = FrozenFigure.pose.position,
+        .time_length_m = 20.f, .time_width_m = 10.f});
+    RefreshMarkers();
+    if (TestEqual(TEXT("Both reasons share the same gate anchor"), View.GateJams.Num(), 2))
+    {
+        TestEqual(TEXT("Magical immobilization has its own count"), View.GateJams[0].Immobilized, 1);
+        TestEqual(TEXT("The other unit retains its jam count"), View.GateJams[0].Blocked, 1);
+    }
+
+    World.magic_effects.clear();
+    RefreshMarkers();
+    if (TestEqual(TEXT("Both gates remain marked after stasis"), View.GateJams.Num(), 2))
+    {
+        TestEqual(TEXT("Expired stasis removes the immobilization badge"), View.GateJams[0].Immobilized, 0);
+        TestEqual(TEXT("Both units return to the ordinary jam count"), View.GateJams[0].Blocked, 2);
+    }
+
     World.gate_jams[0].cleared_tick = World.gate_jams[1].cleared_tick = World.tick;
     RefreshMarkers();
     if (TestEqual(TEXT("A recent clearance retains the gate marker"), View.GateJams.Num(), 2))

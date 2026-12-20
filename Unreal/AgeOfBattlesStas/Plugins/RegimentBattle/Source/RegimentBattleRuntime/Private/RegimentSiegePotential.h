@@ -44,6 +44,7 @@ struct FGateJamMarker
 {
     FVector Location;
     int32 Blocked = 0;
+    int32 Immobilized = 0;
     int32 Cleared = 0;
 };
 

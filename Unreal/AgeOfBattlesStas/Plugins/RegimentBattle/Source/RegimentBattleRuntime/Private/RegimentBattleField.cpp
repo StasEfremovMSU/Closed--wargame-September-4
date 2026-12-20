@@ -13065,6 +13065,8 @@ void RegimentSiegePotential::UpdateGateJamMarkers(FView& View, const battle::Wor
         auto& Marker = View.GateJams[Index];
         if (Jam.cleared_tick)
             ++Marker.Cleared;
+        else if (battle::IsGateJamImmobilized(World, Jam))
+            ++Marker.Immobilized;
         else
             ++Marker.Blocked;
     }
