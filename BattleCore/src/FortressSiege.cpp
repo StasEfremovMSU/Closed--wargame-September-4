@@ -8,6 +8,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/Terrain.h"
 #include "battle/command/Services.h"
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <set>
