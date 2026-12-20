@@ -123,10 +123,10 @@ TEST_CASE("fortress.Daykan supplied bows close on a wall archer while a ladder c
     defender.health = 100.f;
     defender.weapon.damage = .01f;
     scenario.units.push_back(defender);
-    SUBCASE("the preferred firing distance is occupied by a low barrier") {
-        // The usual posts at x = -71.75 lie inside the barrier, but a
-        // company farther back has a clear shot and can reach it from the west.
-        scenario.obstacles.push_back({-74.f, -55.f, -70.f, -38.f});
+    SUBCASE("the preferred firing distance falls in water") {
+        // The usual posts at x = -71.75 lie in the water. A company on the
+        // west bank still has a clear shot when it reaches bow range.
+        scenario.obstacles.push_back({-74.f, -55.f, -70.f, -38.f, false, TerrainFeature::River});
     }
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
