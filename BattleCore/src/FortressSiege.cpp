@@ -1883,6 +1883,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     // a company marching along the curtain can go around the ranks ahead.
     // Exhaust the direct options before spending any of the grid search budget.
     std::vector<Pose> blocked_routes;
+    std::vector<std::pair<Pose, Pose>> clearance_legs;
     for (size_t index = 0; index < std::min(MaxObjectives, objectives.size()); ++index) {
         const auto &objective = objectives[index].second;
         const auto axis = Forward(objective.yaw);
@@ -1923,6 +1924,32 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
                 }
             }
         }
+        if (std::abs(Dot(direction, lateral)) > .85f) {
+            const auto onward = lateral * std::clamp(flank, -LegLength, LegLength);
+            for (const auto reach : {std::min(size.depth_m + 2.f, LegLength), LegLength})
+                for (const auto sign : {1.f, -1.f}) {
+                    const Pose post{start + axis * (reach * sign), objective.yaw};
+                    const Pose next{post.position + onward, post.yaw};
+                    if (Dot(objective.position - post.position, axis) > 0.f &&
+                        Distance(next.position, objective.position) < distance - 4.f)
+                        clearance_legs.emplace_back(post, next);
+                }
+        }
+    }
+
+    // A long company close to the ranks ahead must clear their depth before
+    // it can move along the curtain. Only take that leg when it opens forward travel.
+    for (const auto &[post, next] : clearance_legs) {
+        if (InDaykanOuterCurtain(fort, post.position) || InDaykanOuterCurtain(fort, next.position) ||
+            (stalled && Distance(post.position, regiment.order->point) < 1.f) ||
+            !SiegePostFree(world, regiment, post) || !SiegePostFree(world, regiment, next) ||
+            FindFormationRoute(FlatNavigationService{}, world, regiment, post).status != Status::Ok)
+            continue;
+        auto shifted = regiment;
+        shifted.pose = post;
+        if (FindFormationRoute(FlatNavigationService{}, world, shifted, next).status == Status::Ok &&
+            issue(post, OrderType::MoveTo))
+            return true;
     }
     if (route_probes && !blocked_routes.empty()) {
         --route_probes;
