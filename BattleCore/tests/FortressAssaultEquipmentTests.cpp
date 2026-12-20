@@ -726,7 +726,8 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     }
     const Vec3 start{ladder_only ? -72.f : -76.f, flank, 0.f};
     const float spacing = ladder_only ? 1.1f : 1.f;
-    AddCompany(scenario, {3}, 1, start, 142, 10, spacing);
+    const RegimentId company_id{ladder_only ? 72u : 3u};
+    AddCompany(scenario, company_id, 1, start, 142, 10, spacing);
     const float separation = ladder_only ? -12.1f : (flank < 0.f ? 11.5f : -11.5f);
     AddCompany(scenario, {20}, 1, start + Vec3{0.f, separation, 0.f}, 146, 10, spacing);
     auto created = CreateWorld(scenario, 23);
@@ -751,11 +752,11 @@ TEST_CASE("fortress.equipment_reinforcements Daykan flank companies leave a scre
     auto &blocker = *FindRegiment(world, {20});
     blocker.order = Order{.recipient = blocker.id, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
                           .point = blocker.pose.position, .status = OrderStatus::Active, .player_direct = true};
-    auto &company = *FindRegiment(world, {3});
+    auto &company = *FindRegiment(world, company_id);
     company.order = Order{.recipient = company.id, .type = OrderType::HoldLine, .priority = SiegeAssaultPriority - 1,
                           .point = start, .status = OrderStatus::Active, .facing = 0.f};
-    company.siege_assault_release = 0;
-    world.tick = 13;
+    company.siege_assault_release = ladder_only ? 400 : 0;
+    world.tick = ladder_only ? 402 : 13;
 
     const FlatNavigationService nav;
     PlanFortressAssault(world, nav);
