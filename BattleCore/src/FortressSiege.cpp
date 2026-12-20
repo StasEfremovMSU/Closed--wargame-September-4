@@ -2383,7 +2383,11 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
                 continue;
             // A company waiting on a flank can be screened from the breach by an
             // exterior return. Use formation navigation to line up before sending files.
-            if (gate_available && !approach_reserved) {
+            // Stage the following column while the first is crossing the
+            // dogleg. Only the passage owner may enter, and the relief column
+            // must still find a free, reachable staging footprint.
+            const bool queue_behind = court_gate && gate_company && select_gate_assault;
+            if ((gate_available || queue_behind) && !approach_reserved) {
                 const auto size = Footprint(regiment);
                 for (const auto post : GateApproachPosts(fort, *gate_point, regiment)) {
                     if (!FormationTerrainFits(world, post, size) ||
