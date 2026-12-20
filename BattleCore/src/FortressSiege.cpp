@@ -1774,11 +1774,14 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     if (!fort.castle_town || InDaykanOuterCurtain(fort, start) || regiment.melee_engaged ||
         regiment.fortress_transit || !AssaultInfantry(world, regiment) || LiveOrder(regiment, SiegeAssaultPriority))
         return false;
-    if (LiveOrder(regiment, SiegeStagePriority) && regiment.order->type == OrderType::MoveTo &&
-        regiment.order->pace == MovementPace::March)
+    const bool feeder = regiment.order && regiment.order->priority == SiegeStagePriority &&
+        regiment.order->type == OrderType::MoveTo && regiment.order->pace == MovementPace::March;
+    if (feeder && LiveOrder(regiment, SiegeStagePriority))
         return true;
+    const bool staged = feeder && regiment.order->status == OrderStatus::Completed &&
+        Distance(start, regiment.order->point) <= 2.f;
     if (world.tick > 1 && world.tick % 10 != regiment.id.value % 10)
-        return false;
+        return staged;
 
     std::optional<Pose> objective;
     float best = std::numeric_limits<float>::max();
@@ -1808,7 +1811,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     // the breach and equipment controllers.
     const auto advance = std::min(24.f, gap - 26.f - .5f * size.depth_m);
     if (advance < 4.f)
-        return false;
+        return staged;
     for (const auto shift : {0.f, -5.f, 5.f}) {
         const Pose post{start + axis * advance + lateral * shift, objective->yaw};
         if (InDaykanOuterCurtain(fort, post.position) || !SiegePostFree(world, regiment, post))
@@ -1831,7 +1834,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
         if (SubmitOrder(world, order) == Status::Ok)
             return true;
     }
-    return false;
+    return staged;
 }
 
 struct EquipmentApproachPost {
