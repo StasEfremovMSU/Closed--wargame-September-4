@@ -726,6 +726,28 @@ void StageRegiment(World &world, const RegimentState &regiment, Vec3 target, flo
 
 bool SiegePostFree(const World &world, const RegimentState &regiment, Pose post, RegimentId departing = {});
 
+class EquipmentApproachNavigation final : public NavigationService {
+public:
+    explicit EquipmentApproachNavigation(const NavigationService &navigation) : navigation_(navigation) {}
+
+    PathResult FindPath(const PathRequest &request) const override {
+        // Grid nodes are reached only through a permitted edge. Limit the
+        // search without persisting an incomplete result as a disconnection.
+        auto limited = request;
+        limited.segment_clear = [&](Pose from, Pose to) {
+            if (!remaining_)
+                return false;
+            --remaining_;
+            return !request.segment_clear || request.segment_clear(from, to);
+        };
+        return navigation_.FindPath(limited);
+    }
+
+private:
+    const NavigationService &navigation_;
+    mutable unsigned remaining_{2048};
+};
+
 void StageFootRegiment(World &world, const NavigationService &nav, const RegimentState &regiment,
                        const Approach &side, Pose preferred, bool short_range, bool check_bow_route = false) {
     constexpr Tick RetryTicks = 40;
@@ -742,9 +764,13 @@ void StageFootRegiment(World &world, const NavigationService &nav, const Regimen
         return !check_bow_route || post == regiment.pose ||
             FindFormationRoute(FlatNavigationService{}, world, regiment, post).status == Status::Ok;
     };
-    if (fit(preferred) && direct(preferred)) {
-        StageRegiment(world, regiment, preferred.position, preferred.yaw);
-        return;
+    std::optional<Pose> detour;
+    if (fit(preferred)) {
+        if (direct(preferred)) {
+            StageRegiment(world, regiment, preferred.position, preferred.yaw);
+            return;
+        }
+        detour = preferred;
     }
 
     std::optional<Vec3> waiting_post;
@@ -796,13 +822,22 @@ void StageFootRegiment(World &world, const NavigationService &nav, const Regimen
                 return overlaps_post(order, post);
             }))
             continue;
-        if (FindFormationRoute(nav, world, regiment, post).status == Status::Ok) {
+        const auto reachable = check_bow_route ? direct(post) :
+            FindFormationRoute(nav, world, regiment, post).status == Status::Ok;
+        if (reachable) {
             StageRegiment(world, regiment, post.position, post.yaw);
             return;
+        }
+        if (check_bow_route) {
+            if (!detour)
+                detour = post;
+            continue;
         }
         if (++route_attempts == MaxRoutes)
             return;
     }
+    if (detour && FindFormationRoute(EquipmentApproachNavigation(nav), world, regiment, *detour).status == Status::Ok)
+        StageRegiment(world, regiment, detour->position, detour->yaw);
 }
 
 void StageDefendingBows(World &world, const NavigationService &nav, RegimentState &regiment, float range) {
@@ -1634,28 +1669,6 @@ bool AssignApproach(World &world, const NavigationService &nav, const RegimentSt
             return OrderAssaultApproach(world, regiment, post);
     return false;
 }
-
-class EquipmentApproachNavigation final : public NavigationService {
-public:
-    explicit EquipmentApproachNavigation(const NavigationService &navigation) : navigation_(navigation) {}
-
-    PathResult FindPath(const PathRequest &request) const override {
-        // Grid nodes are reached only through a permitted edge. Limit the
-        // search without persisting an incomplete result as a disconnection.
-        auto limited = request;
-        limited.segment_clear = [&](Pose from, Pose to) {
-            if (!remaining_)
-                return false;
-            --remaining_;
-            return !request.segment_clear || request.segment_clear(from, to);
-        };
-        return navigation_.FindPath(limited);
-    }
-
-private:
-    const NavigationService &navigation_;
-    mutable unsigned remaining_{2048};
-};
 
 struct EquipmentRelief {
     Pose peak;
