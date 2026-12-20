@@ -3,7 +3,7 @@ DIRECTIONS=((1,0),(0,1),(-1,0),(0,-1))
 TOWER_FACES={'':(), 'End':(0,), 'Corner':(0,1), 'Straight':(0,2),
              'Tee':(0,1,2), 'Cross':(0,1,2,3)}
 WALKS={'FortWallPlain':(48,48),'FortWall':(48,48),'FortWallDouble':(48,48),'FortWallHigh':(72,72),
-       'FortWallStair':(48,72),'FortWalkBridge':(48,48)}
+       'FortWallStair':(48,72),'FortWalkBridge':(48,48),'FortWalkBridgeHigh':(72,72)}
 COURT=(
     ('FortTower',-10,0,0),('FortWall',-5,0,0),('FortWallDouble',5,0,0),
     ('FortTower',10,0,0),('FortWalkBridge',10,5,90),('FortTower',10,10,0),

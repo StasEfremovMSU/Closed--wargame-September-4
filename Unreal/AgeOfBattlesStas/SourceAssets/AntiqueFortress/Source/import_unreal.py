@@ -93,10 +93,55 @@ def apply(obj,mats,skinned=False):
     ASSETS.save_loaded_asset(obj,False)
 
 
+def use_legacy_fbx():
+    ue.SystemLibrary.execute_console_command(None,'Interchange.FeatureFlags.Import.FBX 0')
+    ue.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous(['/BattleScenery'],True)
+
+
+def static_mesh_options():
+    ui=options(ue.FBXImportType.FBXIT_STATIC_MESH)
+    ui.import_mesh=True
+    ui.import_as_skeletal=False
+    ui.import_animations=False
+    ui.static_mesh_import_data.combine_meshes=True
+    ui.static_mesh_import_data.auto_generate_collision=False
+    return ui
+
+
+def import_static(file,mats,ui):
+    obj=imported(file,BASE,ui)
+    apply(obj,mats)
+    body=obj.get_editor_property('body_setup')
+    body.set_editor_property('collision_trace_flag',ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+    if not ASSETS.save_loaded_asset(obj,False):
+        raise RuntimeError(f'Could not save collision on {obj.get_path_name()}')
+    if file.stem not in {p[0] for p in PROPS} | {'FortGateBent','FortStairStone','FortStairWood','FortGateBridgeTrestle'}:
+        widths={'FortGateBridgeBank':250,'FortTowerLift':503.6}
+        default_width=586 if file.stem.startswith('FortTower') else 500
+        expected=widths.get(file.stem,default_width)
+        box=obj.get_bounding_box()
+        assert abs(box.max.x-box.min.x-expected)<2,(file,box)
+    return obj
+
+
 def spawn(cls,label,pos,rotation=None):
     actor=ACTORS.spawn_actor_from_class(cls,ue.Vector(*pos),rotation or ue.Rotator())
     actor.set_actor_label(label)
     return actor
+
+
+def animated_gate(gate,cycle,position=0):
+    a=spawn(ue.SkeletalMeshActor,'Gatehouse — opening and closing',(0,0,0))
+    comp=a.skeletal_mesh_component
+    comp.set_skeletal_mesh_asset(gate)
+    comp.set_animation_mode(ue.AnimationMode.ANIMATION_SINGLE_NODE)
+    data=comp.get_editor_property('animation_data')
+    data.anim_to_play=cycle
+    data.saved_looping=True
+    data.saved_playing=True
+    data.saved_position=position
+    comp.set_editor_property('animation_data',data)
+    return a
 
 
 def review(meshes,gate,cycle):
@@ -112,23 +157,16 @@ def review(meshes,gate,cycle):
         for y in rows:
             for x in (-180,-60,60,180):
                 put(ue.load_asset('/BattleScenery/Meshes/ScaleFigure'),'Scale figure',(xcenter+x,y,480))
-    a=spawn(ue.SkeletalMeshActor,'Gatehouse — opening and closing',(0,0,0))
-    comp=a.skeletal_mesh_component
-    comp.set_skeletal_mesh_asset(gate)
-    comp.set_animation_mode(ue.AnimationMode.ANIMATION_SINGLE_NODE)
-    data=comp.get_editor_property('animation_data')
-    data.anim_to_play=cycle
-    data.saved_looping=True
-    data.saved_playing=True
-    comp.set_editor_property('animation_data',data)
+    animated_gate(gate,cycle)
     finish_level(world,'AntiqueFortressCourt',ue.Vector(-2000,3100,2060),ue.Vector(0,-360,360))
 
 
-def finish_level(world,name,eye,target,paved_floor=None):
-    ground=spawn(ue.StaticMeshActor,'Review ground',(0,-750,-120 if paved_floor else -60))
-    ground.static_mesh_component.set_static_mesh(paved_floor or ue.load_asset('/Engine/BasicShapes/Cube'))
-    ground.set_actor_scale3d(ue.Vector(20,53.125,.25) if paved_floor else ue.Vector(100,85,1.2))
-    ground.static_mesh_component.set_material(0,ue.load_asset(MAT+'/M_FortLimestone'))
+def finish_level(world,name,eye,target,paved_floor=None,*,review_ground=True,field_of_view=None):
+    if review_ground:
+        ground=spawn(ue.StaticMeshActor,'Review ground',(0,-750,-120 if paved_floor else -60))
+        ground.static_mesh_component.set_static_mesh(paved_floor or ue.load_asset('/Engine/BasicShapes/Cube'))
+        ground.set_actor_scale3d(ue.Vector(20,53.125,.25) if paved_floor else ue.Vector(100,85,1.2))
+        ground.static_mesh_component.set_material(0,ue.load_asset(MAT+'/M_FortLimestone'))
     sun=spawn(ue.DirectionalLight,'Afternoon',(0,0,3200),ue.Rotator(pitch=-45,yaw=-135))
     light=sun.get_component_by_class(ue.DirectionalLightComponent)
     light.set_editor_property('mobility',ue.ComponentMobility.MOVABLE)
@@ -143,6 +181,8 @@ def finish_level(world,name,eye,target,paved_floor=None):
     rotation=ue.MathLibrary.find_look_at_rotation(eye,target)
     camera=spawn(ue.CameraActor,'Fortress overview',(eye.x,eye.y,eye.z),rotation)
     camera.set_editor_property('auto_activate_for_player',ue.AutoReceiveInput.PLAYER0)
+    if field_of_view is not None:
+        camera.get_component_by_class(ue.CameraComponent).set_field_of_view(field_of_view)
     spawn(ue.PlayerStart,'Review start',(eye.x,eye.y,eye.z),rotation)
     ue.get_editor_subsystem(ue.UnrealEditorSubsystem).set_level_viewport_camera_info(eye,rotation)
     if not ue.EditorLoadingAndSavingUtils.save_map(world,'/BattleScenery/Maps/'+name):
@@ -158,31 +198,15 @@ def gate_court(meshes):
 
 
 def main():
-    ue.SystemLibrary.execute_console_command(None,'Interchange.FeatureFlags.Import.FBX 0')
-    ue.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous(['/BattleScenery'],True)
+    use_legacy_fbx()
     for folder in (BASE,MAT,TEX,'/BattleScenery/Maps'):
         ASSETS.make_directory(folder)
     mats=surfaces()
-    ui=options(ue.FBXImportType.FBXIT_STATIC_MESH)
-    ui.import_mesh=True
-    ui.import_as_skeletal=False
-    ui.import_animations=False
-    ui.static_mesh_import_data.combine_meshes=True
-    ui.static_mesh_import_data.auto_generate_collision=False
+    ui=static_mesh_options()
     meshes={}
     for file in sorted((ROOT/'Models').glob('Fort*.fbx')):
-        if file.stem in ('FortGatehouse','FortGateMechanism'):
-            continue
-        obj=imported(file,BASE,ui)
-        apply(obj,mats)
-        body=obj.get_editor_property('body_setup')
-        body.set_editor_property('collision_trace_flag',ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
-        ASSETS.save_loaded_asset(obj,False)
-        box=obj.get_bounding_box()
-        if file.stem not in {p[0] for p in PROPS} | {'FortGateBent','FortStairStone','FortStairWood'}:
-            expected=586 if file.stem.startswith('FortTower') and file.stem!='FortTowerLift' else 500
-            assert abs(box.max.x-box.min.x-expected)<2,(file,box)
-        meshes[file.stem]=obj
+        if file.stem not in ('FortGatehouse','FortGateMechanism'):
+            meshes[file.stem]=import_static(file,mats,ui)
     # The source mesh file and each animation have matching bone names and rest pose.
     ui=options(ue.FBXImportType.FBXIT_SKELETAL_MESH)
     ui.import_mesh=True

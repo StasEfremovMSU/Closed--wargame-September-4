@@ -11,7 +11,7 @@ def near(a,b,t=.02):
     return abs(a-b)<t
 
 dimensions={'FortWall':(500,160,585.5),'FortWallHigh':(500,160,825.5),'FortWallLift':(500,160,240),
-            'FortTower':(586,586,863.5),'FortTowerHigh':(586,586,1103.5),'FortTowerLift':(500,500,240),
+            'FortTower':(586,586,863.5),'FortTowerHigh':(586,586,1103.5),'FortTowerLift':(503.6,503.6,240),
             'FortWallDouble':(500,500,585.5),'FortWalkBridge':(500,170,548),'FortWallStair':(500,160,825.5)}
 for suffix in ('End','Corner','Straight','Tee','Cross'):
     for name in ('FortTower','FortTowerHigh'):
