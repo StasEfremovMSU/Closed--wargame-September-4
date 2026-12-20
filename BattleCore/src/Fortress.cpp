@@ -860,9 +860,9 @@ public:
     }
 
     bool GateGuardSpace(const GatehouseRoof &roof) const {
-        return std::ranges::count_if(guards_, [&](const GateGuard &guard) {
+        return size_t(std::ranges::count_if(guards_, [&](const GateGuard &guard) {
             return OnGatehouseRoof(roof, guard.point, EndpointTolerance);
-        }) < FortressGateGuardCount;
+        })) < FortressGateGuardCount;
     }
 
     const UnitState *BowTarget(const UnitState &unit, Vec3 from, FireDiscipline discipline,
@@ -877,17 +877,28 @@ public:
             for (const auto *enemy : enemies) {
                 const auto point = enemy->pose.position;
                 const auto gap = ProjectileDistance(from, point);
-                if (gap >= nearest || gap >= ProjectileRange(world_, shooter, point, discipline) ||
-                    (contact && !contact->RangedTargetAllowed(*enemy, unit.skirmisher)) ||
-                    EvaluateTerrainShot(from, point, world_.scenario.obstacles).blocked ||
-                    !FortressAllowsShot(world_, from, point) ||
-                    (world_.scenario.hill && !HillHasLineOfSight(*world_.scenario.hill, from, point)))
+                if (gap >= nearest || !CanAimAt(shooter, *enemy, discipline, contact))
                     continue;
                 best = enemy;
                 nearest = gap;
             }
         }
         return best;
+    }
+
+    bool CoveringRampart(const UnitState &unit, const RegimentState &post, const FortressBodies &bodies,
+                         const LocalMelee *contact) const {
+        if ((!unit.archer && !unit.ranged_attack) || !HasProjectileAmmunition(world_, unit))
+            return false;
+        if (post.fire_discipline == FireDiscipline::Cease || IsFireDesignation(post.fire_directive.mode))
+            return true;
+        if (contact && contact->DaggerDrawn(unit))
+            return false;
+        const auto range = MaxProjectileRange(world_, unit, post.fire_discipline);
+        return std::ranges::any_of(bodies.Nearby(unit.pose.position, range), [&](const UnitState *enemy) {
+            return IsSiegeAttacker(world_, UnitTeam(world_, *enemy)) &&
+                CanAimAt(unit, *enemy, post.fire_discipline, contact);
+        });
     }
 
     DeckDestination ChooseGround(Vec3 from, float radius, const UnitState *ordered_target = nullptr,
@@ -1207,7 +1218,7 @@ public:
         for (auto &post : *defense_posts_) {
             const bool arrived = post.Contains(from);
             if ((!reserve && !post.threatened) ||
-                (!arrived && post.occupants + post.incoming >= FortressGateGuardCount))
+                post.occupants + post.incoming >= FortressGateGuardCount + size_t(arrived))
                 continue;
             choices.emplace_back(Distance(from, post.center) - post.priority, &post);
         }
@@ -1229,7 +1240,7 @@ public:
             // approach until the figure can walk directly to its reserved seat.
             DeckDestination goal;
             if (SameDeck(from, *seat)) {
-                goal = { *seat, gap, false };
+                goal = {*seat, gap, false};
             } else {
                 const auto point = post->center;
                 if (!post->approach)
@@ -1511,6 +1522,17 @@ public:
     }
 
 private:
+    bool CanAimAt(const UnitState &shooter, const UnitState &enemy, FireDiscipline discipline,
+                  const LocalMelee *contact) const {
+        const auto from = shooter.pose.position;
+        const auto point = enemy.pose.position;
+        return ProjectileDistance(from, point) < ProjectileRange(world_, shooter, point, discipline) &&
+            (!contact || contact->RangedTargetAllowed(enemy, shooter.skirmisher)) &&
+            !EvaluateTerrainShot(from, point, world_.scenario.obstacles).blocked &&
+            FortressAllowsShot(world_, from, point) &&
+            (!world_.scenario.hill || HillHasLineOfSight(*world_.scenario.hill, from, point));
+    }
+
     void BuildDefensePosts(const FortressBodies &bodies) {
         auto &posts = defense_posts_.emplace();
         if (attackers_.empty())
@@ -1531,8 +1553,9 @@ private:
                 continue;
             const auto threshold = Vec3{roof.center.x, roof.center.y, fort_.center.z};
             float priority = 0.f;
+            const float shoulder_reach = std::hypot(5.f * scale, std::max(8.f, 5.5f * scale)) + .5f;
             for (const auto &goal : ground)
-                if (goal.kind == SiegePotentialKind::Gatehouse && Distance(goal.position, threshold) <= 6.f * scale)
+                if (goal.kind == SiegePotentialKind::Gatehouse && Distance(goal.position, threshold) <= shoulder_reach)
                     priority = std::max(priority, goal.value);
             const auto full_hits = world_.scenario.siege_segments[id - 1].kind == SiegeSegmentKind::Gate ?
                 SiegeGateHits : SiegeWallHits;
@@ -1635,7 +1658,8 @@ private:
         std::array<DeckAdvance, 5> tiers;
         auto &[gatehouses, ballista_towers, bow_towers, wall_bows, defended_walls] = tiers;
         for (const auto &[id, roof] : topology_->gates) {
-            if (SiegeSegmentIntact(world_, id) && GateGuardSpace(roof) && std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
+            if (SiegeSegmentIntact(world_, id) && GateGuardSpace(roof) &&
+                std::ranges::none_of(garrison_, [&](const UnitState *enemy) {
                     return OnGatehouseRoof(roof, enemy->pose.position, .18f);
                 }))
                 gatehouses.posts.push_back(roof.center);
@@ -2116,7 +2140,7 @@ void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBo
         if (!IsDaykanWallPost(world, unit, &post) || !unit.alive || unit.speed <= 0.f ||
             unit.control != ControlMode::FormationControlled || world.controlled == id || unit.time_skiff ||
             unit.troop == UnitTroop::Mounted || IsSiegeEquipmentCrew(world, id) ||
-            ((unit.archer || unit.ranged_attack) && HasProjectileAmmunition(world, unit)))
+            routes.CoveringRampart(unit, post, bodies, contact))
             continue;
         const auto from = unit.pose.position;
         const auto station = unit.slot.position;
