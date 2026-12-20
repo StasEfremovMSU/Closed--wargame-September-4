@@ -4,7 +4,7 @@
 #include "RegimentBattlePlayback.h"
 #include <vector>
 
-namespace battle { struct SiegeGateRoofManning; struct SiegePotentialPoint; struct World; }
+namespace battle { struct SiegeGateRoofManning; struct SiegePotentialPoint; struct Vec3; struct World; }
 
 namespace RegimentSiegePotential
 {
@@ -40,10 +40,18 @@ struct FSurfaceVertex
     uint8 Enclosure;
 };
 
+struct FGateJamMarker
+{
+    FVector Location;
+    int32 Blocked = 0;
+    int32 Cleared = 0;
+};
+
 struct FView
 {
     EMode Mode = EMode::Off;
     TArray<FPoint> Points;
+    TArray<FGateJamMarker> GateJams;
     TArray<FPatch> Patches;
     TArray<FSurfaceVertex> SurfaceVertices;
     TArray<FIntVector> SurfaceTriangles;
@@ -52,6 +60,9 @@ struct FView
     TOptional<uint64> LastPotentialTick;
     double NextSample = 0.0;
 };
+
+void UpdateGateJamMarkers(FView& View, const battle::World& World,
+    TFunctionRef<FVector(const battle::Vec3&)> WorldLocation);
 
 inline void AddTerrainTriangle(FView& View, int32 A, int32 B, int32 C)
 {

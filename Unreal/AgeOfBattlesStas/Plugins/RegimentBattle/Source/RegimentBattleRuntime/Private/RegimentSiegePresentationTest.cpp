@@ -50,6 +50,54 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     TestEqual(TEXT("Maximum potential is hot"), Heat(EMode::Defense, 100.f), 1.f);
     TestEqual(TEXT("First rank is hot"), Heat(EMode::Walls, 1.f), 1.f);
     TestEqual(TEXT("Sixth rank is cool"), Heat(EMode::Walls, 6.f), 0.f);
+
+    battle::World World;
+    World.scenario.fortress.emplace();
+    World.scenario.siege_segments = {
+        {{-2.f, -1.f, 2.f, 1.f}, battle::SiegeSegmentKind::Gate},
+        {{-2.f, 9.f, 2.f, 11.f}, battle::SiegeSegmentKind::OuterGate},
+    };
+    World.siege_segments.resize(2);
+    World.tick = 50;
+    World.gate_jams = {
+        {.segment = 1, .unit = {1}, .marked_tick = 49},
+        {.segment = 1, .unit = {2}, .marked_tick = 50},
+        {.segment = 2, .unit = {3}, .marked_tick = 50},
+        {.segment = 2, .unit = {4}},
+    };
+    FView View;
+    View.Mode = EMode::Motion;
+    const auto RefreshMarkers = [&]
+    {
+        UpdateGateJamMarkers(View, World, [](const battle::Vec3& Point) { return FVector(Point.x, Point.y, Point.z); });
+    };
+    RefreshMarkers();
+    if (TestEqual(TEXT("Motion shows one marker per blocked gate"), View.GateJams.Num(), 2))
+    {
+        TestEqual(TEXT("The inner gate groups both confirmed units"), View.GateJams[0].Blocked, 2);
+        TestEqual(TEXT("The outer gate ignores unconfirmed units"), View.GateJams[1].Blocked, 1);
+        TestEqual(TEXT("The outer marker is anchored at the gate"), View.GateJams[1].Location.Y, 10.);
+    }
+
+    World.gate_jams[0].cleared_tick = World.gate_jams[1].cleared_tick = World.tick;
+    RefreshMarkers();
+    if (TestEqual(TEXT("A recent clearance retains the gate marker"), View.GateJams.Num(), 2))
+    {
+        TestEqual(TEXT("Recovered units leave the jam count"), View.GateJams[0].Blocked, 0);
+        TestEqual(TEXT("The gate shows both successful clearances"), View.GateJams[0].Cleared, 2);
+    }
+    World.tick += 40;
+    RefreshMarkers();
+    TestEqual(TEXT("Clearance expires after two battle seconds"), View.GateJams.Num(), 1);
+    View.Mode = EMode::Off;
+    RefreshMarkers();
+    TestTrue(TEXT("Turning off debug removes gate markers"), View.GateJams.IsEmpty());
+    View.Mode = EMode::Attack;
+    RefreshMarkers();
+    TestEqual(TEXT("The attack map also shows gate jams"), View.GateJams.Num(), 1);
+    World.gate_jams.clear();
+    RefreshMarkers();
+    TestTrue(TEXT("A reset removes the previous gate markers"), View.GateJams.IsEmpty());
     return !HasAnyErrors();
 }
 

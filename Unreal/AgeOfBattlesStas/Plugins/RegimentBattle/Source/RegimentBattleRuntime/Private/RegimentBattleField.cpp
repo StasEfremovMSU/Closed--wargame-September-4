@@ -13033,6 +13033,43 @@ FString RegimentSiegePotential::GateRoofSourceLabel(EMode Mode, const std::vecto
     return Closest ? FString::Printf(TEXT("Ворота · крыша %d/%d"), int32(Closest->occupants), int32(Closest->capacity)) : FString{};
 }
 
+void RegimentSiegePotential::UpdateGateJamMarkers(FView& View, const battle::World& World,
+    TFunctionRef<FVector(const battle::Vec3&)> WorldLocation)
+{
+    View.GateJams.Reset();
+    if (View.Mode == EMode::Off || !World.scenario.fortress)
+        return;
+
+    constexpr double ClearanceSeconds = 2.;
+    TMap<uint32, int32> MarkerIndices;
+    for (const auto& Jam : World.gate_jams)
+    {
+        if (!Jam.marked_tick || Jam.marked_tick > World.tick || !Jam.segment ||
+            Jam.segment > World.siege_segments.size() || Jam.segment > World.scenario.siege_segments.size() ||
+            battle::SiegeSegmentIntact(World, Jam.segment) ||
+            World.scenario.siege_segments[Jam.segment - 1].kind == battle::SiegeSegmentKind::Wall)
+            continue;
+        if (Jam.cleared_tick && (Jam.cleared_tick > World.tick ||
+            double(World.tick - Jam.cleared_tick) * FRegimentBattlePlayback::StepSeconds >= ClearanceSeconds))
+            continue;
+
+        int32 Index;
+        if (const int32* Found = MarkerIndices.Find(Jam.segment))
+            Index = *Found;
+        else
+        {
+            const FVector Location = WorldLocation(battle::SiegeSegmentAimPoint(World, Jam.segment));
+            Index = View.GateJams.Add({Location});
+            MarkerIndices.Add(Jam.segment, Index);
+        }
+        auto& Marker = View.GateJams[Index];
+        if (Jam.cleared_tick)
+            ++Marker.Cleared;
+        else
+            ++Marker.Blocked;
+    }
+}
+
 void ARegimentBattleField::UpdateSiegePotential()
 {
     using namespace RegimentSiegePotential;
@@ -13050,7 +13087,17 @@ void ARegimentBattleField::UpdateSiegePotential()
         View = FView{};
         View.Mode = Mode;
     }
-    if (View.Mode == EMode::Off || View.Mode == EMode::Motion || !bSiege)
+    if (View.Mode == EMode::Off || !bSiege)
+    {
+        View.GateJams.Reset();
+        return;
+    }
+    const FVector Origin = GetBattleOrigin();
+    UpdateGateJamMarkers(View, World, [&](const battle::Vec3& Position)
+    {
+        return Session->WorldLocation(Position, Origin);
+    });
+    if (View.Mode == EMode::Motion)
         return;
 
     const double Now = FPlatformTime::Seconds();
@@ -13086,7 +13133,6 @@ void ARegimentBattleField::UpdateSiegePotential()
         default: return nullptr;
         }
     };
-    const FVector Origin = GetBattleOrigin();
     const FVector Lift(0., 0., FieldLiftCm);
     View.Points.Reset();
     View.Patches.Reset();
