@@ -126,7 +126,13 @@ TEST_CASE("fortress.Daykan supplied bows close on a wall archer while a ladder c
     SUBCASE("the preferred firing distance falls in water") {
         // The usual posts at x = -71.75 lie in the water. A company on the
         // west bank still has a clear shot when it reaches bow range.
-        scenario.obstacles.push_back({-74.f, -55.f, -70.f, -38.f, false, TerrainFeature::River});
+        scenario.regiments[2].formation.columns = 4;
+        scenario.regiments[2].formation.spacing_m = 1.f;
+        scenario.obstacles.push_back({-74.f, -54.f, -70.f, -36.f, false, TerrainFeature::River});
+        scenario.regiments[1].pose.position.y = -20.f;
+        for (auto &unit : scenario.units)
+            if (unit.regiment == RegimentId{2})
+                unit.pose.position.y = -20.f;
     }
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
