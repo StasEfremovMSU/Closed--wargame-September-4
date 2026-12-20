@@ -14,6 +14,7 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
+#include "battle/FortressSiege.h"
 #include "battle/Magic.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
@@ -48,6 +49,58 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     TestEqual(TEXT("Maximum potential is hot"), Heat(EMode::Defense, 100.f), 1.f);
     TestEqual(TEXT("First rank is hot"), Heat(EMode::Walls, 1.f), 1.f);
     TestEqual(TEXT("Sixth rank is cool"), Heat(EMode::Walls, 6.f), 0.f);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeDeviceLabelTest, "RegimentBattle.Eras.SiegeDeviceLabels",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegeDeviceLabelTest::RunTest(const FString&)
+{
+    using namespace battle;
+    using namespace RegimentSiegePotential;
+    using Kind = SiegePotentialKind;
+    World WorldState;
+    WorldState.scenario.fortress.emplace().wall_half_thickness = .8f;
+    auto& Ladder = WorldState.siege_equipment.emplace_back();
+    Ladder.pose.position = {-52.45f, -30.f, 0.f};
+    Ladder.outer_landing = Vec3{-50.f, -30.f, 4.8f};
+    auto& Ram = WorldState.siege_equipment.emplace_back();
+    Ram.kind = SiegeEquipmentKind::Ram;
+    Ram.pose.position = {-54.f, -20.f, 0.f};
+    auto& Tower = WorldState.siege_towers.emplace_back();
+    Tower.pose.position = {-55.f, -35.f, 0.f};
+    Tower.landing = {-50.f, -35.f, 4.8f};
+    Tower.phase = SiegeTowerPhase::Deployed;
+    Tower.remaining_hits = 3;
+
+    const auto Label = [&](EMode Mode, Kind Type, Vec3 Position, float Value)
+    {
+        const TCHAR* Device = DeviceSourceLabel(Mode, WorldState, {Position, Type, Value});
+        return FString(Device ? Device : TEXT(""));
+    };
+    TestEqual(TEXT("Ladder equipment peak"), Label(EMode::Attack, Kind::Equipment, {-52.45f, -30.f, 0.f}, 93.f),
+        FString(TEXT("Лестница")));
+    TestEqual(TEXT("Ram equipment peak"), Label(EMode::Attack, Kind::Equipment, {-54.f, -20.f, 0.f}, 96.f),
+        FString(TEXT("Таран")));
+    TestEqual(TEXT("Tower equipment peak"), Label(EMode::Attack, Kind::Equipment, {-55.f, -35.f, 0.f}, 98.f),
+        FString(TEXT("Осадная башня")));
+    TestTrue(TEXT("A parked ladder does not mark a defense post"),
+        Label(EMode::Defense, Kind::Threat, {-46.5f, -30.f, 0.f}, 96.f).IsEmpty());
+
+    WorldState.siege_equipment.front().phase = SiegeEquipmentPhase::Emplaced;
+    TestEqual(TEXT("Attached ladder entrance is at its foot"),
+        Label(EMode::Attack, Kind::Entrance, {-52.45f, -30.f, 0.f}, 95.f), FString(TEXT("Лестница")));
+    TestEqual(TEXT("The ladder defense post is on the ground inside its landing"),
+        Label(EMode::Defense, Kind::Threat, {-46.5f, -30.f, 0.f}, 96.f), FString(TEXT("У лестницы")));
+    TestEqual(TEXT("The tower defense post is on the ground inside its landing"),
+        Label(EMode::Defense, Kind::Threat, {-46.5f, -35.f, 0.f}, 98.f), FString(TEXT("У осадной башни")));
+    TestTrue(TEXT("An ordinary threatened wall at the same position keeps its generic label"),
+        Label(EMode::Defense, Kind::Threat, {-46.5f, -35.f, 0.f}, 80.f).IsEmpty());
+    TestTrue(TEXT("Nearby but separate peaks keep their generic labels"),
+        Label(EMode::Defense, Kind::Threat, {-46.4f, -35.f, 0.f}, 98.f).IsEmpty());
+    TestTrue(TEXT("A breach is not relabeled as equipment"),
+        Label(EMode::Attack, Kind::Breach, {-52.45f, -30.f, 0.f}, 100.f).IsEmpty());
     return !HasAnyErrors();
 }
 

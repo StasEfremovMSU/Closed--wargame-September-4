@@ -126,6 +126,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/Magic.h"
 #include "battle/MagicCircle.h"
@@ -12951,6 +12952,67 @@ void ARegimentBattleField::ProcessOfficerInput()
     ProcessOfficerInput(Controller, RegimentOfficerSettings(), OfficerViewportFocused(Controller));
 }
 
+const TCHAR* RegimentSiegePotential::DeviceSourceLabel(EMode Mode, const battle::World& World,
+    const battle::SiegePotentialPoint& Point)
+{
+    using namespace battle;
+    using Kind = SiegePotentialKind;
+    const bool bEquipment = Mode == EMode::Attack && Point.kind == Kind::Equipment;
+    const bool bEntrance = Mode == EMode::Attack && Point.kind == Kind::Entrance;
+    // Ordinary exterior pressure in DefensePosts is at most 80. The stronger posts come from active crossings.
+    const bool bDefense = Mode == EMode::Defense && Point.kind == Kind::Threat && Point.value > 80.f;
+    if ((!bEquipment && !bEntrance && !bDefense) || !World.scenario.fortress)
+        return nullptr;
+
+    const auto& Fort = *World.scenario.fortress;
+    const auto Matches = [&](Vec3 Source) { return Distance(Point.position, Source) < .02f; };
+    const auto MatchesDefense = [&](Vec3 Landing, Vec3 Inward)
+    {
+        // DefensePosts projects the landing to ground and places the marker inside the curtain.
+        Landing.z = Fort.center.z;
+        return Matches(Landing + Inward * (3.5f * (Fort.wall_half_thickness / .8f)));
+    };
+
+    bool bLadder = false;
+    bool bRam = false;
+    for (const auto& Device : World.siege_equipment)
+    {
+        if (bEquipment)
+        {
+            const bool bUnclaimed = Device.phase == SiegeEquipmentPhase::Parked && !Device.crew_regiment;
+            const bool bWorking = Device.crew_regiment && Device.phase != SiegeEquipmentPhase::Parked &&
+                Device.phase != SiegeEquipmentPhase::Emplaced && Device.phase != SiegeEquipmentPhase::Withdrawing &&
+                (!Device.siege_segment || SiegeSegmentIntact(World, Device.siege_segment));
+            if ((bUnclaimed || bWorking) && Matches(Device.pose.position))
+            {
+                bLadder |= Device.kind == SiegeEquipmentKind::Ladder;
+                bRam |= Device.kind == SiegeEquipmentKind::Ram;
+            }
+        }
+        else if (Device.kind == SiegeEquipmentKind::Ladder && Device.phase == SiegeEquipmentPhase::Emplaced &&
+            (Device.outer_landing || SiegeSegmentIntact(World, Device.siege_segment)))
+        {
+            const auto Inward = Forward(Device.pose.yaw);
+            const auto Landing = Device.outer_landing.value_or(Device.pose.position + Inward * SiegeExteriorLadderRunM);
+            bLadder |= bEntrance ? Matches(Device.pose.position) : MatchesDefense(Landing, Inward);
+        }
+    }
+
+    const bool bTower = !bEntrance && std::ranges::any_of(World.siege_towers, [&](const SiegeTowerState& Tower)
+    {
+        return bEquipment ? Tower.phase != SiegeTowerPhase::Destroyed && Matches(Tower.pose.position) :
+            Tower.phase == SiegeTowerPhase::Deployed && Tower.remaining_hits &&
+                MatchesDefense(Tower.landing, Forward(Tower.pose.yaw));
+    });
+    if (int(bLadder) + int(bRam) + int(bTower) != 1)
+        return nullptr;
+    if (bLadder)
+        return bDefense ? TEXT("У лестницы") : TEXT("Лестница");
+    if (bTower)
+        return bDefense ? TEXT("У осадной башни") : TEXT("Осадная башня");
+    return TEXT("Таран");
+}
+
 void ARegimentBattleField::UpdateSiegePotential()
 {
     using namespace RegimentSiegePotential;
@@ -13031,7 +13093,9 @@ void ARegimentBattleField::UpdateSiegePotential()
             continue;
         }
         // The core includes individual targets as sources; the ground surface already includes their contribution.
-        const TCHAR* Name = NameOf(Point.kind);
+        const TCHAR* Name = DeviceSourceLabel(View.Mode, World, Point);
+        if (!Name)
+            Name = NameOf(Point.kind);
         if (!Name)
             continue;
         const auto Location = Session->WorldLocation(Point.position, Origin) + Lift;

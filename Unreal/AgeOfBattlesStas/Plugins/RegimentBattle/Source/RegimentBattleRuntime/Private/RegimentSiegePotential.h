@@ -3,9 +3,13 @@
 #include "CoreMinimal.h"
 #include "RegimentBattlePlayback.h"
 
+namespace battle { struct SiegePotentialPoint; struct World; }
+
 namespace RegimentSiegePotential
 {
 enum class EMode : uint8 { Off, Motion, Walls, Attack, Defense };
+
+const TCHAR* DeviceSourceLabel(EMode Mode, const battle::World& World, const battle::SiegePotentialPoint& Point);
 
 inline constexpr int32 PatchSides = 8;
 inline constexpr double FieldLiftCm = 25.0;
