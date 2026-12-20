@@ -102,6 +102,54 @@ bool FRegimentSpatialInstrumentTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHoofbeatTransitionTest, "RegimentAudio.HoofbeatTransition",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHoofbeatTransitionTest::RunTest(const FString&)
+{
+    UWorld* World = FindPlayingWorld();
+    if (!TestNotNull(TEXT("Run in a playing map with an audio device"), World))
+        return false;
+    FVector Listener;
+    FRotator Facing;
+    World->GetFirstPlayerController()->GetPlayerViewPoint(Listener, Facing);
+    const FVector Left = Listener + FVector(210., -810., 0.);
+    const FVector Right = Listener + FVector(210., 810., 0.);
+    FRegimentBattleAudio Audio;
+    Audio.Play(*World, ERegimentSound::HorseWalk, Left, 7101, 100);
+    Audio.Play(*World, ERegimentSound::HorseWalk, Right, 7102, 100);
+
+    int32 Walking = 0;
+    for (TObjectIterator<UAudioComponent> Voice; Voice; ++Voice)
+        if (Voice->GetWorld() == World && Voice->IsPlaying() &&
+            (Voice->GetComponentLocation().Equals(Left, .1) || Voice->GetComponentLocation().Equals(Right, .1)))
+            ++Walking;
+    if (!TestEqual(TEXT("Two moving regiments fill the hoofbeat budget"), Walking, 2))
+        return false;
+
+    Audio.Play(*World, ERegimentSound::HorseGallop, Left, 7101, 105);
+    Audio.SetPaused(true);
+    int32 Active = 0;
+    bool bGallopingLeft = false;
+    bool bWalkingRight = false;
+    for (TObjectIterator<UAudioComponent> Voice; Voice; ++Voice)
+    {
+        if (Voice->GetWorld() != World || !Voice->IsPlaying())
+            continue;
+        const FVector At = Voice->GetComponentLocation();
+        if (!At.Equals(Left, .1) && !At.Equals(Right, .1))
+            continue;
+        ++Active;
+        TestTrue(TEXT("Immediate pause reaches every hoofbeat"), Voice->GetPlayState() == EAudioComponentPlayState::Paused);
+        const FString Sample = GetNameSafe(Voice->GetSound());
+        bGallopingLeft |= At.Equals(Left, .1) && Sample.StartsWith(TEXT("Horse_Gallop"));
+        bWalkingRight |= At.Equals(Right, .1) && Sample.StartsWith(TEXT("Horse_Walk"));
+    }
+    TestEqual(TEXT("Changing gait never leaves a third active voice"), Active, 2);
+    TestTrue(TEXT("The charging regiment and the walking one keep distinct gaits"), bGallopingLeft && bWalkingRight);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattleAudioMixTest, "RegimentAudio.CombatMix",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

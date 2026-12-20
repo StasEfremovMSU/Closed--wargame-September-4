@@ -751,7 +751,7 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
                     Active->SetWorldLocation(Position);
                     return;
                 }
-                Active->FadeOut(.06f, 0.f);
+                Active->Stop();
             }
             LastPlayed[false][int32(Voice.Sound)].Remove(Source);
             Voices.RemoveAtSwap(I, EAllowShrinking::No);
