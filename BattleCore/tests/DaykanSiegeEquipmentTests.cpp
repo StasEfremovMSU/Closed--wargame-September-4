@@ -155,6 +155,41 @@ TEST_CASE("fortress.Daykan supplied bows close on a wall archer while a ladder c
     }));
 }
 
+TEST_CASE("fortress.Daykan supplied rear bows bypass their occupied staging station") {
+    auto scenario = DaykanSiege();
+    auto &bows = scenario.regiments.back();
+    bows.pose.position = {-108.f, -88.f, 0.f};
+    bows.formation.columns = 4;
+    bows.formation.spacing_m = 1.f;
+    auto screen = bows;
+    screen.id = {4};
+    screen.pose.position.x = -103.f;
+    screen.formation.columns = 1;
+    screen.speed = 0.f;
+    scenario.regiments.push_back(screen);
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{3})
+            unit.pose = scenario.regiments[2].pose;
+    auto blocker = scenario.units.back();
+    blocker.id = {200};
+    blocker.regiment = screen.id;
+    blocker.pose = screen.pose;
+    blocker.speed = 0.f;
+    blocker.archer = false;
+    scenario.units.push_back(blocker);
+
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.tick = 3;
+    PlanFortressAssault(world, FlatNavigationService{});
+    const auto order = std::ranges::find(world.pending_orders, RegimentId{3}, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->point != screen.pose.position);
+    CHECK(order->point.x > scenario.regiments[2].pose.position.x);
+}
+
 TEST_CASE("fortress.Daykan the two siege tower rooftop archers shoot with empty quivers") {
     auto scenario = DaykanSiege();
     const Pose post{{-50.f, -40.f, 4.8f}, Pi};
