@@ -352,7 +352,7 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
         const auto Fallen = BuildRegimentFallenBody(Style);
         const auto* Head = Proxy.Parts.FindByPredicate([](const FRegimentAncientPart& Piece)
         {
-            return Piece.Material == ERegimentAncientMaterial::Skin && Piece.Transform.GetScale3D().Z == 27.0;
+            return Piece.Material == ERegimentAncientMaterial::Skin && Piece.Transform.GetScale3D().X == 27.0 && Piece.Transform.GetScale3D().Y == 26.0;
         });
         const auto Headwear = RegimentHistoricalDressSegment(Dress, ERegimentFigureAnchor::Head);
         TestFalse(FString::Printf(TEXT("Historical headwear %d is explicitly attached to the head"), Index),
@@ -366,6 +366,12 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
                 const double RimHeight = Dome->Transform.TransformPosition(FVector(0, 0, -.5)).Z;
                 TestTrue(TEXT("The shell overlaps the forehead on the near and far heads"),
                     RimHeight >= 152. && RimHeight <= 156.);
+                const auto Face = BuildRegimentCostumeFace(RegimentCostumeFaceStyle(Style, V::Classic));
+                TestTrue(TEXT("Every face and hair corner ends under the Roman brim"),
+                    Face.Bounds.Max.Z <= RimHeight - .5);
+                const double Seat = Style == H::RomanCavalry ? RegimentHistoricalSeatOffset(Style) : 0.;
+                TestTrue(TEXT("The square proxy head stays below the brim at its own seat height"),
+                    Head && Head->Transform.GetLocation().Z + .5 * Head->Transform.GetScale3D().Z <= RimHeight + Seat - .5);
                 for (double Side : {-1., 1.})
                     TestTrue(TEXT("A cheek guard extends from the brim below the eye line"),
                         Headwear.Parts.ContainsByPredicate([&](const auto& Piece)
@@ -389,8 +395,8 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
             (Head != nullptr) == !bVisoredHelm);
         const bool bFallenHasFace = Fallen.Parts.ContainsByPredicate([](const FRegimentAncientPart& Piece)
         {
-            return Piece.Material == ERegimentAncientMaterial::Hide && Piece.Transform.GetScale3D().Z == 27.0 &&
-                Piece.Transform.GetLocation().Z == 144.0;
+            return Piece.Material == ERegimentAncientMaterial::Hide && Piece.Transform.GetScale3D().X == 27.0 && Piece.Transform.GetScale3D().Y == 26.0 &&
+                FMath::IsNearlyEqual(Piece.Transform.GetLocation().Z - .5 * Piece.Transform.GetScale3D().Z, 130.5);
         });
         TestEqual(FString::Printf(TEXT("Fallen historical style %d keeps the helmet's face policy"), Index),
             bFallenHasFace, !bVisoredHelm);
@@ -421,8 +427,8 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
         !RegimentHeadgearCoversFace(H::Fusilier, V::Shako) && !RegimentHeadgearCoversFace(H::SengokuSamurai, V::Sengoku));
     TestTrue(TEXT("Knight visors and undead skulls keep their own face silhouette"),
         RegimentHeadgearCoversFace(H::GothicPlate, V::Plate) && RegimentHeadgearCoversFace(H::None, V::Undead));
-    const auto Exposed = BuildRegimentCostumeFace(false);
-    const auto Covered = BuildRegimentCostumeFace(true);
+    const auto Exposed = BuildRegimentCostumeFace(ERegimentCostumeFace::Open);
+    const auto Covered = BuildRegimentCostumeFace(ERegimentCostumeFace::Covered);
     TestTrue(TEXT("Only open costumes gain the visible sculpted face and both eyes"), Exposed.Parts.Num() > 10 &&
         Covered.Parts.Num() == 1 && Covered.Bounds.Max.Z < 150.0);
     TestTrue(TEXT("The animated face includes a collar overlap below the shoulders"), Exposed.Bounds.Min.Z < 112.0);

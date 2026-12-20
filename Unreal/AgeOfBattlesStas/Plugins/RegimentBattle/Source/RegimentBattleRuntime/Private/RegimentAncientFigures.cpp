@@ -34,7 +34,7 @@ void Part(FRegimentAncientFigure& Model, P Shape, M Surface, FVector Position, F
 
 // The face frame is centered on the skull, with +X forward. Gun crews share
 // these features with animated infantry and use their existing uniform palette.
-void AddSquareFace(FRegimentAncientFigure& Model, const FTransform& Frame, M Skin, M EyeWhite, F Role = F::None)
+void AddSquareFace(FRegimentAncientFigure& Model, const FTransform& Frame, M Skin, M EyeWhite, F Role = F::None, double CrownTrim = 0.)
 {
     const auto Detail = [&](P Shape, M Surface, FVector At, FVector Size,
         FRotator Rotation = FRotator::ZeroRotator, F Feature = F::None)
@@ -42,7 +42,7 @@ void AddSquareFace(FRegimentAncientFigure& Model, const FTransform& Frame, M Ski
         Part(Model, Shape, Surface, Frame.TransformPositionNoScale(At), Size,
             (Frame.GetRotation() * Rotation.Quaternion()).Rotator(), Feature);
     };
-    Detail(P::BeveledBlock, Skin, {0, 0, 0}, {30, 27, 30}, FRotator::ZeroRotator, Role);
+    Detail(P::BeveledBlock, Skin, {0, 0, -.5 * CrownTrim}, {30, 27, 30. - CrownTrim}, FRotator::ZeroRotator, Role);
     Detail(P::BeveledBlock, Skin, {15, 0, 0}, {8, 6, 9}, FRotator(-11, 0, 0));
     for (double Side : {-1., 1.})
     {
@@ -2601,6 +2601,12 @@ FRegimentAncientFigure BuildRegimentElfTimeSkiff()
     return Scaled;
 }
 
+static bool WearsRomanHelmet(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    return Style == S::Legionary || Style == S::Auxiliary || Style == S::RomanCavalry;
+}
+
 FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure Style)
 {
     using S = ERegimentHistoricalFigure;
@@ -2618,7 +2624,7 @@ FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure St
     };
     const auto Helmet = [&](M Metal, bool bCrest)
     {
-        if (Style == S::Legionary || Style == S::Auxiliary || Style == S::RomanCavalry)
+        if (WearsRomanHelmet(Style))
         {
             // The broad lower edge sits over the forehead. The cheek and neck
             // plates overlap that edge but leave the front of the face open.
@@ -2912,23 +2918,33 @@ bool RegimentHeadgearCoversFace(ERegimentHistoricalFigure Dress, ERegimentEraVis
         Dress == S::LateKnight || (Dress == S::None && Visual == ERegimentEraVisual::Undead);
 }
 
-FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered)
+ERegimentCostumeFace RegimentCostumeFaceStyle(ERegimentHistoricalFigure Dress, ERegimentEraVisual Visual)
+{
+    if (WearsRomanHelmet(Dress))
+        return ERegimentCostumeFace::Roman;
+    return RegimentHeadgearCoversFace(Dress, Visual) ? ERegimentCostumeFace::Covered : ERegimentCostumeFace::Open;
+}
+
+FRegimentAncientFigure BuildRegimentCostumeFace(ERegimentCostumeFace Style)
 {
     FRegimentAncientFigure Model;
-    if (bCovered)
+    if (Style == ERegimentCostumeFace::Covered)
     {
         AddClosedHelmetCoif(Model);
         return Model;
     }
     // The Hide slot is recolored per soldier. Keep eyes and hair in separate, opaque sections.
     Part(Model, P::BeveledBlock, M::Hide, {0, 0, 122}, {24, 23, 31});
-    AddSquareFace(Model, FTransform(FVector(2, 0, 145)), M::Hide, M::Ivory);
-    Part(Model, P::BeveledBlock, M::Dark, {-10, 0, 150}, {11, 28, 23});
+    const bool bRoman = Style == ERegimentCostumeFace::Roman;
+    AddSquareFace(Model, FTransform(FVector(2, 0, 145)), M::Hide, M::Ivory, F::None, bRoman ? 7. : 0.);
+    // The helmet brim begins at 153.5 cm. Retain the nape below the rim
+    // without pushing rectangular corners through either polygonal dome LOD.
+    Part(Model, P::BeveledBlock, M::Dark, {-10, 0, bRoman ? 145.5 : 150.}, {11, 28, bRoman ? 14. : 23.});
     Part(Model, P::Block, M::Leather, {17, 0, 137}, {2, 8, 1.6});
     for (double Side : {-1.0, 1.0})
     {
         Part(Model, P::Ellipsoid, M::Hide, {0, Side * 13, 144}, {11, 6, 15});
-        Part(Model, P::BeveledBlock, M::Dark, {-1, Side * 13, 150}, {7, 3, 12});
+        Part(Model, P::BeveledBlock, M::Dark, {-1, Side * 13, bRoman ? 148. : 150.}, {7, 3, bRoman ? 8. : 12.});
         Part(Model, P::Block, M::Leather, {17.25, Side * 6.2, 152}, {1.8, 7.3, 1.4}, FRotator(0, 0, Side * 5));
     }
     return Model;
@@ -3169,7 +3185,9 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
         else
         {
             Part(Model, P::BeveledBlock, M::Skin, {RiderX, 0, 123 + RideHeight}, {24, 23, 30});
-            Part(Model, P::BeveledBlock, M::Skin, {2 + RiderX, 0, 144 + RideHeight}, {27, 26, 27});
+            const double CrownTrim = WearsRomanHelmet(Style) ? 5. : 0.;
+            Part(Model, P::BeveledBlock, M::Skin, {2 + RiderX, 0, 144 + RideHeight - .5 * CrownTrim},
+                {27, 26, 27. - CrownTrim});
         }
     }
     for (double Side : {-1., 1.})
@@ -3361,7 +3379,7 @@ FRegimentAncientFigure BuildRegimentFallenBody(ERegimentHistoricalFigure Style, 
     Model.bFaded = RegimentUsesStyledFallen(Style);
     if (Model.Parts.IsEmpty())
     {
-        Model = BuildRegimentCostumeFace(bFallbackFaceCovered);
+        Model = BuildRegimentCostumeFace(bFallbackFaceCovered ? ERegimentCostumeFace::Covered : ERegimentCostumeFace::Open);
         Part(Model, P::BeveledBlock, M::Paint, {0, 0, 101}, {33, 46, 53}, FRotator(-3, 0, 0));
         Part(Model, P::BeveledBlock, M::Leather, {1, 0, 78}, {37, 46, 8});
         for (double Side : {-1.0, 1.0})

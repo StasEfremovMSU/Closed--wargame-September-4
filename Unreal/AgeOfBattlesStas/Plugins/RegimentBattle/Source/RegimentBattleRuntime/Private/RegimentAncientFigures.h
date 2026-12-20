@@ -141,7 +141,9 @@ FRegimentAncientFigure BuildRegimentAdjutantKit();
 FRegimentAncientFigure BuildRegimentLeaderKit(bool bGeneral);
 bool RegimentHeadgearCoversFace(ERegimentHistoricalFigure Dress, ERegimentEraVisual Visual);
 bool RegimentHistoricalHasCustomFace(ERegimentHistoricalFigure Dress);
-FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered);
+enum class ERegimentCostumeFace : uint8 { Open, Covered, Roman, Count };
+ERegimentCostumeFace RegimentCostumeFaceStyle(ERegimentHistoricalFigure Dress, ERegimentEraVisual Visual);
+FRegimentAncientFigure BuildRegimentCostumeFace(ERegimentCostumeFace Style);
 FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style,
     ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None, bool bFlying = false);
 FRegimentAncientFigure BuildRegimentAncientMusicianProxy(ERegimentHistoricalFigure Style,
