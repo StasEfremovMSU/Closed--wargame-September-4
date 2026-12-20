@@ -1176,7 +1176,7 @@ public:
                     // An unassigned arrival waits for that allocator on the roof.
                     if (reserved < FortressGateGuardCount)
                         return {from, 0.f, false};
-                    break;
+                    return goal;
                 }
                 if (!goal.climbing) {
                     const auto end = std::ranges::find(ends_, goal.point);
@@ -1852,6 +1852,17 @@ void MoveCourtyardFile(World &world, FortressBodies &bodies, UnitState &unit, De
             }
             if (travel == next - from && destination == next && best == next)
                 break;
+        }
+        if (best == from) {
+            // At body contact even a diagonal can worsen the overlap. A
+            // lateral step gives opposing files room to pass on a wide roof.
+            for (float side : {1.f, -1.f}) {
+                const auto shoulder = from + lateral * (side * step);
+                if (bodies.MoveLimit(unit, shoulder) >= .999f && ShareFortressDeck(world, from, shoulder)) {
+                    best = shoulder;
+                    break;
+                }
+            }
         }
         next = best;
     }
