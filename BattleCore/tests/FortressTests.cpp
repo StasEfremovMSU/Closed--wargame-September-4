@@ -1136,10 +1136,16 @@ TEST_CASE("fortress.sustained allied blockage is cleared from a destroyed outer 
     scenario.units[0].pose = defenders.pose;
     scenario.units[0].speed = 0.f;
     scenario.units[1].pose = attackers.pose;
+    RegimentSpec halted;
+    halted.id = {3};
+    halted.team = 1;
+    halted.pose.position = {-80.f, -34.f, 0.f};
+    halted.speed = 0.f;
+    scenario.regiments.push_back(halted);
     UnitSpec blocker;
     blocker.id = {3};
+    blocker.regiment = halted.id;
     blocker.pose.position = {-50.f, -20.f, 0.f};
-    blocker.independent_team = 1;
     blocker.speed = 0.f;
     scenario.units.push_back(blocker);
     auto created = CreateWorld(scenario, 42);
