@@ -5043,8 +5043,6 @@ struct FRegimentMarchBoard::FScene
                     BaseColor = RegimentMireLandscape::IronWater;
                 else if (Color == EBoardColor::DistantField)
                     BaseColor = LinearColor(0x60412F);
-                else if (Color == EBoardColor::RockSeam || Color == EBoardColor::Scree)
-                    BaseColor = LinearColor(0x6B5947);
             }
             Material->SetVectorParameterValue(TEXT("Color"), BaseColor);
             Material->SetScalarParameterValue(TEXT("Roughness"), .89f);
@@ -5052,7 +5050,6 @@ struct FRegimentMarchBoard::FScene
             {
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
                 const FLinearColor Soil = bMire && Color == EBoardColor::DistantField ? LinearColor(0x513124) :
-                    bMire && (Color == EBoardColor::RockSeam || Color == EBoardColor::Scree) ? LinearColor(0x46392D) :
                     bMergonWoodland && Color == EBoardColor::Meadow ? LinearColor(0x646A4F) : EarthTone(Color, Choice, BaseColor);
                 Material->SetVectorParameterValue(TEXT("EarthTone"), Soil);
                 const bool bNarvaEarthwork = Choice == battle::MarchTerrain::Narva &&
@@ -5718,19 +5715,7 @@ struct FRegimentMarchBoard::FScene
                 AddSurface(*Root, Terrain, MergonFortress->BuildMasonry(), StoneMaterials, false, {}, Ashlar);
                 for (const auto& Mesh : Terrain.Meshes)
                     if (auto* Component = Mesh.Get())
-                    {
                         RegimentMireStone::Apply(*Component, BoardOrigin);
-                        if (const auto* Asset = Component->GetStaticMesh().Get())
-                        {
-                            const FName Rock = Asset->GetFName();
-                            if (Rock == TEXT("CliffLedge") || Rock == TEXT("CliffCorner") || Rock == TEXT("FieldBoulder") ||
-                                Rock == TEXT("ShaleChips") || Rock == TEXT("FieldFlints"))
-                            {
-                                if (auto* Stone = Colors[int32(B::RockSeam)].Get())
-                                    Component->SetMaterial(0, Stone);
-                            }
-                        }
-                    }
                 for (const auto& Surface : Terrain.Surfaces)
                     if (auto* Component = Surface.Get())
                         RegimentMireStone::Apply(*Component, BoardOrigin);
