@@ -145,7 +145,7 @@ public:
     FTransform Evaluate(const FRegimentFigureMotion& Motion, TArray<FTransform>& LocalPose,
         FRegimentFigureAnchors* Anchors = nullptr) const;
     FTransform LeftShieldDelta(const FRegimentFigureAnchors& Anchors) const;
-    FTransform OfficerShieldPose(const FRegimentFigureAnchors& Anchors, double Scale) const;
+    FTransform HandShieldPose(const FRegimentFigureAnchors& Anchors, double Scale) const;
     FTransform LeftAxeGrip(const FRegimentFigureAnchors& Anchors) const;
     FTransform LeftAxeGrip(const FRegimentFigureAnchors& Anchors, const FRegimentFigureMotion& Motion) const;
 

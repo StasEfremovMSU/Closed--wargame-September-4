@@ -264,6 +264,26 @@ bool FRegimentAncientStyleTest::RunTest(const FString& Parameters)
                     Part.Transform.InverseTransformPosition(FVector(-11, 0, 0)).GetAbsMax() <= .5;
             }));
     }
+    const auto Round = BuildRegimentAncientShield(ERegimentAncientShield::RoundMedieval);
+    const auto ContainsPoint = [&](ERegimentAncientMaterial Material, const FVector& Point)
+    {
+        return Round.Parts.ContainsByPredicate([&](const auto& Piece)
+        {
+            return Piece.Material == Material && Piece.Transform.InverseTransformPosition(Point).GetAbsMax() <= .501;
+        });
+    };
+    using M = ERegimentAncientMaterial;
+    TestTrue(TEXT("The ordinary round shield has a center grip"), ContainsPoint(M::Leather, RegimentShieldGrip));
+    for (double Side : {-1., 1.})
+    {
+        const FVector HandleEnd = RegimentShieldGrip + FVector(0, Side * 9, 0);
+        const FVector BoardEnd(0, Side * 9, 0);
+        TestTrue(TEXT("Round shield handle mounts contact the handle and the board"),
+            ContainsPoint(M::Leather, HandleEnd) && ContainsPoint(M::Bronze, HandleEnd) &&
+            ContainsPoint(M::Bronze, BoardEnd) && ContainsPoint(M::Wood, BoardEnd));
+    }
+    TestTrue(TEXT("The metal boss overlaps the painted board"),
+        ContainsPoint(M::Iron, FVector(7, 0, 0)) && ContainsPoint(M::Paint, FVector(7, 0, 0)));
     TestTrue(TEXT("Ordinary spears keep their baseline length"), RegimentAncientPikeLength(TEXT("rome")) == 242.0);
     return true;
 }
@@ -337,6 +357,25 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
         const auto Headwear = RegimentHistoricalDressSegment(Dress, ERegimentFigureAnchor::Head);
         TestFalse(FString::Printf(TEXT("Historical headwear %d is explicitly attached to the head"), Index),
             Headwear.Parts.IsEmpty());
+        if (Style == H::Legionary || Style == H::Auxiliary || Style == H::RomanCavalry)
+        {
+            const auto* Dome = Headwear.Parts.FindByPredicate([](const auto& Piece)
+                { return Piece.Primitive == ERegimentAncientPrimitive::HelmetDome; });
+            if (TestNotNull(TEXT("Roman troops wear a domed shell with a flat lower edge"), Dome))
+            {
+                const double RimHeight = Dome->Transform.TransformPosition(FVector(0, 0, -.5)).Z;
+                TestTrue(TEXT("The shell overlaps the forehead on the near and far heads"),
+                    RimHeight >= 152. && RimHeight <= 156.);
+                for (double Side : {-1., 1.})
+                    TestTrue(TEXT("A cheek guard extends from the brim below the eye line"),
+                        Headwear.Parts.ContainsByPredicate([&](const auto& Piece)
+                        {
+                            const FBox Bounds = FBox(FVector(-.5), FVector(.5)).TransformBy(Piece.Transform);
+                            return Piece.Primitive == ERegimentAncientPrimitive::BeveledBlock &&
+                                Bounds.IsInsideOrOn(FVector(0, Side * 15, RimHeight)) && Bounds.Min.Z < 141.;
+                        }));
+            }
+        }
         if ((Style == H::LooseBow || Style == H::PersianArcher) && !Headwear.Parts.IsEmpty())
         {
             const auto Crown = Headwear.Parts[0].Transform.GetTranslation();

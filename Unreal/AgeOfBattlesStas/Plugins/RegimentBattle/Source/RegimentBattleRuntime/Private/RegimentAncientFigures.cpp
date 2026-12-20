@@ -32,6 +32,25 @@ void Part(FRegimentAncientFigure& Model, P Shape, M Surface, FVector Position, F
     Model.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Transform);
 }
 
+// The face frame is centered on the skull, with +X forward. Gun crews share
+// these features with animated infantry and use their existing uniform palette.
+void AddSquareFace(FRegimentAncientFigure& Model, const FTransform& Frame, M Skin, M EyeWhite, F Role = F::None)
+{
+    const auto Detail = [&](P Shape, M Surface, FVector At, FVector Size,
+        FRotator Rotation = FRotator::ZeroRotator, F Feature = F::None)
+    {
+        Part(Model, Shape, Surface, Frame.TransformPositionNoScale(At), Size,
+            (Frame.GetRotation() * Rotation.Quaternion()).Rotator(), Feature);
+    };
+    Detail(P::BeveledBlock, Skin, {0, 0, 0}, {30, 27, 30}, FRotator::ZeroRotator, Role);
+    Detail(P::BeveledBlock, Skin, {15, 0, 0}, {8, 6, 9}, FRotator(-11, 0, 0));
+    for (double Side : {-1., 1.})
+    {
+        Detail(P::Block, EyeWhite, {15, Side * 6.2, 4.5}, {2, 6.8, 2.8});
+        Detail(P::Block, M::Dark, {16.15, Side * 5.6, 4.45}, {1.1, 2.6, 2.75});
+    }
+}
+
 void AddClosedHelmetCoif(FRegimentAncientFigure& Model, FVector RiderOffset = FVector::ZeroVector)
 {
     // The mail coif starts inside the breastplate and ends inside the lower shell.
@@ -144,8 +163,14 @@ void Soldier(FRegimentAncientFigure& Model, FVector At, double Yaw, F Role,
     Body(P::BeveledBlock, M::Leather, {0, 0, Seat + 11}, {39, 47, 9});
     Body(P::Disc, M::Bronze, {20, 0, Seat + 12}, {9, 9, 3}, FRotator(90, 0, 0));
     Body(P::BeveledBlock, M::Skin, {Lean, 0, Seat + 67}, {21, 23, 24});
-    Body(P::Ellipsoid, M::Skin, {6 + Lean, 0, Seat + 81}, {29, 25, 33}, FRotator::ZeroRotator, Role);
-    Body(P::BeveledBlock, M::Skin, {21 + Lean, 0, Seat + 83}, {9, 8, 11});
+    if (Task == T::Operator || Task == T::Loader)
+        AddSquareFace(Model, FTransform(Pose.GetRotation(), Pose.TransformPositionNoScale({6 + Lean, 0, Seat + 81})),
+            M::Skin, M::Linen, Role);
+    else
+    {
+        Body(P::Ellipsoid, M::Skin, {6 + Lean, 0, Seat + 81}, {29, 25, 33}, FRotator::ZeroRotator, Role);
+        Body(P::BeveledBlock, M::Skin, {21 + Lean, 0, Seat + 83}, {9, 8, 11});
+    }
     if (bPersian || bIndian)
     {
         Body(P::Ellipsoid, bPersian ? M::Paint : M::Linen, {2 + Lean, 0, Seat + 96}, {34, 35, 25},
@@ -505,8 +530,9 @@ void FieldGunCrew(FRegimentAncientFigure& Model, FVector Feet, double Yaw, bool 
     Piece(P::BeveledBlock, M::Paint, {-11, 0, 75}, {23, 37, 28});
     Limb(M::Linen, {20, -16, Shoulders}, {17, 15, Shoulders - 37.0}, 5, P::Block);
     Piece(P::Block, M::Dark, {16, 0, Shoulders - 39.0}, {15, 41, 6});
-    Piece(P::Ellipsoid, M::Skin, {bLoader ? 11.0 : 5.0, 0, Shoulders + 15.0}, {25, 24, 28},
-        bLoader ? -10.0 : 0.0, F::EngineCrew);
+    const FTransform Head(FRotator(bLoader ? -10.0 : 0.0, Yaw, 0.),
+        Pose.TransformPositionNoScale({bLoader ? 11.0 : 5.0, 0, Shoulders + 14.0}));
+    AddSquareFace(Model, Head, M::Skin, M::Linen, F::EngineCrew);
     Piece(P::Frustum, M::Dark, {bLoader ? 9.0 : 3.0, 0, Shoulders + 35.0}, {31, 29, 26});
     Piece(P::BeveledBlock, M::Dark, {19, 0, Shoulders + 22.0}, {22, 29, 5});
     Piece(P::Block, M::Bronze, {24, 0, Shoulders + 35.0}, {4, 9, 10});
@@ -776,7 +802,16 @@ FAncientPrimitiveMesh Primitive(P Shape, bool bSimplified)
         Result.JoinRings(3 * RoundSides, 0, RoundSides);
         return Result;
     }
-    if (Shape == P::Ellipsoid)
+    if (Shape == P::HelmetDome)
+    {
+        AddRing(-.5, .5);
+        AddRing(.08, .45);
+        AddRing(.40, .28);
+        AddRing(.5, .10);
+        for (int32 Ring = 0; Ring < 3; ++Ring)
+            Result.JoinRings(Ring * RoundSides, (Ring + 1) * RoundSides, RoundSides);
+    }
+    else if (Shape == P::Ellipsoid)
     {
         AddRing(-.5, .23);
         if (!bSimplified)
@@ -1213,12 +1248,12 @@ FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield,
         break;
     }
     }
-    if (bOfficerGrip)
+    if (bOfficerGrip || Shield == ERegimentAncientShield::RoundMedieval)
     {
         const FVector Side(0, 9, 0);
-        Bar(Model, M::Leather, RegimentOfficerShieldGrip - Side, RegimentOfficerShieldGrip + Side, 4, P::Disc);
+        Bar(Model, M::Leather, RegimentShieldGrip - Side, RegimentShieldGrip + Side, 4, P::Disc);
         for (const double Sign : {-1., 1.})
-            Bar(Model, M::Bronze, RegimentOfficerShieldGrip + Side * Sign, FVector(2, 0, 0) + Side * Sign, 3.5);
+            Bar(Model, M::Bronze, RegimentShieldGrip + Side * Sign, FVector(2, 0, 0) + Side * Sign, 3.5);
     }
     return Model;
 }
@@ -2427,7 +2462,7 @@ FRegimentAncientFigure MercenaryOrCrewDress(FantasyFigure Style, bool bProxy)
         if (!bBone) Add(P::Frustum, bElf ? M::Linen : M::Hide, {17, 1, 67}, {9, 28, 29});
     }
     Add(P::Ellipsoid, Skin, {1, 0, 131}, {19, 19, 23}, A::Head);
-    Add(P::Ellipsoid, Skin, {2, 0, 147}, {bOrc ? 36. : 28., bOrc ? 38. : 26., 33}, A::Head);
+    Add(bMerc ? P::Ellipsoid : P::BeveledBlock, Skin, {2, 0, 147}, {bOrc ? 36. : 28., bOrc ? 38. : 26., 33}, A::Head);
     Add(P::BeveledBlock, Skin, {9, 0, 138}, {bOrc ? 26. : 16., bOrc ? 33. : 20., 14}, A::Head);
     if (bMerc)
     {
@@ -2457,7 +2492,8 @@ FRegimentAncientFigure MercenaryOrCrewDress(FantasyFigure Style, bool bProxy)
             Palm = FVector(21, 28, 94) - FRotator(-35, 0, 0).RotateVector({0, 0, 15});
             Elbow = SolveRegimentLimb(Shoulder, Palm, 30, 28, -FVector::UpVector).Joint;
         }
-        Add(P::Ellipsoid, M::Dark, {bOrc ? 17. : 14., Side * 6, 150}, {5, bBone ? 9. : 5., bBone ? 8. : 3.}, A::Head);
+        const double EyeX = bMerc ? 14. : bOrc ? 20. : 16.;
+        Add(P::Ellipsoid, M::Dark, {EyeX, Side * 6, 150}, {5, bBone ? 9. : 5., bBone ? 8. : 3.}, A::Head);
         if (bOrc)
             Rod(M::Ivory, {19, Side * 10, 137}, {23, Side * 12, 147}, 6, A::Head, P::Taper, F::Tusk);
         if (bElf)
@@ -2582,6 +2618,21 @@ FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure St
     };
     const auto Helmet = [&](M Metal, bool bCrest)
     {
+        if (Style == S::Legionary || Style == S::Auxiliary || Style == S::RomanCavalry)
+        {
+            // The broad lower edge sits over the forehead. The cheek and neck
+            // plates overlap that edge but leave the front of the face open.
+            Add(P::HelmetDome, Metal, {0, 0, 161}, {40, 37, 14});
+            Add(P::Disc, Metal, {1, 0, 155}, {44, 39, 3});
+            Add(P::BeveledBlock, Metal, {-15, 0, 150}, {18, 38, 9}, FRotator(14, 0, 0));
+            for (double Side : {-1., 1.})
+                Add(P::BeveledBlock, Metal, {1, Side * 15, 145}, {16, 5, 23}, FRotator(-10, 0, Side * 6));
+            if (bCrest)
+                Add(P::Ellipsoid, M::Paint, {-2, 0, 172}, {35, 8, 14}, FRotator(-7, 0, 0));
+            for (auto& Piece : Model.Parts)
+                Piece.Anchor = ERegimentFigureAnchor::Head;
+            return;
+        }
         const double Seat = Style == S::Hoplite ? 4. : 0.;
         Add(P::Ellipsoid, Metal, {Seat - 2, 0, 157}, {37, 34, 27});
         Add(P::BeveledBlock, Metal, {Seat - 15, 0, 144}, {23, 37, 7}, FRotator(-13, 0, 0));
@@ -2871,16 +2922,13 @@ FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered)
     }
     // The Hide slot is recolored per soldier. Keep eyes and hair in separate, opaque sections.
     Part(Model, P::BeveledBlock, M::Hide, {0, 0, 122}, {24, 23, 31});
-    Part(Model, P::BeveledBlock, M::Hide, {2, 0, 145}, {30, 27, 30});
-    Part(Model, P::BeveledBlock, M::Hide, {17, 0, 145}, {8, 6, 9}, FRotator(-11, 0, 0));
+    AddSquareFace(Model, FTransform(FVector(2, 0, 145)), M::Hide, M::Ivory);
     Part(Model, P::BeveledBlock, M::Dark, {-10, 0, 150}, {11, 28, 23});
     Part(Model, P::Block, M::Leather, {17, 0, 137}, {2, 8, 1.6});
     for (double Side : {-1.0, 1.0})
     {
         Part(Model, P::Ellipsoid, M::Hide, {0, Side * 13, 144}, {11, 6, 15});
         Part(Model, P::BeveledBlock, M::Dark, {-1, Side * 13, 150}, {7, 3, 12});
-        Part(Model, P::Block, M::Ivory, {17, Side * 6.2, 149.5}, {2, 6.8, 2.8});
-        Part(Model, P::Block, M::Dark, {18.15, Side * 5.6, 149.45}, {1.1, 2.6, 2.75});
         Part(Model, P::Block, M::Leather, {17.25, Side * 6.2, 152}, {1.8, 7.3, 1.4}, FRotator(0, 0, Side * 5));
     }
     return Model;

@@ -135,6 +135,13 @@ bool FRegimentMusicianInstrumentTest::RunTest(const FString&)
                     const bool bRider = Style == ERegimentHistoricalFigure::RomanCavalry;
                     const auto Tack = RegimentHistoricalRiderTack(Style);
                     const FVector Shoulder(bRider ? Tack.Seat.X : 0., 0., 123. + (bRider ? RegimentHistoricalSeatOffset(Style) : 0.));
+                    TestTrue(TEXT("The musician wears the same fitted shell at proxy distance"),
+                        Proxy.Parts.ContainsByPredicate([&](const auto& Piece)
+                        {
+                            return Piece.Primitive == ERegimentAncientPrimitive::HelmetDome &&
+                                FMath::IsNearlyEqual(Piece.Transform.TransformPosition(FVector(0, 0, -.5)).Z,
+                                    Shoulder.Z + 31., .01);
+                        }));
                     for (const auto Grip : {Wind.Left, Wind.Right})
                     {
                         const FVector Contact = Shoulder + Hold->FromShoulders.TransformPosition(Grip);
@@ -156,19 +163,21 @@ bool FRegimentMusicianInstrumentTest::RunTest(const FString&)
                     FaceDistance < CarryToFace && FaceDistance < (bCuirass ? 5. : 25.));
         }
     }
-    for (int32 Phase = 0; Phase < 4; ++Phase)
+    for (int32 Phase = 0; Phase < 6; ++Phase)
     {
         FRegimentFigureMotion Motion;
         Motion.GaitWeight = Phase == 1 ? .9f : 0.f;
         Motion.StridePhase = 1.3f;
         Motion.bParrying = Phase == 2;
+        Motion.AttackPhase = Phase == 4 ? .58f : 0.f;
+        Motion.bMounted = Phase == 5;
         Motion.StaggerRecoil = Phase == 3 ? FVector(-.4,.2,0.) : FVector::ZeroVector;
         FRegimentFigureAnchors Anchors;
         TArray<FTransform> Pose;
         Rig.Evaluate(Motion, Pose, &Anchors);
-        const auto Shield = Rig.OfficerShieldPose(Anchors, 1. / MeshScale) * World;
+        const auto Shield = Rig.HandShieldPose(Anchors, 1. / MeshScale) * World;
         TestTrue(TEXT("The shield's inner handle meets the posed left hand"),
-            BoneWorld(Pose, TEXT("hand_L")).Equals(Shield.TransformPosition(FVector(-11, 0, 0)), .1));
+            BoneWorld(Pose, TEXT("hand_L")).Equals(Shield.TransformPosition(RegimentShieldGrip), .1));
     }
 
     TestTrue(TEXT("Spartan foot use double reeds"), Instrument(TEXT("ancient"), TEXT("sparta"), false) == E::Aulos);

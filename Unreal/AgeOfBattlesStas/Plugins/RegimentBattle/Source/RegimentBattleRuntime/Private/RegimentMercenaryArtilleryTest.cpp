@@ -60,7 +60,15 @@ bool FRegimentMercenaryArtilleryTest::RunTest(const FString&)
             if (Index == 7) TestEqual(TEXT("Orc crew has two tusks"), Figure.Count(F::Tusk), 2);
             if (Index == 8) TestEqual(TEXT("Elf crew has two pointed ears"), Figure.Count(F::Ear), 2);
             if (Index >= 5)
+            {
                 TestTrue(TEXT("Every operator holds a service tool"), Figure.Count(F::ServiceTool) > 0);
+                TestTrue(TEXT("The crew keeps a square face in both detail levels"), Figure.Parts.ContainsByPredicate(
+                    [](const auto& Piece)
+                    {
+                        return Piece.Anchor == A::Head && Piece.Primitive == ERegimentAncientPrimitive::BeveledBlock &&
+                            Piece.Transform.GetLocation().Equals(FVector(2, 0, 147), .01);
+                    }));
+            }
         }
         if (Index < 5)
         {

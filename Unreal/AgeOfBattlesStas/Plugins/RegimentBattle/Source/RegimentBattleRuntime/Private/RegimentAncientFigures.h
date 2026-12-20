@@ -23,7 +23,7 @@ enum class ERegimentAncientPrimitive : uint8
 {
     Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring, BatMembrane,
     ElfHair = 9, ElfTunic, ElfSkirt, ElfCuirass, ElfHelm, ElfCrest, ElfPanel, ElfCape, ElfBow, ElfLeafShield,
-    ElfBlade
+    ElfBlade, HelmetDome
 };
 enum class ERegimentAncientMaterial : uint8
 {
@@ -107,7 +107,7 @@ FRegimentAncientFigure BuildRegimentWingedDemonWing(double Side);
 // Deck top is local Z=0, aligned with the caster's soles.
 FRegimentAncientFigure BuildRegimentElfTimeSkiff();
 FVector RegimentAncientLaunchSocket(battle::BattlePlatform Platform);
-inline const FVector RegimentOfficerShieldGrip(-11, 0, 0);
+inline const FVector RegimentShieldGrip(-11, 0, 0);
 FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield, bool bOfficerGrip = false);
 inline constexpr double RegimentEraHeadgearAnchorHeight = 156.0;
 inline FTransform RegimentEraHeadgearPose(const FTransform& Dress)

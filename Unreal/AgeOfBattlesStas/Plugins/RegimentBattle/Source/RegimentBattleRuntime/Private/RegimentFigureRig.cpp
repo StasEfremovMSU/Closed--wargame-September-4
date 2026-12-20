@@ -304,11 +304,11 @@ FTransform FRegimentFigureRig::LeftAxeGrip(const FRegimentFigureAnchors& Anchors
     return FTransform(Hand.GetRotation() * RestGrip, Hand.TransformPosition(RestSpace[LeftHand].GetLocation()));
 }
 
-FTransform FRegimentFigureRig::OfficerShieldPose(const FRegimentFigureAnchors& Anchors, double Scale) const
+FTransform FRegimentFigureRig::HandShieldPose(const FRegimentFigureAnchors& Anchors, double Scale) const
 {
     const FVector Hand = Anchors.At(ERegimentFigureAnchor::LeftHand).TransformPosition(RestSpace[LeftHand].GetLocation());
     const FQuat Facing = LeftShieldDelta(Anchors).GetRotation() * FQuat(FVector::UpVector, GetMeshForwardYaw());
-    return FTransform(Facing, Hand - Facing.RotateVector(RegimentOfficerShieldGrip * Scale), FVector(Scale));
+    return FTransform(Facing, Hand - Facing.RotateVector(RegimentShieldGrip * Scale), FVector(Scale));
 }
 
 FTransform FRegimentFigureRig::LeftAxeGrip(const FRegimentFigureAnchors& Anchors, const FRegimentFigureMotion& Motion) const

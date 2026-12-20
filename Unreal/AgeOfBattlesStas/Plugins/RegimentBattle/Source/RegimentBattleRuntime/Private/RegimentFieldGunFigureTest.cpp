@@ -25,6 +25,24 @@ bool FRegimentFieldGunFigureTest::RunTest(const FString&)
     TestEqual(TEXT("Two open wheels frame the carriage"), Cannon.Count(F::WheelRim), 2);
     TestEqual(TEXT("Spokes span both complete wheels"), Cannon.Count(F::WheelSpoke), 24);
     TestEqual(TEXT("Gunner and loader are modeled into the batch"), Cannon.Count(F::EngineCrew), 2);
+    for (const auto& Crew : {Cannon, RegimentFieldGun::BuildLightGunCrew()})
+    {
+        for (const auto& Part : Crew.Parts)
+        {
+            if (Part.Feature != F::EngineCrew)
+                continue;
+            TestTrue(TEXT("Gunners have the infantry square face"), Part.Primitive == P::BeveledBlock &&
+                Part.Transform.GetScale3D().Equals(FVector(30, 27, 30), .01));
+            for (double Side : {-1., 1.})
+            {
+                const FVector Eye = Part.Transform.GetLocation() +
+                    Part.Transform.GetRotation().RotateVector(FVector(16.15, Side * 5.6, 4.45));
+                TestTrue(TEXT("Both gunner pupils are seated on the turned face"), Crew.Parts.ContainsByPredicate(
+                    [&](const auto& Detail) { return Detail.Material == ERegimentAncientMaterial::Dark &&
+                        Detail.Transform.GetLocation().Equals(Eye, .01); }));
+            }
+        }
+    }
     TestTrue(TEXT("The carriage and crew fit their 3.8 m slot spacing"),
         Cannon.Bounds.GetSize().X < 380.0 && Cannon.Bounds.GetSize().Y < 380.0);
     const auto* Lip = Cannon.Parts.FindByPredicate([](const auto& Part) { return Part.Feature == F::MuzzleLip; });
