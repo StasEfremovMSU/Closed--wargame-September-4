@@ -1880,6 +1880,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
     const auto size = Footprint(regiment);
     const float shoulder = std::max(5.f, .5f * size.width_m + 1.f);
     constexpr float LegLength = 24.f;
+    constexpr float MinimumProgress = 1.f;
     constexpr size_t MaxObjectives = 3;
 
     // Try shorter legs and clearance perpendicular to the actual heading so
@@ -1915,7 +1916,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
                 if (length < 4.f)
                     continue;
                 const Pose post{start + travel * std::min(1.f, LegLength / length), objective.yaw};
-                if (Distance(post.position, objective.position) > distance - 1.f ||
+                if (Distance(post.position, objective.position) > distance - MinimumProgress ||
                     (stalled && Distance(post.position, regiment.order->point) < 1.f) ||
                     InDaykanOuterCurtain(fort, post.position) || !SiegePostFree(world, regiment, post))
                     continue;
@@ -1934,7 +1935,7 @@ bool StageRearDaykanCompany(World &world, const NavigationService &nav, const Re
                     const Pose post{start + axis * (reach * sign), objective.yaw};
                     const Pose next{post.position + onward, post.yaw};
                     if (Dot(objective.position - post.position, axis) > 0.f &&
-                        Distance(next.position, objective.position) < distance - 4.f)
+                        Distance(next.position, objective.position) <= distance - MinimumProgress)
                         clearance_legs.emplace_back(post, next);
                 }
         }
