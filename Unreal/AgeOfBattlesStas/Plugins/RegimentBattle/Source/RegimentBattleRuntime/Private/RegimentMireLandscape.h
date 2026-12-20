@@ -22,6 +22,7 @@ double ExteriorHeight(FVector2D Point, double Distance, double RimHeight);
 struct FDetails
 {
     UE::Geometry::FDynamicMesh3 Sedge;
+    UE::Geometry::FDynamicMesh3 DistantSedge;
     UE::Geometry::FDynamicMesh3 Deadwood;
     UE::Geometry::FDynamicMesh3 Pools;
 };

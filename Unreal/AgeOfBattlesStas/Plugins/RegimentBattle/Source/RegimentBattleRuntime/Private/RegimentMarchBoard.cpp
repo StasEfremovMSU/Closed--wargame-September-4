@@ -5108,11 +5108,12 @@ struct FRegimentMarchBoard::FScene
     void AddMireDetails(USceneComponent& Root, RegimentMireLandscape::FDetails Details)
     {
         auto* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-        const auto DryLayer = [&](UE::Geometry::FDynamicMesh3 Mesh, FName Tag, TConstArrayView<uint32> Shades)
+        const auto DryLayer = [&](UE::Geometry::FDynamicMesh3 Mesh, FName Tag, TConstArrayView<uint32> Shades,
+            bool bDistant = false)
         {
             TArray<EBoardColor, TInlineAllocator<8>> Slots;
             Slots.Init(EBoardColor::Timber, Shades.Num());
-            if (auto* Component = AddSurface(Root, Terrain, MoveTemp(Mesh), Slots))
+            if (auto* Component = AddSurface(Root, Terrain, MoveTemp(Mesh), Slots, bDistant))
             {
                 Component->ComponentTags.Add(Tag);
                 if (Base)
@@ -5127,6 +5128,7 @@ struct FRegimentMarchBoard::FScene
         constexpr uint32 ReedColors[] = {0x855228, 0xBF893E, 0x9B5B28, 0xDFA258, 0x60351F, 0xB3703B, 0x603019, 0x9E5128};
         constexpr uint32 BarkColors[] = {0x3D2D24, 0x584337, 0x776151};
         DryLayer(MoveTemp(Details.Sedge), TEXT("MireSedge"), ReedColors);
+        DryLayer(MoveTemp(Details.DistantSedge), TEXT("MireSedge"), ReedColors, true);
         DryLayer(MoveTemp(Details.Deadwood), TEXT("MireDeadwood"), BarkColors);
         constexpr EBoardColor PoolSlots[] = {EBoardColor::DeepWater, EBoardColor::DeepWater};
         if (auto* Component = AddSurface(Root, Terrain, MoveTemp(Details.Pools), PoolSlots, true))

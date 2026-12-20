@@ -241,7 +241,7 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
 {
     using namespace UE::Geometry;
     FDetails Details;
-    FMireMesh Sedge(Details.Sedge), Deadwood(Details.Deadwood), Pools(Details.Pools);
+    FMireMesh Sedge(Details.Sedge), DistantSedge(Details.DistantSedge), Deadwood(Details.Deadwood), Pools(Details.Pools);
     const FDynamicMeshAABBTree3 PlayableTree(&Ground, true);
     const FDynamicMeshAABBTree3 ExteriorTree(Exterior, Exterior != nullptr);
     const FBox2D Citadel(Cm * FVector2D(Fort.Bounds.Min) - FVector2D(116.),
@@ -291,7 +291,8 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
             if (!GroundZ || *GroundZ < -125.)
                 continue;
             const double Stem = Scale * Random.FRandRange(.69f, 1.23f);
-            GrowSedge(Sedge, Random, FVector(P, *GroundZ - 1.5), Stem, bCattails && Random.FRand() < .28f);
+            auto& Layer = Beyond(P) > 1350. ? DistantSedge : Sedge;
+            GrowSedge(Layer, Random, FVector(P, *GroundZ - 1.5), Stem, bCattails && Random.FRand() < .28f);
         }
     };
     const auto Pool = [&](FVector2D P, FVector2D Radii, double Rotation)
