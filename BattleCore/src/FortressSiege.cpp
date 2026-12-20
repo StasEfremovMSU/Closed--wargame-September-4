@@ -1247,11 +1247,21 @@ std::vector<SiegePotentialPoint> DefensePosts(const World &world) {
             const auto distance = Distance(enemy, wall);
             pressure = std::max(pressure, gate ? 96.f - 2.f * distance : 80.f - 4.f * distance);
         }
-        if ((!broken && pressure < 12.f) || !GroundDefenseCourt(fort, inside) ||
-            UnitTerrainLimit(world, inside, inside, .25f) < 1.f)
+        if (!broken && pressure < 12.f)
             return;
-        posts.push_back({inside, gate ? SiegePotentialKind::Gatehouse :
-            broken ? SiegePotentialKind::Breach : SiegePotentialKind::Threat, broken ? 100.f : pressure});
+        const auto add = [&](Vec3 post) {
+            if (GroundDefenseCourt(fort, post) && UnitTerrainLimit(world, post, post, .25f) >= 1.f)
+                posts.push_back({post, gate ? SiegePotentialKind::Gatehouse :
+                    broken ? SiegePotentialKind::Breach : SiegePotentialKind::Threat, broken ? 100.f : pressure});
+        };
+        if (gate && !broken && pressure > 55.f) {
+            // Defend the shoulders of an intact gate and keep the passage itself clear.
+            const auto shoulder = Vec3{-inward.y, inward.x} * (5.5f * scale);
+            add(inside + shoulder);
+            add(inside - shoulder);
+        } else {
+            add(inside);
+        }
     };
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         const auto &part = world.scenario.siege_segments[id - 1];
@@ -1304,6 +1314,8 @@ void ReinforceSector(World &world, const NavigationService &nav, std::set<Regime
     for (const auto &post : posts) {
         if (post.value < 40.f)
             break;
+        if (post.kind == SiegePotentialKind::Gatehouse && post.value <= 55.f)
+            continue;
         const auto court = GroundDefenseCourt(fort, post.position);
         const size_t first = candidates.size();
         bool covered = false;
@@ -2657,13 +2669,23 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         // Companies on the main gate road keep their place while the leading files clear it.
         // The wave release still controls when those companies can enter.
         auto *probes = fort.castle_town ? &daykan_probes : nullptr;
+        const bool at_entrance = !inside && !gate_company && regiment.siege_assault_release &&
+            world.tick >= *regiment.siege_assault_release &&
+            std::ranges::any_of(entrances, [&](const AssaultEntrance &entrance) {
+                return HasEntrance(fort, regiment, entrance) &&
+                    (!entrance.segment || !occupied_breaches.contains(entrance.segment)) &&
+                    EntranceDistance(regiment, entrance.approach.position) <= 22.f;
+            });
+        if (at_entrance &&
+            AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches, equipment_queues, probes))
+            continue;
         // A large two-door assault has its own ram relief queue. Keep spare
         // companies available for the light ram if its crew falls at the bend.
         if (!inside && !gate_company && bow_range == 0.f &&
             StageForSiegeEquipment(world, nav, regiment, entrances, reliefs, player_regiments,
                                    !court_gate || reserve_gate_company, equipment_route_probes))
             continue;
-        if (!inside && !gate_company &&
+        if (!at_entrance && !inside && !gate_company &&
             AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches, equipment_queues, probes))
             continue;
         const auto near_segment = [&](uint32_t segment) {
