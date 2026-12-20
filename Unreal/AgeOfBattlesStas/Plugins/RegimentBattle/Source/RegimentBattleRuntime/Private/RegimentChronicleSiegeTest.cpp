@@ -455,6 +455,10 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         return FMath::Sqrt(Delta.x * Delta.x + Delta.y * Delta.y);
     };
     const auto InsideOuterCurtain = [&](Vec3 Point) { return InDaykanOuterCurtain(Fort, Point, 0.2f); };
+    const auto CrossedOuterCurtain = [&](Vec3 Point)
+    {
+        return InsideOuterCurtain(Point) || (Point.z > Fort.center.z + 1.f && CanStandOnFortressDeck(World, Point));
+    };
     const auto Foot = [](const UnitState& Unit)
     {
         return Unit.alive && Unit.speed > 0.f && Unit.troop != UnitTroop::Mounted &&
@@ -476,6 +480,13 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         UnitId Id;
         Vec3 Start;
     };
+    struct FRearOrderFailures
+    {
+        int32 Count = 0;
+        Tick First = 0;
+        Vec3 Goal{};
+        FString Decision;
+    };
     struct FRearCompany
     {
         RegimentId Id;
@@ -491,6 +502,9 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         Tick FirstFailure = 0;
         OrderId LastFailedOrder{};
         int32 FailedOrders = 0;
+        int32 LastFailedPriority = 0;
+        TMap<int32, FRearOrderFailures> FailuresByPriority;
+        TSet<uint64> Entrants;
         Tick FirstShot = 0;
         Tick LastShot = 0;
         int32 Shots = 0;
@@ -714,8 +728,7 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
                 if (!Unit || !Unit->alive)
                     continue;
                 const auto Point = Unit->pose.position;
-                if (InsideOuterCurtain(Point) ||
-                    (Point.z > Fort.center.z + 1.f && CanStandOnFortressDeck(World, Point)))
+                if (CrossedOuterCurtain(Point))
                 {
                     Company.Entered = true;
                     break;
@@ -809,6 +822,10 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         Mission.Update(World);
         for (auto& Company : RearCompanies)
         {
+            for (const auto& Footman : Company.Footmen)
+                if (!Company.Entrants.Contains(Footman.Id.value))
+                    if (const auto* Unit = FindUnit(World, Footman.Id); Unit && Unit->alive && CrossedOuterCurtain(Unit->pose.position))
+                        Company.Entrants.Add(Footman.Id.value);
             const auto* Regiment = FindRegiment(World, Company.Id);
             if (!Regiment || !Regiment->order)
                 continue;
@@ -820,17 +837,33 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
                 if (!Company.FirstFailure)
                     Company.FirstFailure = World.tick;
                 Company.LastFailedOrder = Order.id;
+                Company.LastFailedPriority = Order.priority;
                 ++Company.FailedOrders;
+                auto& Failure = Company.FailuresByPriority.FindOrAdd(Order.priority);
+                if (!Failure.Count)
+                {
+                    Failure.First = World.tick;
+                    Failure.Goal = Order.point;
+                }
+                ++Failure.Count;
             }
         }
         for (const auto& Event : World.events)
         {
-            if (Event.kind != EventKind::CommandRejected && (Event.kind != EventKind::AttackLaunched || !Event.projectile))
+            if (Event.kind != EventKind::CommandRejected && Event.kind != EventKind::DecisionTrace &&
+                (Event.kind != EventKind::AttackLaunched || !Event.projectile))
                 continue;
             const auto* Index = RearIndex.Find(Event.regiment.value);
             if (!Index)
                 continue;
             auto& Company = RearCompanies[*Index];
+            if (Event.kind == EventKind::DecisionTrace)
+            {
+                auto* Failure = Company.FailuresByPriority.Find(Company.LastFailedPriority);
+                if (Failure && Failure->First == World.tick)
+                    Failure->Decision = UTF8_TO_TCHAR(Event.reason.c_str());
+                continue;
+            }
             if (Event.kind == EventKind::CommandRejected)
             {
                 if (Company.FirstRejection.IsEmpty())
@@ -904,7 +937,7 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
     const TCHAR* const OrderStatuses[] = {TEXT("pending"), TEXT("active"), TEXT("done"), TEXT("failed"), TEXT("cancelled")};
     int32 Advanced = 0, Lateral = 0, Anchored = 0;
     AddInfo(TEXT("Daykan rear diagnostics: advance is signed closure of the formation anchor toward its initial nearest equipment or gate, whichever improved most, at tick 600/end. Queue marks a sampled staging goal matching equipment geometry."));
-    AddInfo(TEXT("Daykan stall details: first stall is the first 20-tick sample with <0.2 m anchor motion after mobilization (or tick 200 without mobilization). Sweep tests allied footprints ahead; @0 means immediate intersection. Zero tick means unobserved."));
+    AddInfo(TEXT("Daykan stall details: first stall is the first 20-tick sample with <0.2 m anchor motion after mobilization (or tick 200 without mobilization). Sweep tests allied footprints ahead; @0 means immediate intersection. survivedEntry counts original footmen who entered during any tick and are alive at the end. Zero tick means unobserved."));
     for (const auto& Company : RearCompanies)
     {
         const auto* Regiment = FindRegiment(World, Company.Id);
@@ -922,6 +955,20 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             return Unit && Unit->alive;
         });
         const auto At600 = Company.AdvanceAt600 ? FString::Printf(TEXT("%.1f"), *Company.AdvanceAt600) : FString(TEXT("n/a"));
+        int32 SurvivingEntrants = 0;
+        for (const auto Id : Company.Entrants)
+        {
+            const auto* Unit = FindUnit(World, {Id});
+            SurvivingEntrants += Unit && Unit->alive;
+        }
+        FString FailureDetails;
+        for (const auto& Entry : Company.FailuresByPriority)
+        {
+            const auto& Failure = Entry.Value;
+            FailureDetails += FString::Printf(TEXT("%s%d:%d first@%llu=(%.1f,%.1f) [%s]"),
+                FailureDetails.IsEmpty() ? TEXT("") : TEXT(" "), Entry.Key,
+                Failure.Count, Failure.First, Failure.Goal.x, Failure.Goal.y, *Failure.Decision);
+        }
         AddInfo(FString::Printf(
             TEXT("Rear %llu %s%s start=(%.0f,%.0f) bows=%d live=%d/%d advance=%s/%.1f m order=%s/%s/%d goal=(%.0f,%.0f) path=%d/%d%s%s equipment=%s%s"),
             Company.Id.value, bAdvanced ? TEXT("advanced") : Company.Moved ? TEXT("lateral") : TEXT("anchored"),
@@ -934,7 +981,7 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             Company.EquipmentQueue ? TEXT("+queue") : TEXT("")));
         const auto* Lane = Regiment->march_lane ? &*Regiment->march_lane : nullptr;
         AddInfo(FString::Printf(
-            TEXT("Rear %llu trace release=%llu moveOrder=%llu moved1m/10m=%llu/%llu closureMin/Max=%.1f/%.1f firstStall=%llu/%s/%s/%d firstSweep=[%s] finalSweep=[%s] failures=%d(first=%llu) rejection=[%s] lane=%.2fs/attempt%d/yield%llu peak=%.2fs firstLaneStall=%llu post=%llu shots=%d(%llu..%llu) owner=[%s] queue=[%s]"),
+            TEXT("Rear %llu trace release=%llu moveOrder=%llu moved1m/10m=%llu/%llu closureMin/Max=%.1f/%.1f firstStall=%llu/%s/%s/%d firstSweep=[%s] finalSweep=[%s] failures=%d(first=%llu) rejection=[%s] lane=%.2fs/attempt%d/yield%llu peak=%.2fs firstLaneStall=%llu post=%llu shots=%d(%llu..%llu) owner=[%s] queue=[%s] survivedEntry=%d failureByPriority=[%s]"),
             Company.Id.value, Regiment->siege_assault_release.value_or(0), Company.FirstMoveOrder, Company.FirstMeter,
             Company.FirstTenMeters, Company.MinAdvance, Company.MaxAdvance, Company.FirstStall,
             Company.StallOrder ? OrderTypes[int(Company.StallOrder->type)] : TEXT("none"),
@@ -944,7 +991,7 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             Lane ? Lane->stalled_seconds : 0.f, Lane ? int32(Lane->recovery_attempts) : 0,
             Lane ? Lane->yield_to.value : uint64(0), Company.PeakLaneStall, Company.FirstLaneStall,
             Company.FirstFiringPost, Company.Shots, Company.FirstShot, Company.LastShot,
-            *Company.EquipmentOwner, *Company.QueueOwner));
+            *Company.EquipmentOwner, *Company.QueueOwner, SurvivingEntrants, *FailureDetails));
     }
     AddInfo(FString::Printf(TEXT("Daykan rear outcome: %d advanced, %d moved sideways or away, %d stayed anchored"),
         Advanced, Lateral, Anchored));
