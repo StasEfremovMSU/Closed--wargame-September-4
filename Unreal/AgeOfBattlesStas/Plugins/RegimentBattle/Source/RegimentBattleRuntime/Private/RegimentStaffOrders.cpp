@@ -71,9 +71,9 @@ const cmd::NodeRuntime* Runtime(const cmd::CommandState& State, cmd::NodeId Node
 std::vector<battle::Command> Plan(const battle::World& World, O Order, battle::RegimentId Selected,
     std::optional<battle::Vec3> Point, battle::RegimentId Enemy, std::span<const battle::RegimentId> Excluded)
 {
-    // Reinforcement picks a single group. Remove inaccessible candidates before comparing distances.
+    // Both reserve ranking and frontage depend on the complete set of eligible groups.
     std::vector<cmd::NodeId> Unavailable;
-    if (Order == O::GeneralReinforce && World.command_state)
+    if ((Order == O::GeneralReinforce || Order == O::GeneralAllAdvance) && World.command_state)
         for (const auto& Node : World.command_state->hierarchy.nodes)
             if (Node.level == cmd::Level::Group && !ArmyMember(World, Node.id.value, Excluded))
                 Unavailable.push_back(Node.id);

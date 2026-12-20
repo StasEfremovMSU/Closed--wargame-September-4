@@ -7139,6 +7139,31 @@ bool FRegimentCommandDeskTest::RunTest(const FString&)
     Field->IssueOfficerOrder(O::CommandHold);
     TestEqual(TEXT("Army-wide orders skip destroyed groups"), Session.PendingCommands.size(), size_t(2));
     Session.PendingCommands.clear();
+    Field->OfficerInput.bCommandsOpen = true;
+    const auto CycleVisible = [&]
+    {
+        Hud->SlatePrepass();
+        return Locate(Locate, FArrangedWidget(Hud, View), TEXT("Следующая группа")).IsSet();
+    };
+    TestTrue(TEXT("The desk still offers R with two available groups"), CycleVisible());
+    const auto PreviousGroup = State.SelectedArmyGroup;
+    Press(EKeys::R);
+    const auto LastGroup = State.SelectedArmyGroup;
+    TestTrue(TEXT("R skips the destroyed group"), LastGroup && LastGroup != PreviousGroup &&
+        State.FindArmyGroup(LastGroup) && State.FindArmyGroup(LastGroup)->bAvailable);
+    auto* PreviousOfficer = battle::FindUnit(Simulation, RegimentOfficerOrders::FindOfficer(Simulation, PreviousGroup));
+    if (!PreviousOfficer)
+        return false;
+    PreviousOfficer->alive = false;
+    SetGroupRole(Sector::Reserve);
+    TestFalse(TEXT("The last available group has no cycle shortcut"), Field->IsOfficerOrderVisible(O::NextArmyGroup));
+    TestFalse(TEXT("The desk hides the cycle button when only one group can take orders"), CycleVisible());
+    Press(EKeys::R);
+    Press(EKeys::K);
+    TestTrue(TEXT("R keeps the sole recipient and K can still dispatch to it"),
+        State.SelectedArmyGroup == LastGroup && Session.PendingCommands.size() == 1 &&
+        Session.PendingCommands.front().command.command_task.recipient.value == LastGroup);
+    Session.PendingCommands.clear();
     const auto* Captain = Entries.FindByPredicate([](const auto& Entry) { return Entry.Regiment == 1; });
     if (!Captain || battle::AcquireControl(Simulation, {Captain->Commander}) != battle::Status::Ok)
         return false;
@@ -9896,12 +9921,28 @@ void ARegimentBattleField::RefreshArmyGroups()
     }
 }
 
+static uint64 NextAvailableArmyGroup(const FRegimentOfficerHudState& State)
+{
+    const auto& Groups = State.ArmyGroups;
+    const int32 Current = Groups.IndexOfByPredicate([&State](const auto& Group)
+        { return Group.Node == State.SelectedArmyGroup; });
+    if (Current == INDEX_NONE || !Groups[Current].bAvailable)
+        return 0;
+    for (int32 Step = 1; Step < Groups.Num(); ++Step)
+    {
+        const auto& Next = Groups[(Current + Step) % Groups.Num()];
+        if (Next.bAvailable)
+            return Next.Node;
+    }
+    return 0;
+}
+
 bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) const
 {
     using O = ERegimentPlayerOrder;
     const auto& State = OfficerHudState;
     if (Order == O::NextArmyGroup)
-        return State.CommandTier == 3 && State.ArmyGroups.Num() > 1;
+        return State.CommandTier == 3 && NextAvailableArmyGroup(State) != 0;
     if (State.CommandTier == 3 && Order != O::Release && Order != O::AscendFortress &&
         Order != O::DescendFortress && !RegimentStaffOrders::IsStaffOrder(Order))
         return false;
@@ -10001,18 +10042,7 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
     }
     if (Order == ERegimentPlayerOrder::NextArmyGroup)
     {
-        const auto& Groups = OfficerHudState.ArmyGroups;
-        const int32 Current = Groups.IndexOfByPredicate([this](const auto& Group)
-            { return Group.Node == OfficerHudState.SelectedArmyGroup; });
-        for (int32 Step = 1; Step <= Groups.Num(); ++Step)
-        {
-            const auto& Next = Groups[(Current + Step) % Groups.Num()];
-            if (Next.bAvailable)
-            {
-                SelectArmyGroup(Next.Node);
-                break;
-            }
-        }
+        SelectArmyGroup(NextAvailableArmyGroup(OfficerHudState));
         return;
     }
     if (Order == ERegimentPlayerOrder::Release)

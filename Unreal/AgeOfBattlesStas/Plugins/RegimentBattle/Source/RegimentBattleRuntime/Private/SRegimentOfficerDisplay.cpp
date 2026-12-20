@@ -386,7 +386,9 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
         }
         else
         {
-            P.Text(X, HeadingY, Width, LOCTEXT("ArmyGroupCycle", "R · Следующая группа").ToString(), Title, Gold);
+            const auto Heading = Battle->IsOfficerOrderVisible(ERegimentPlayerOrder::NextArmyGroup)
+                ? LOCTEXT("ArmyGroupCycle", "R · Следующая группа") : LOCTEXT("Army", "Состояние армии");
+            P.Text(X, HeadingY, Width, Heading.ToString(), Title, Gold);
             P.Text(X, 49, Width, State.CommandScope.ToString(), Small, Ivory);
             P.Text(X, 76, Width, LOCTEXT("ArmyShortcuts", "H · На рубеж     K · Держать фланг     J · Удерживать всем").ToString(),
                 Small, Quiet);

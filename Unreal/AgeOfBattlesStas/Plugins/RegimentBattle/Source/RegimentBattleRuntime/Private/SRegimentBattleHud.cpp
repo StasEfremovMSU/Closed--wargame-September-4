@@ -629,8 +629,9 @@ TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Fie
         ];
 }
 
-bool IsOfficerOrderEnabled(const FRegimentOfficerHudState& State, ERegimentPlayerOrder Order)
+bool IsOfficerOrderEnabled(TWeakObjectPtr<ARegimentBattleField> Field, ERegimentPlayerOrder Order)
 {
+    const auto& State = OfficerState(Field);
     if (!State.bActive)
         return false;
     if (Order == ERegimentPlayerOrder::Release)
@@ -660,7 +661,9 @@ bool IsOfficerOrderEnabled(const FRegimentOfficerHudState& State, ERegimentPlaye
     using O = ERegimentPlayerOrder;
     if (Order == O::GeneralReinforce)
         return State.bCanReinforceSector;
-    if (State.CommandTier == 3 && (Order == O::NextArmyGroup || RegimentStaffOrders::IsStaffOrder(Order)))
+    if (Order == O::NextArmyGroup)
+        return Field.IsValid() && Field->IsOfficerOrderVisible(Order);
+    if (State.CommandTier == 3 && RegimentStaffOrders::IsStaffOrder(Order))
         return State.SelectedArmyGroup != 0;
     if (RegimentStaffOrders::IsStaffOrder(Order))
         return State.bCanCommand || Order == O::CommandHold || Order == O::CommandAttackNearest ||
@@ -697,7 +700,7 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                 if (State.Order.FollowMode == ERegimentFollowMode::LeaveInfantry)
                     return LOCTEXT("BerserkerLeaveInfantryHelp", "Отделиться от полка и продолжить самостоятельно.");
             }
-            if (IsOfficerOrderEnabled(State, Order))
+            if (IsOfficerOrderEnabled(Field, Order))
             {
                 return Order == ERegimentPlayerOrder::Attack
                     ? FText::Format(LOCTEXT("FireTargetTabHelp", "{0}\nВ панели Tab клавиша 0 отдаёт приказ «Огонь по цели»."), Help)
@@ -745,7 +748,7 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
             .HAlign(HAlign_Fill)
             .ContentPadding(FMargin(9, 4))
             .VAlign(VAlign_Center)
-            .IsEnabled_Lambda([Field, Order] { return IsOfficerOrderEnabled(OfficerState(Field), Order); })
+            .IsEnabled_Lambda([Field, Order] { return IsOfficerOrderEnabled(Field, Order); })
             .OnClicked_Lambda([Field, Order]
             {
                 if (auto* Battle = Field.Get())

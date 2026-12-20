@@ -199,7 +199,7 @@ bool StaffTaskAddress(const CommandHierarchy &hierarchy, const CommandTask &task
 
 std::vector<Command> PlanStaffOrders(const World &world, UnitId officer, StaffDirective directive,
                                      RegimentId selected, std::optional<Vec3> point, RegimentId enemy,
-                                     std::span<const NodeId> unavailable_reserve_groups) {
+                                     std::span<const NodeId> unavailable_groups) {
     const auto *sender = PlayerStaff(world, officer);
     if (!sender || (NeedsPoint(directive) && (!point || !Finite(*point))))
         return {};
@@ -263,6 +263,7 @@ std::vector<Command> PlanStaffOrders(const World &world, UnitId officer, StaffDi
         for (const auto &node : hierarchy.nodes)
             if (node.level == Level::Group && UnderCommand(hierarchy, node, sender->id) &&
                 (!wing || wing == ArmyBranch(hierarchy, node, sender->id)) &&
+                std::ranges::find(unavailable_groups, node.id) == unavailable_groups.end() &&
                 !OwnedRegiments(hierarchy, node.id).empty())
                 recipients.push_back(&node);
         std::ranges::sort(recipients, {}, &CommandNode::id);
@@ -270,8 +271,6 @@ std::vector<Command> PlanStaffOrders(const World &world, UnitId officer, StaffDi
             const CommandNode *best_group = nullptr;
             float best_distance = 0.f;
             for (const auto *group : recipients) {
-                if (std::ranges::find(unavailable_reserve_groups, group->id) != unavailable_reserve_groups.end())
-                    continue;
                 const auto leaf_id = ReserveForSector(world, *group, *point);
                 const auto *reserve_leaf = FindNode(hierarchy, leaf_id);
                 const auto *regiment = reserve_leaf ? FindRegiment(world, reserve_leaf->regiment) : nullptr;

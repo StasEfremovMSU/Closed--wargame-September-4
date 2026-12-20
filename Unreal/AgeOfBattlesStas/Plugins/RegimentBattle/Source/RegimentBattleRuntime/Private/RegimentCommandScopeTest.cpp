@@ -122,6 +122,56 @@ bool FRegimentMainAttackOrderTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentArmyAdvanceTest, "RegimentBattle.OfficerOrders.ArmyAdvance",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentArmyAdvanceTest::RunTest(const FString&)
+{
+    using namespace battle::command;
+    FMissionPreset Preset;
+    Preset.Roster = MakeDefaultMissionRoster();
+    const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!Created || !Created.value.command_state)
+        return false;
+    auto& World = Created.value;
+    const auto& Nodes = World.command_state->hierarchy.nodes;
+    const auto Army = std::ranges::find_if(Nodes, [](const auto& Node) { return !Node.team && Node.level == Level::Army; });
+    if (Army == Nodes.end() || battle::AcquireControl(World, RegimentOfficerOrders::FindOfficer(World, Army->id.value)) != battle::Status::Ok)
+        return false;
+    const auto First = std::ranges::find(Nodes, battle::RegimentId{1}, &CommandNode::regiment);
+    const auto Third = std::ranges::find(Nodes, battle::RegimentId{3}, &CommandNode::regiment);
+    const auto Fifth = std::ranges::find(Nodes, battle::RegimentId{5}, &CommandNode::regiment);
+    if (First == Nodes.end() || Third == Nodes.end() || Fifth == Nodes.end())
+        return false;
+    const battle::Vec3 Point{67.f, -31.f, 0.f};
+    const auto Advance = StaffDirective::GeneralAllAdvance;
+    TestEqual(TEXT("By default the native planner advances all three wings"),
+        PlanStaffOrders(World, World.controlled, Advance, {1}, Point, {}).size(), size_t(3));
+    const NodeId Excluded[] = {Third->parent, Fifth->parent};
+    const auto Plan = PlanStaffOrders(World, World.controlled, Advance, {1}, Point, {}, Excluded);
+    TestTrue(TEXT("Excluded wings occupy no frontage in the native plan"),
+        Plan.size() == 1 && Plan.front().command_task.recipient == First->parent &&
+        Plan.front().command_task.intent.objective_position == Point);
+
+    auto* Commander = battle::FindUnit(World, RegimentOfficerOrders::FindOfficer(World, Third->parent.value));
+    if (!Commander)
+        return false;
+    Commander->alive = false;
+    for (const uint64 Id : {5u, 6u})
+        battle::FindRegiment(World, {Id})->units.clear();
+    const battle::FlatNavigationService Navigation;
+    std::vector<battle::CommandEnvelope> Commands;
+    uint64 Sequence = 1;
+    RegimentStaffOrders::Queue(World, Navigation, ERegimentPlayerOrder::GeneralAllAdvance, {1}, Point, {}, Commands, Sequence);
+    if (!TestTrue(TEXT("Only the wing with troops and a commander receives the advance"),
+        Commands.size() == 1 && Commands.front().command.command_task.recipient == First->parent))
+        return false;
+    TestEqual(TEXT("Neither the leaderless wing nor the destroyed wing shifts the queued target"),
+        battle::Distance(Commands.front().command.command_task.intent.objective_position, Point), 0.f);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentArmyReserveEligibilityTest, "RegimentBattle.OfficerOrders.ArmyReserveEligibility",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
