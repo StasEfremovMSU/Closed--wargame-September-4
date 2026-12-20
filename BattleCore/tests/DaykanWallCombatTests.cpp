@@ -638,14 +638,19 @@ TEST_CASE("fortress.Daykan tower infantry walks the rampart to reinforce an inta
         REQUIRE(point.z > 0.f);
         if (tick == 30 && !player_hold && !full_gatehouse) {
             auto restored = Restore(Capture(world));
-            CAPTURE(point.x, point.y, point.z);
-            INFO(restored.diagnostics.empty() ? "" : restored.diagnostics.front().message);
+            CAPTURE(point.x);
+            CAPTURE(point.y);
+            CAPTURE(point.z);
+            const auto diagnostic = restored.diagnostics.empty() ? "" : restored.diagnostics.front().message;
+            INFO(diagnostic);
             REQUIRE(restored);
             world = std::move(restored.value);
         }
     }
     const auto point = FindUnit(world, {1})->pose.position;
-    CAPTURE(point.x, point.y, point.z);
+    CAPTURE(point.x);
+    CAPTURE(point.y);
+    CAPTURE(point.z);
     if (player_hold)
         CHECK(point == tower);
     else if (full_gatehouse)
