@@ -29,7 +29,7 @@ std::vector<std::pair<Vec3, Vec3>> FortressGroundStairs(const MarchFortress &);
 enum class SiegePotentialLayer { Attack, Defense, Ramparts };
 enum class SiegePotentialKind {
     Equipment, Breach, Entrance, Courtyard, Gatehouse, BallistaTower, ArcherTower, WallArchers, DefendedWall, EmptyWall,
-    Terrain, Threat, OuterCourt, InnerCourt, CitadelCourt
+    Terrain, Threat, OuterCourt, InnerCourt, CitadelCourt, Intruder
 };
 struct SiegePotentialPoint {
     Vec3 position;

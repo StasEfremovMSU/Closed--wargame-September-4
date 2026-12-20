@@ -2176,7 +2176,7 @@ std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &world, SiegePo
         points = DefensePosts(world);
         for (const auto &court : CourtIntruders(world))
             for (const auto &[cell, target] : court)
-                points.push_back({target->pose.position, SiegePotentialKind::Threat, 90.f});
+                points.push_back({target->pose.position, SiegePotentialKind::Intruder, 90.f});
     } else {
         points = SiegePotentialDebug(world, false);
         const auto courts = AssaultCourts(fort);
