@@ -85,7 +85,7 @@ enum class ERegimentPlayerOrder : uint8
     StaffRelease, StaffRetry, OpenOrder,
     NextWallPost, ReinforceWall, AscendFortress, DescendFortress,
     ClaimSiegeLadder, RaiseSiegeLadder, ClaimSiegeRam, StrikeSiegeGate, AttackSiegeSegment,
-    Avalanche, FlightGround, FlightLow, FlightHigh, NextArmyGroup
+    Avalanche, FlightGround, FlightLow, FlightHigh, NextArmyGroup, ArmyGroupHold, ArmyGroupAttackNearest
 };
 
 enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
@@ -128,7 +128,8 @@ constexpr int32 RegimentOrderCommandTier(ERegimentPlayerOrder Order)
     using O = ERegimentPlayerOrder;
     if (Order >= O::GroupLine && Order <= O::GroupAttackNearest)
         return 2;
-    if (Order >= O::GeneralAdvanceLine && Order <= O::GeneralAllAdvance)
+    if ((Order >= O::GeneralAdvanceLine && Order <= O::GeneralAllAdvance) ||
+        Order == O::ArmyGroupHold || Order == O::ArmyGroupAttackNearest)
         return 3;
     return 0;
 }
@@ -291,6 +292,7 @@ struct FRegimentArmyGroup
 {
     uint64 Node = 0;
     FText Name;
+    FText Sector;
     FText Status;
     FText Strength;
     int32 Living = 0;

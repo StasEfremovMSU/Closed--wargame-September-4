@@ -43,9 +43,9 @@ D Directive(O Order)
     case O::GeneralReinforce: return D::GeneralReinforce;
     case O::GeneralWithdraw: return D::GeneralWithdraw;
     case O::GeneralAllAdvance: return D::GeneralAllAdvance;
-    case O::CommandHold: return D::HoldScope;
+    case O::CommandHold: case O::ArmyGroupHold: return D::HoldScope;
     case O::WingHold: return D::HoldWing;
-    case O::CommandAttackNearest: return D::AttackScope;
+    case O::CommandAttackNearest: case O::ArmyGroupAttackNearest: return D::AttackScope;
     case O::StaffRelease: return D::Release;
     case O::StaffRetry: return D::Retry;
     default: return D::None;
@@ -77,10 +77,18 @@ std::vector<battle::Command> Plan(const battle::World& World, O Order, battle::R
 {
     // Both reserve ranking and frontage depend on the complete set of eligible groups.
     std::vector<cmd::NodeId> Unavailable;
-    if ((Order == O::GeneralReinforce || Order == O::GeneralAllAdvance) && World.command_state)
-        for (const auto& Node : World.command_state->hierarchy.nodes)
-            if (Node.level == cmd::Level::Group && !ArmyMember(World, Node.id.value, Excluded))
+    const bool bSingleGroup = Order == O::ArmyGroupHold || Order == O::ArmyGroupAttackNearest;
+    if ((bSingleGroup || Order == O::GeneralReinforce || Order == O::GeneralAllAdvance) && World.command_state)
+    {
+        const auto& Nodes = World.command_state->hierarchy.nodes;
+        const auto Leaf = std::ranges::find(Nodes, Selected, &cmd::CommandNode::regiment);
+        if (bSingleGroup && (Leaf == Nodes.end() || !ArmyMember(World, Leaf->parent.value, Excluded)))
+            return {};
+        for (const auto& Node : Nodes)
+            if (Node.level == cmd::Level::Group && (bSingleGroup ? Node.id != Leaf->parent :
+                !ArmyMember(World, Node.id.value, Excluded)))
                 Unavailable.push_back(Node.id);
+    }
     return cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected, Point, Enemy, Unavailable);
 }
 
@@ -578,7 +586,24 @@ FText Latest(const battle::World& World, battle::RegimentId Selected,
             if (Command.command_task.staff_directive == D::GeneralMainAttack)
                 return MainAttackPrepared(World, Command.command_task);
             if (Command.command_task.staff_directive != D::None)
-                return FText::Format(LOCTEXT("StaffPending", "{0} · ожидает отправки"), Action(Command.command_task.staff_directive));
+            {
+                const auto& Task = Command.command_task;
+                if (PlayerArmy(World))
+                {
+                    TArray<FText> Recipients;
+                    for (auto Packet = It; Packet != Pending.rend(); ++Packet)
+                    {
+                        const auto& Previous = Packet->command;
+                        if (Previous.kind != battle::CommandKind::IssueCommandTask ||
+                            Previous.unit != World.controlled || Previous.command_task.staff_directive != Task.staff_directive)
+                            break;
+                        Recipients.Add(NodeName(World, Previous.command_task.recipient));
+                    }
+                    return FText::Format(LOCTEXT("ArmyStaffPending", "{0} · ожидает отправки\n{1}"),
+                        Action(Task.staff_directive), FText::Join(LOCTEXT("RecipientSeparator", ", "), Recipients));
+                }
+                return FText::Format(LOCTEXT("StaffPending", "{0} · ожидает отправки"), Action(Task.staff_directive));
+            }
             break;
         }
     }
@@ -615,13 +640,13 @@ FText Latest(const battle::World& World, battle::RegimentId Selected,
             if (const auto* Task = std::get_if<cmd::CommandTask>(&Message.payload);
                 Task && Task->author == Officer->id && Task->staff_directive == MostRecent.staff_directive &&
                 Task->created_tick == MostRecent.created_tick)
-                Receipts.Add(Task->recipient == SelectedGroup ? DescribeDispatch(World, *Task, Message, Selected) :
+                Receipts.Add(PlayerArmy(World) || Task->recipient == SelectedGroup ? DescribeDispatch(World, *Task, Message, Selected) :
                     FText::Format(LOCTEXT("GroupAdvanceReceipt", "{0} · {1}"), NodeName(World, Task->recipient),
                         DeliveryText(Message.status)));
         return FText::Format(LOCTEXT("ScopeReceipt", "{0}\n{1}"), Action(MostRecent.staff_directive),
             FText::Join(FText::FromString(TEXT("\n")), Receipts));
     }
-    if (LastSelected && MostRecent.staff_directive != D::GeneralReinforce)
+    if (LastSelected && !PlayerArmy(World) && MostRecent.staff_directive != D::GeneralReinforce)
         Last = LastSelected;
     const auto& Dispatch = std::get<cmd::CommandTask>(Last->payload);
     return FText::Format(LOCTEXT("ScopeReceipt", "{0}\n{1}"), Action(Dispatch.staff_directive),
