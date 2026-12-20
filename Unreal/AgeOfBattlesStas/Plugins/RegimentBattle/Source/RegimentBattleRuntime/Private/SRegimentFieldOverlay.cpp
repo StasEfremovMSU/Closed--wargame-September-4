@@ -1,7 +1,10 @@
 #include "SRegimentFieldOverlay.h"
 #include "RegimentCommandStyle.h"
 
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "SceneView.h"
 #include "GameFramework/PlayerController.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Fonts/FontMeasure.h"
@@ -28,18 +31,11 @@ const FSlateRoundedBoxBrush SpellStatusBox(FLinearColor(FColor::FromHex(TEXT("21
     FLinearColor(FColor::FromHex(TEXT("9F82B670"))), 1.f);
 const FLinearColor SpellStatusInk(FColor::FromHex(TEXT("F4DEFFDB")));
 
-FLinearColor SiegeHeatColor(float Heat)
-{
-    const FLinearColor Cool(FColor(92, 190, 245));
-    const FLinearColor Warm(FColor(255, 213, 122));
-    const FLinearColor Hot(FColor(255, 105, 78));
-    return Heat < .5f ? FMath::Lerp(Cool, Warm, Heat * 2.f) : FMath::Lerp(Warm, Hot, Heat * 2.f - 1.f);
-}
-
 int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer,
     const RegimentSiegePotential::FView& View, double Bottom, TArray<FBox2D, TInlineAllocator<12>>& Used,
     TFunctionRef<bool(FVector, FVector2D&)> Project)
 {
+    using namespace RegimentSiegePotential;
     static const FSlateRoundedBoxBrush Surface(FLinearColor(.018f, .026f, .038f, .94f), 5.f,
         FLinearColor(.29f, .38f, .46f, .86f), 1.f);
     const auto Font = FCoreStyle::GetDefaultFontStyle("Regular", 11);
@@ -50,11 +46,14 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     const double Width = Geometry.GetLocalSize().X;
     constexpr double LegendTop = 16.0;
     constexpr double MarkerTop = 74.0;
-    const bool bWalls = View.Mode == RegimentSiegePotential::EMode::Walls;
-    const FText Title = bWalls ? LOCTEXT("SiegeWallTitle", "ОСАДА · СТЕНЫ")
+    const bool bWalls = View.Mode == EMode::Walls;
+    const bool bMotion = View.Mode == EMode::Motion;
+    const FText Title = bMotion ? LOCTEXT("MotionFieldTitle", "ДВИЖЕНИЕ")
+        : bWalls ? LOCTEXT("SiegeWallTitle", "ОСАДА · СТЕНЫ")
         : LOCTEXT("SiegeGroundTitle", "ОСАДА · ЗЕМЛЯ");
     const FText Shortcut = LOCTEXT("SiegePotentialShortcut", "Ctrl+F8");
-    const FText ScaleText = bWalls ? LOCTEXT("SiegeWallScale", "Ранг 1 — высший   ·   6 — низший")
+    const FText ScaleText = bMotion ? LOCTEXT("MotionFieldScale", "Стоят · идут · быстро")
+        : bWalls ? LOCTEXT("SiegeWallScale", "Ранг 1 — высший   ·   6 — низший")
         : LOCTEXT("SiegeGroundScale", "Больше метров — выше приоритет");
     const FVector2D TitleSize = Measure->Measure(Title, Bold);
     const FVector2D ScaleSize = Measure->Measure(ScaleText, Font);
@@ -146,6 +145,34 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     if (!Indices.IsEmpty())
         FSlateDrawElement::MakeCustomVerts(Elements, Layer + 1, Renderer->GetResourceHandle(*White),
             Vertices, Indices, nullptr, 0, 0);
+    TSet<FIntPoint> ArrowCells;
+    for (const auto& Patch : View.Patches)
+    {
+        if (Patch.Direction.IsZero())
+            continue;
+        FVector2D At, Tip;
+        if (!Project(Patch.Center, At) || !Project(Patch.Center + Patch.Direction, Tip) ||
+            At.X < 10. || At.X > Width - 10. || At.Y < MarkerTop || At.Y > Bottom ||
+            Used.ContainsByPredicate([&](const FBox2D& Bounds) { return Bounds.ExpandBy(7.).IsInside(At); }))
+            continue;
+        const FVector2D Delta = Tip - At;
+        if (Delta.SizeSquared() < FMath::Square(7.))
+            continue;
+        bool bOccupied = false;
+        ArrowCells.Add(FIntPoint(FMath::FloorToInt(At.X / 39.), FMath::FloorToInt(At.Y / 39.)), &bOccupied);
+        if (bOccupied)
+            continue;
+        const FVector2D Direction = Delta.GetSafeNormal();
+        const FVector2D Side(-Direction.Y, Direction.X);
+        Tip = At + Direction * FMath::Min(25., Delta.Size());
+        const FVector2D Wings = Tip - Direction * 5.;
+        const FLinearColor Ink = FMath::Lerp(Patch.Color, FLinearColor::White, .55f).CopyWithNewOpacity(.82f);
+        FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), {At, Tip},
+            ESlateDrawEffect::None, Ink, true, 1.4f);
+        FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), {Wings + Side * 3., Tip, Wings - Side * 3.},
+            ESlateDrawEffect::None, Ink, true, 1.4f);
+    }
+
     if (!bLegendFits)
         return Layer + 4;
 
@@ -161,7 +188,7 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     for (int32 Index = 0; Index < 5; ++Index)
         FSlateDrawElement::MakeBox(Elements, Layer + 7, Geometry.ToPaintGeometry(FVector2D(10., 5.),
             FSlateLayoutTransform(ScaleAt + FVector2D(Index * 10., ScaleSize.Y * .5 - 2.5))),
-            White, ESlateDrawEffect::None, SiegeHeatColor(1.f - Index * .25f));
+            White, ESlateDrawEffect::None, bMotion ? MotionColor(Index) : SiegeHeatColor(1.f - Index * .25f));
     FSlateDrawElement::MakeText(Elements, Layer + 7,
         Geometry.ToPaintGeometry(ScaleSize, FSlateLayoutTransform(ScaleAt + FVector2D(59., 0.))),
         ScaleText, Font, ESlateDrawEffect::None, FLinearColor(FColor(214, 225, 233)));
@@ -214,6 +241,100 @@ bool ClipFieldLine(FVector2D Start, FVector2D End, FVector2D Size, double& Begin
             return false;
     }
     return true;
+}
+
+void PaintFieldPatches(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer,
+    const RegimentSiegePotential::FView& View, TFunctionRef<bool(FVector, FVector2D&)> Project,
+    const FVector& Eye, const FVector& ViewDirection, double NearDepth)
+{
+    using namespace RegimentSiegePotential;
+    const auto* White = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
+    const auto Resource = FSlateApplication::Get().GetRenderer()->GetResourceHandle(*White);
+    const auto Transform = Geometry.GetAccumulatedRenderTransform();
+    const auto Size = Geometry.GetLocalSize();
+    const FBox2D ViewBounds(FVector2D::ZeroVector, Size);
+    constexpr int32 VerticesPerPatch = 1 + 2 * PatchSides;
+    TArray<FSlateVertex> Vertices;
+    TArray<SlateIndex> Indices;
+    const auto Flush = [&]
+    {
+        if (Indices.IsEmpty())
+            return;
+        FSlateDrawElement::MakeCustomVerts(Elements, Layer, Resource, Vertices, Indices, nullptr, 0, 0);
+        Vertices.Reset();
+        Indices.Reset();
+    };
+
+    for (const auto& Patch : View.Patches)
+    {
+        FVector2D Center;
+        if (!Project(Patch.Center, Center))
+            continue;
+        FBox2D Bounds(Center, Center);
+        FVector2D Rim[PatchSides];
+        bool bComplete = true;
+        for (int32 Side = 0; Side < PatchSides; ++Side)
+        {
+            if (!Project(Patch.Rim[Side], Rim[Side]))
+            {
+                bComplete = false;
+                break;
+            }
+            Bounds += Rim[Side];
+        }
+        if (!bComplete || !ViewBounds.Intersect(Bounds))
+            continue;
+        if (int64(Vertices.Num()) + VerticesPerPatch > int64(TNumericLimits<SlateIndex>::Max()))
+            Flush();
+        const SlateIndex First = SlateIndex(Vertices.Num());
+        const auto Vertex = [&](FVector2D At, float Opacity)
+        {
+            Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(Transform, FVector2f(At),
+                FVector2f(.5f, .5f), FVector2f::ZeroVector,
+                Patch.Color.CopyWithNewOpacity(Patch.Color.A * Opacity).ToFColor(true)));
+        };
+        Vertex(Center, 1.f);
+        for (const FVector2D& At : Rim)
+            Vertex(FMath::Lerp(Center, At, .56), .58f);
+        for (const FVector2D& At : Rim)
+            Vertex(At, 0.f);
+
+        for (int32 Side = 0; Side < PatchSides; ++Side)
+        {
+            const SlateIndex In = SlateIndex(First + 1 + Side);
+            const SlateIndex NextIn = SlateIndex(First + 1 + (Side + 1) % PatchSides);
+            const SlateIndex Out = SlateIndex(In + PatchSides);
+            const SlateIndex NextOut = SlateIndex(NextIn + PatchSides);
+            Indices.Append({First, In, NextIn, In, Out, NextOut, In, NextOut, NextIn});
+        }
+    }
+    Flush();
+
+    const FLinearColor RouteInk(FColor(166, 244, 241, 150));
+    for (const auto& Route : View.Routes)
+        for (int32 Index = 1; Index < Route.Num(); ++Index)
+        {
+            FVector FromWorld = Route[Index - 1];
+            FVector ToWorld = Route[Index];
+            const double FromDepth = FVector::DotProduct(FromWorld - Eye, ViewDirection);
+            const double ToDepth = FVector::DotProduct(ToWorld - Eye, ViewDirection);
+            if (FromDepth < NearDepth && ToDepth < NearDepth)
+                continue;
+            if (FromDepth < NearDepth)
+                FromWorld = FMath::Lerp(FromWorld, ToWorld, (NearDepth - FromDepth) / (ToDepth - FromDepth));
+            else if (ToDepth < NearDepth)
+                ToWorld = FMath::Lerp(ToWorld, FromWorld, (NearDepth - ToDepth) / (FromDepth - ToDepth));
+            FVector2D From, To;
+            double Begin = 0., Finish = 1.;
+            if (!Project(FromWorld, From) || !Project(ToWorld, To) || !ClipFieldLine(From, To, Size, Begin, Finish))
+                continue;
+            const FVector2D Start = FMath::Lerp(From, To, Begin);
+            const FVector2D End = FMath::Lerp(From, To, Finish);
+            if (Start.Equals(End, .05))
+                continue;
+            FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), {Start, End},
+                ESlateDrawEffect::None, RouteInk, true, 1.55f);
+        }
 }
 }
 
@@ -314,6 +435,27 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
     Controller->GetPlayerViewPoint(Eye, ViewRotation);
     const FVector ViewDirection = ViewRotation.Vector();
     constexpr double NearDepth = 12.0;
+    FSceneViewProjectionData Projection;
+    const auto* Player = SiegePotential ? Controller->GetLocalPlayer() : nullptr;
+    const bool bCachedProjection = Player && Player->ViewportClient &&
+        Player->GetProjectionData(Player->ViewportClient->Viewport, Projection);
+    const auto ViewMatrix = bCachedProjection ? Projection.ComputeViewProjectionMatrix() : FMatrix::Identity;
+    const FIntRect ViewRect = bCachedProjection ? Projection.GetConstrainedViewRect() : FIntRect();
+    const auto Project = [&](FVector Location, FVector2D& Point)
+    {
+        if (bCachedProjection)
+        {
+            if (!FSceneView::ProjectWorldToScreen(Location, ViewRect, ViewMatrix, Point))
+                return false;
+            Point -= FVector2D(ViewRect.Min.X, ViewRect.Min.Y);
+        }
+        else if (!Controller->ProjectWorldLocationToScreen(Location, Point, true))
+            return false;
+        Point *= Scale;
+        return !Point.ContainsNaN();
+    };
+    if (SiegePotential)
+        PaintFieldPatches(Geometry, Elements, Layer, *SiegePotential, Project, Eye, ViewDirection, NearDepth);
     const auto Sector = Field ? Field->GetArtillerySector() : TConstArrayView<FVector>();
     if (Sector.Num() >= 3)
     {
@@ -476,13 +618,6 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             Stroke({Root + Normal * 4.0, Tip, Root - Normal * 4.0}, Tint, 1.8f);
         }
     }
-    const auto Project = [Controller, Scale](FVector Location, FVector2D& Point)
-    {
-        if (!Controller->ProjectWorldLocationToScreen(Location, Point, true))
-            return false;
-        Point *= Scale;
-        return true;
-    };
     auto Used = PaintRegimentMarkers(Geometry, Elements, Layer, Units, Field ? Field->GetSelectedRegimentCard() : 0,
         Field && Field->CanSelectBattleMarker(), Project);
     if (SpellStatuses.IsEmpty() && !SiegePotential)

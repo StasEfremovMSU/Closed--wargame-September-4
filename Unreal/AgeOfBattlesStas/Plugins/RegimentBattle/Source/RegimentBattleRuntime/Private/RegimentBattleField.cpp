@@ -3344,6 +3344,103 @@ struct FRegimentBattleSession
         return Location;
     }
 
+    RegimentSiegePotential::FPatch FieldPatch(battle::Vec3 Position, const FVector& Origin,
+        float Radius, FLinearColor Color) const
+    {
+        using namespace RegimentSiegePotential;
+        FPatch Patch;
+        const FVector Lift(0., 0., FieldLiftCm);
+        Patch.Center = WorldLocation(Position, Origin) + Lift;
+        Patch.Color = Color;
+        for (int32 Side = 0; Side < PatchSides; ++Side)
+        {
+            const float Angle = (2.f * PI / PatchSides) * Side;
+            const battle::Vec3 Offset{Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle), 0.f};
+            Patch.Rim[Side] = WorldLocation(Position + Offset, Origin) + Lift;
+        }
+        return Patch;
+    }
+
+    bool IsMotionSampleDue() const
+    {
+        using namespace RegimentSiegePotential;
+        return SiegePotential.Mode == EMode::Motion && (!SiegePotential.LastMotionTick.IsSet() ||
+            ShouldSampleMotion(GetDisplayTick() + 1, SiegePotential.LastMotionTick.GetValue()));
+    }
+
+    void PublishMotionField(const TMap<uint64, FVector>& Before, const FVector& Origin)
+    {
+        using namespace RegimentSiegePotential;
+        constexpr double CellMeters = 3.0;
+        constexpr double LevelMeters = 2.0;
+        constexpr int32 MaxCells = 2048;
+        constexpr int32 MaxRoutePoints = 4096;
+        struct FCell
+        {
+            FVector Velocity = FVector::ZeroVector;
+            double Speed = 0.0;
+            double Height = 0.0;
+            int32 Count = 0;
+        };
+        TMap<FIntVector, FCell> Cells;
+        TSet<uint64> VisibleRegiments;
+        for (const auto& Unit : Simulation.units)
+        {
+            if (!Unit.alive || !IsCrisisRegimentVisible(Unit.regiment))
+                continue;
+            VisibleRegiments.Add(Unit.regiment.value);
+            const auto* Previous = Before.Find(Unit.id.value);
+            if (!Previous)
+                continue;
+            const auto& P = Unit.pose.position;
+            const FIntVector Key(FMath::FloorToInt(P.x / CellMeters), FMath::FloorToInt(P.y / CellMeters),
+                FMath::RoundToInt(P.z / LevelMeters));
+            FCell* Cell = Cells.Find(Key);
+            if (!Cell)
+            {
+                if (Cells.Num() >= MaxCells)
+                    continue;
+                Cell = &Cells.Add(Key);
+            }
+            const FVector Velocity = MotionVelocity(*Previous, FVector(P.x, P.y, P.z));
+            Cell->Velocity += Velocity;
+            Cell->Speed += Velocity.Size();
+            Cell->Height += P.z;
+            ++Cell->Count;
+        }
+        SiegePotential.LastMotionTick = GetDisplayTick();
+        SiegePotential.Patches.Reset(Cells.Num());
+        for (const auto& Pair : Cells)
+        {
+            const auto& Key = Pair.Key;
+            const auto& Cell = Pair.Value;
+            const battle::Vec3 Position{float((Key.X + .5) * CellMeters), float((Key.Y + .5) * CellMeters),
+                float(Cell.Height / Cell.Count)};
+            const float Speed = float(Cell.Speed / Cell.Count);
+            const float Alpha = .38f + .035f * float(FMath::Min(Cell.Count, 5));
+            auto Patch = FieldPatch(Position, Origin, 3.3f, MotionColor(Speed).CopyWithNewOpacity(Alpha));
+            const FVector Velocity = Cell.Velocity / Cell.Count;
+            if (Velocity.SizeSquared() >= FMath::Square(.15))
+                Patch.Direction = Velocity.GetSafeNormal() * FMath::Clamp(Velocity.Size() * 90., 85., 180.);
+            SiegePotential.Patches.Add(MoveTemp(Patch));
+        }
+        SiegePotential.Routes.Reset();
+        int32 PointsLeft = MaxRoutePoints;
+        const FVector RouteLift(0., 0., FieldLiftCm + 8.);
+        for (const auto& Regiment : Simulation.regiments)
+        {
+            if (PointsLeft < 2)
+                break;
+            if (Regiment.waypoint >= Regiment.route.size() || !VisibleRegiments.Contains(Regiment.id.value))
+                continue;
+            auto& Route = SiegePotential.Routes.AddDefaulted_GetRef();
+            Route.Add(WorldLocation(Regiment.pose.position, Origin) + RouteLift);
+            --PointsLeft;
+            for (size_t I = Regiment.waypoint; I < Regiment.route.size() && PointsLeft > 0; ++I, --PointsLeft)
+                Route.Add(WorldLocation(Regiment.route[I].position, Origin) + RouteLift);
+        }
+    }
+
     TOptional<FVector> PickGround(const FVector& RayOrigin, const FVector& Ray, const FVector& Origin) const
     {
         return RegimentGroundPoint(RayOrigin, Ray, Origin, Simulation.scenario.hill,
@@ -8524,11 +8621,13 @@ bool ARegimentBattleField::StartBattle()
     Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain, PresetId));
     Session->Units.Reserve(int32(Session->Simulation.units.size()));
     const TCHAR* CommandLine = FCommandLine::Get();
-    if (Session->Simulation.scenario.fortress && !Session->Simulation.siege_segments.empty())
+    FString PotentialMode;
+    if (FParse::Value(CommandLine, TEXT("-RegimentSiegePotential="), PotentialMode))
     {
-        FString PotentialMode;
-        if (FParse::Value(CommandLine, TEXT("-RegimentSiegePotential="), PotentialMode))
-            Session->SiegePotential.Mode = RegimentSiegePotential::ParseMode(PotentialMode);
+        using namespace RegimentSiegePotential;
+        const EMode Mode = ParseMode(PotentialMode);
+        if (Mode == EMode::Motion || (Session->Simulation.scenario.fortress && !Session->Simulation.siege_segments.empty()))
+            Session->SiegePotential.Mode = Mode;
     }
 #if WITH_DEV_AUTOMATION_TESTS
     Session->bBuildCrisisPreview = !bCampaign && FApp::IsUnattended() &&
@@ -12798,20 +12897,18 @@ void ARegimentBattleField::UpdateSiegePotential()
     using namespace RegimentSiegePotential;
     using Kind = battle::SiegePotentialKind;
     const auto& World = Session->Simulation;
-    if (!World.scenario.fortress || World.siege_segments.empty())
-        return;
-
+    const bool bSiege = World.scenario.fortress && !World.siege_segments.empty();
     auto& View = Session->SiegePotential;
     if (const auto* Controller = GetWorld()->GetFirstPlayerController();
         Controller && Controller->WasInputKeyJustPressed(EKeys::F8) &&
         (Controller->IsInputKeyDown(EKeys::LeftControl) || Controller->IsInputKeyDown(EKeys::RightControl)) &&
         !IsChoosingOfficer() && OfficerViewportFocused(Controller))
     {
-        View.Mode = NextMode(View.Mode);
-        View.Points.Reset();
-        View.NextSample = 0.0;
+        const EMode Mode = NextMode(View.Mode, bSiege);
+        View = FView{};
+        View.Mode = Mode;
     }
-    if (View.Mode == EMode::Off)
+    if (View.Mode == EMode::Off || View.Mode == EMode::Motion || !bSiege)
         return;
 
     const double Now = FPlatformTime::Seconds();
@@ -12849,6 +12946,7 @@ void ARegimentBattleField::UpdateSiegePotential()
     };
     const FVector Origin = GetBattleOrigin();
     View.Points.Reset(int32(Points.size()));
+    View.Patches.Reset(int32(Points.size()));
     for (const auto& Point : Points)
     {
         const TCHAR* Name = NameOf(Point.kind);
@@ -12857,8 +12955,11 @@ void ARegimentBattleField::UpdateSiegePotential()
         if (!bCourtyard)
             Label = bWalls ? FString::Printf(TEXT("%s  %d"), Name, FMath::RoundToInt(Point.value))
                 : FString::Printf(TEXT("%s  %.1f м"), Name, Point.value);
-        View.Points.Add({Session->WorldLocation(Point.position, Origin), MoveTemp(Label),
-            Heat(View.Mode, Point.value, Min, Max), bCourtyard});
+        const float Intensity = Heat(View.Mode, Point.value, Min, Max);
+        View.Points.Add({Session->WorldLocation(Point.position, Origin), MoveTemp(Label), Intensity, bCourtyard});
+        const FLinearColor Color = bCourtyard ? FLinearColor(FColor(205, 178, 255)) : SiegeHeatColor(Intensity);
+        View.Patches.Add(Session->FieldPatch(Point.position, Origin, bCourtyard ? 3.7f : bWalls ? 2.9f : 4.0f,
+            Color.CopyWithNewOpacity(bWalls ? .23f : .32f)));
     }
     View.Points.StableSort([](const FPoint& A, const FPoint& B)
     {
@@ -15808,9 +15909,20 @@ bool ARegimentBattleField::AdvanceBattleSimulation(float DeltaSeconds)
             break;
         if (bPublishing ? !Worker->Ready() : !Session->Playback.TakeStep())
             break;
+        const bool bSampleMotion = (bPublishing || !Worker || Session->IsOpening()) && Session->IsMotionSampleDue();
+        TMap<uint64, FVector> MotionBeforeStep;
+        if (bSampleMotion)
+        {
+            MotionBeforeStep.Reserve(int32(Simulation.units.size()));
+            for (const auto& Unit : Simulation.units)
+                if (Unit.alive)
+                    MotionBeforeStep.Add(Unit.id.value, FVector(Unit.pose.position.x, Unit.pose.position.y, Unit.pose.position.z));
+        }
         if (Session->IsOpening())
         {
             Session->Opening->Advance(Simulation);
+            if (bSampleMotion)
+                Session->PublishMotionField(MotionBeforeStep, GetBattleOrigin());
             if (bSmokeRun)
                 Session->LogOpeningCheckpoint();
             continue;
@@ -15883,6 +15995,8 @@ bool ARegimentBattleField::AdvanceBattleSimulation(float DeltaSeconds)
             HudState.Status = ERegimentBattleStatus::Failed;
             return false;
         }
+        if (bSampleMotion)
+            Session->PublishMotionField(MotionBeforeStep, GetBattleOrigin());
         Session->UpdateMagicRingWindups(GetBattleOrigin(), Simulation.events);
         if (Session->GroupPolicy && !Session->bLoggedGroupPolicyOverride)
             Session->bLoggedGroupPolicyOverride = LogGroupPolicyOverride(Simulation, Session->GroupPolicy->FeatureSchema());

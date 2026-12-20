@@ -25,9 +25,12 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
 {
     using namespace RegimentSiegePotential;
     TestTrue(TEXT("Disabled by default"), FView{}.Mode == EMode::Off);
-    TestTrue(TEXT("Cycle starts at ground"), NextMode(EMode::Off) == EMode::Ground);
-    TestTrue(TEXT("Walls follow ground"), NextMode(EMode::Ground) == EMode::Walls);
-    TestTrue(TEXT("Walls return to off"), NextMode(EMode::Walls) == EMode::Off);
+    TestTrue(TEXT("First shortcut enables motion on all fields"), NextMode(EMode::Off, false) == EMode::Motion && NextMode(EMode::Off, true) == EMode::Motion);
+    TestTrue(TEXT("The open-field cycle ends after motion"), NextMode(EMode::Motion, false) == EMode::Off);
+    TestTrue(TEXT("Siege ground follows motion"), NextMode(EMode::Motion, true) == EMode::Ground);
+    TestTrue(TEXT("Motion launch option"), ParseMode(TEXT("MOTION")) == EMode::Motion);
+    TestTrue(TEXT("Walls follow ground"), NextMode(EMode::Ground, true) == EMode::Walls);
+    TestTrue(TEXT("Walls return to off"), NextMode(EMode::Walls, true) == EMode::Off);
     TestTrue(TEXT("Ground launch option"), ParseMode(TEXT("ground")) == EMode::Ground);
     TestTrue(TEXT("Walls launch option"), ParseMode(TEXT("WALLS")) == EMode::Walls);
     TestTrue(TEXT("Unknown launch option leaves it off"), ParseMode(TEXT("other")) == EMode::Off);
@@ -37,6 +40,25 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     TestEqual(TEXT("First rank is hot"), Heat(EMode::Walls, 1.f, 0.f, 0.f), 1.f);
     TestEqual(TEXT("Sixth rank is cool"), Heat(EMode::Walls, 6.f, 0.f, 0.f), 0.f);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMovementFieldTest, "RegimentBattle.Eras.MovementField",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMovementFieldTest::RunTest(const FString&)
+{
+    using namespace RegimentSiegePotential;
+    TestFalse(TEXT("Three 50 ms ticks are below the sample interval"), ShouldSampleMotion(3, 0));
+    TestTrue(TEXT("Four 50 ms ticks give the next sample"), ShouldSampleMotion(4, 0));
+    TestFalse(TEXT("A paused tick preserves the sample"), ShouldSampleMotion(4, 4));
+    TestTrue(TEXT("Five centimeters in one tick is one meter per second"),
+        MotionVelocity(FVector::ZeroVector, FVector(.05, 0., 0.)).Equals(FVector(1., 0., 0.)));
+    TestTrue(TEXT("Stationary units have zero measured speed"),
+        MotionVelocity(FVector(2., 4., 1.), FVector(2., 4., 1.)).IsZero());
+    TestTrue(TEXT("The palette distinguishes stationary, walking and fast motion"),
+        MotionColor(0.f).B > MotionColor(0.f).G && MotionColor(1.5f).G > MotionColor(1.5f).B &&
+        MotionColor(4.f).R > MotionColor(4.f).G);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeTowerRopeTest, "RegimentBattle.Eras.SiegeTowerRopes",
