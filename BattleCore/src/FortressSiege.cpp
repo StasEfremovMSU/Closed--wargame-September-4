@@ -2117,7 +2117,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         std::ranges::count_if(world.scenario.regiments, [&](const RegimentSpec &company) {
             return IsSiegeAttacker(world, company.team);
         }) <= std::ssize(world.siege_equipment);
-    const auto gate_approach = reserve_gate_company && !SiegeSegmentIntact(world, court_gate)
+    const auto gate_approach = reserve_gate_company
         ? std::optional{SiegeSegmentAimPoint(world, court_gate)} : gate_point;
     std::set<uint32_t> occupied_breaches;
     for (const auto &equipment : world.siege_equipment)
