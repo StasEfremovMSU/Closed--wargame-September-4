@@ -943,10 +943,11 @@ struct AssaultProbes {
         return std::ranges::find(blocked, std::pair{segment, regiment.id}) != blocked.end();
     }
 
-    bool PassageClear(const World &world, const RegimentState &regiment, const FortressTransit &transit) {
+    bool PassageClear(World &world, const RegimentState &regiment, const FortressTransit &transit) {
         if (!FindFortressPassageFiles(world, regiment, transit).Blocked())
             return true;
         blocked.emplace_back(transit.segment, regiment.id);
+        ObserveFortressGateJam(world, regiment, transit, true);
         return false;
     }
 

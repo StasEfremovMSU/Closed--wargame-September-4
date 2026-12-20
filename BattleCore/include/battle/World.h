@@ -102,6 +102,14 @@ struct FortressTransit {
     float best_remaining_m{};
     Tick progress_tick{};
 };
+struct GateJam {
+    uint32_t segment{};
+    UnitId unit{};
+    RegimentId waiting{};
+    Vec3 entry{}, exit{}, position{};
+    // One-based ticks. A zero mark or clearance means it has not occurred.
+    Tick stalled_since{}, observed_tick{}, marked_tick{}, cleared_tick{};
+};
 struct OfficerOrderState {
     OfficerOrderAction action{};
     UnitId issuer{}, standard{};
@@ -314,6 +322,7 @@ struct World {
     std::optional<command::CommandState> command_state;
     std::vector<SmokeCloud> smoke;
     std::vector<SiegeSegmentState> siege_segments;
+    std::vector<GateJam> gate_jams;
     std::vector<SiegeEquipmentState> siege_equipment;
     std::vector<SiegeMantletState> siege_mantlets;
     std::vector<SiegeTowerState> siege_towers;

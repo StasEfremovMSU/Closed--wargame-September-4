@@ -60,6 +60,17 @@ Result<World> Restore(const Snapshot &s) {
     }
     std::sort(w.units.begin(), w.units.end(), [](auto &a, auto &b) { return a.id < b.id; });
     std::sort(w.regiments.begin(), w.regiments.end(), [](auto &a, auto &b) { return a.id < b.id; });
+    std::set<std::pair<uint32_t, UnitId>> gate_blockers;
+    for (const auto &jam : w.gate_jams) {
+        if (!IsDestroyedFortressGate(w, jam.segment) || !FindUnit(w, jam.unit) || !FindRegiment(w, jam.waiting) ||
+            !gate_blockers.emplace(jam.segment, jam.unit).second || !Finite(jam.position) ||
+            !Finite(jam.entry) || !Finite(jam.exit) || jam.entry.z != 0.f || jam.exit.z != 0.f ||
+            Distance(jam.entry, jam.exit) < .1f || !jam.stalled_since || jam.stalled_since > jam.observed_tick ||
+            jam.observed_tick > w.tick || (jam.marked_tick && (jam.marked_tick < jam.stalled_since ||
+            jam.marked_tick > w.tick)) || (jam.cleared_tick && (!jam.marked_tick ||
+            jam.cleared_tick < jam.marked_tick || jam.cleared_tick > w.tick)))
+            return bad("invalid gate blockage observation");
+    }
     if (!ValidateFortressEquipment(w))
         return bad("invalid siege equipment state");
     if (w.units.size() != w.scenario.units.size() ||
@@ -1479,6 +1490,22 @@ uint64_t StateHash(const World &w) {
                 h.text("gatehouse capture");
                 h.n(capture);
             }
+        }
+    }
+    if (!w.gate_jams.empty()) {
+        h.text("gate blockages");
+        h.n(w.gate_jams.size());
+        for (const auto &jam : w.gate_jams) {
+            h.n(jam.segment);
+            h.n(jam.unit.value);
+            h.n(jam.waiting.value);
+            h.vec(jam.entry);
+            h.vec(jam.exit);
+            h.vec(jam.position);
+            h.n(jam.stalled_since);
+            h.n(jam.observed_tick);
+            h.n(jam.marked_tick);
+            h.n(jam.cleared_tick);
         }
     }
     if (!w.siege_equipment.empty()) {

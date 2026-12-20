@@ -1238,6 +1238,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MagicEffectState, caster, target
                                                time_length_m, time_width_m, next_upkeep_tick)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RegimentStandardState, original_bearer, carrier, owner,
                                                owner_team, capturing_team, position, pickup_tick)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(GateJam, segment, unit, waiting, entry, exit, position,
+                                               stalled_since, observed_tick, marked_tick, cleared_tick)
 inline void to_json(nlohmann::json &j, const World &w) {
     j = {{"tick", w.tick}, {"seed", w.seed}, {"next_event_id", w.next_event_id},
          {"next_order_id", w.next_order_id}, {"last_launch_id", w.last_launch_id}, {"scenario", w.scenario},
@@ -1252,6 +1254,8 @@ inline void to_json(nlohmann::json &j, const World &w) {
         j["claimed_wall_bays"] = w.claimed_wall_bays;
     if (!w.siege_segments.empty())
         j["siege_segments"] = w.siege_segments;
+    if (!w.gate_jams.empty())
+        j["gate_jams"] = w.gate_jams;
     if (!w.siege_equipment.empty())
         j["siege_equipment"] = w.siege_equipment;
     if (!w.siege_mantlets.empty())
@@ -1290,6 +1294,7 @@ inline void from_json(const nlohmann::json &j, World &w) {
     w.smoke = j.value("smoke", defaults.smoke);
     w.claimed_wall_bays = j.value("claimed_wall_bays", defaults.claimed_wall_bays);
     w.siege_segments = j.value("siege_segments", defaults.siege_segments);
+    w.gate_jams = j.value("gate_jams", defaults.gate_jams);
     w.siege_equipment = j.value("siege_equipment", defaults.siege_equipment);
     w.siege_mantlets = j.value("moving_siege_mantlets", defaults.siege_mantlets);
     w.siege_towers = j.value("siege_towers", defaults.siege_towers);

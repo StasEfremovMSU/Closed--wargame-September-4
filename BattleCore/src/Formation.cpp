@@ -2048,6 +2048,193 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
     return files;
 }
 
+bool IsDestroyedFortressGate(const World &world, uint32_t segment) {
+    return segment && segment <= world.siege_segments.size() &&
+        world.scenario.siege_segments[segment - 1].kind != SiegeSegmentKind::Wall &&
+        !SiegeSegmentIntact(world, segment) && !IsCapturedFortressGate(world.siege_segments[segment - 1]);
+}
+
+namespace {
+constexpr Tick GateWatchInterval = 40;
+constexpr Tick GateClearanceHold = 100;
+constexpr float GateStallMovement = .18f;
+
+bool CanClearGateBlocker(const World &world, const UnitState &unit, const RegimentState *owner) {
+    return unit.alive && unit.control == ControlMode::FormationControlled && unit.platform == BattlePlatform::None &&
+        unit.troop != UnitTroop::Mounted && unit.monster_kind == MonsterKind::None &&
+        !unit.jump_started_tick && !unit.fortress_descending && !unit.skirmisher && !unit.skirmisher_returning &&
+        !unit.kneeling_fire_tick && unit.melee_threat_until <= world.tick &&
+        (!owner || (!owner->wall_detachment && !owner->flight_capable && !owner->panic && !owner->melee_engaged &&
+                    !owner->following_officer && (!owner->order || !owner->order->player_direct))) &&
+        !IsTimeSuspended(world, unit.regiment, unit.id) && !IsFortressAssaultTrooper(world, unit) &&
+        !IsSiegeEquipmentCrew(world, unit.id) &&
+        std::ranges::find(world.officers, unit.id, &OfficerSpec::unit) == world.officers.end();
+}
+
+bool HoldClearedGateBlocker(const World &world, const UnitState &unit, const RegimentState &owner) {
+    return !world.gate_jams.empty() && !owner.panic && !owner.melee_engaged &&
+        (!owner.order || !owner.order->player_direct) &&
+        std::ranges::any_of(world.gate_jams, [&](const GateJam &jam) {
+            return jam.unit == unit.id && jam.waiting != owner.id && jam.cleared_tick &&
+                world.tick + 1 - jam.cleared_tick < GateClearanceHold;
+        });
+}
+
+bool GateRecoverySweep(const World &world, const UnitState &unit, Vec3 from, Vec3 to, float radius,
+                       const LocalMelee *contact) {
+    if (const auto &field = world.scenario.field_bounds;
+        field && (std::abs(to.x) + radius > field->half_width_m || std::abs(to.y) + radius > field->half_height_m))
+        return false;
+    if (UnitTerrainLimit(world, from, to, radius) < 1.f ||
+        FortressRamPassageLimit(world, {from, 0.f}, {to, 0.f}, {2.f * radius, 2.f * radius}) < .999f)
+        return false;
+    const auto path = to - from;
+    const auto square_length = Dot(path, path);
+    const auto team = UnitTeam(world, unit);
+    for (const auto &other : world.units) {
+        const auto point = other.pose.position;
+        if (!other.alive || other.id == unit.id || std::abs(point.z - from.z) > 1.8f ||
+            IsInTimeCorridor(world, other.regiment))
+            continue;
+        const auto *owner = FindRegiment(world, other.regiment);
+        const auto other_radius = contact ? contact->BodyRadius(other) : owner ? owner->formation.body_radius_m : .25f;
+        const auto buffer = radius + other_radius + (UnitTeam(world, other) == team ? .04f : 1.6f);
+        const Vec3 delta{point.x - from.x, point.y - from.y, 0.f};
+        const auto projection = Dot(delta, path);
+        const auto nearest = path * (square_length > 0.f ? std::clamp(projection / square_length, 0.f, 1.f) : 0.f);
+        // A figure already touching a friendly body can step away from it.
+        const bool separating = UnitTeam(world, other) == team && projection < 0.f && Length(path - delta) >= buffer;
+        if (Length(nearest - delta) < buffer && !separating)
+            return false;
+    }
+    return true;
+}
+
+std::optional<Vec3> GateRecoveryDestination(const World &world, const GateJam &jam, const UnitState &unit,
+                                            float radius, const LocalMelee *contact) {
+    constexpr float MaxRecoveryTravel = 7.f;
+    const auto from = unit.pose.position;
+    const auto axis = (jam.exit - jam.entry) * (1.f / Distance(jam.entry, jam.exit));
+    const auto lateral = Vec3{-axis.y, axis.x, 0.f};
+    const auto center = (jam.exit + jam.entry) * .5f;
+    const auto offset = Dot(from - center, lateral);
+    const auto outside = .5f * FortressPassageWidth(world, {.segment = jam.segment}, lateral) + radius + .25f;
+    const auto fits = [&](Vec3 to, Vec3 through) {
+        return Distance(from, through) + Distance(through, to) <= MaxRecoveryTravel &&
+            GateRecoverySweep(world, unit, from, through, radius, contact) &&
+            GateRecoverySweep(world, unit, through, to, radius, contact);
+    };
+    for (const auto direction : {1.f, -1.f}) {
+        auto mouth = (direction > 0.f ? jam.exit : jam.entry) + axis * (direction * (radius + .3f));
+        mouth.z = from.z;
+        const auto through = mouth + lateral * offset;
+        for (const auto side : {offset < 0.f ? -1.f : 1.f, offset < 0.f ? 1.f : -1.f}) {
+            const auto refuge = mouth + lateral * (side * outside);
+            if (fits(refuge, through) || (Distance(from, refuge) <= MaxRecoveryTravel &&
+                                         GateRecoverySweep(world, unit, from, refuge, radius, contact)))
+                return refuge;
+        }
+        // A file that already belongs in the passage can finish on the far side.
+        if (direction > 0.f && jam.waiting == unit.regiment && Distance(from, through) <= MaxRecoveryTravel &&
+            GateRecoverySweep(world, unit, from, through, radius, contact))
+            return through;
+    }
+    return {};
+}
+} // namespace
+
+void ObserveFortressGateJam(World &world, const RegimentState &regiment, const FortressTransit &transit,
+                           bool files_blocked) {
+    if (!IsDestroyedFortressGate(world, transit.segment) || transit.entry.z != 0.f || transit.exit.z != 0.f ||
+        !IsSiegeAttacker(world, regiment.team) || regiment.panic || regiment.melee_engaged)
+        return;
+    const auto channel = transit.exit - transit.entry;
+    const auto length = Length(channel);
+    if (length < .1f)
+        return;
+    const auto axis = channel * (1.f / length);
+    const auto lateral = Vec3{-axis.y, axis.x, 0.f};
+    const auto half_width = FortressPassageWidth(world, transit, lateral) * .5f;
+    if (!std::ranges::any_of(regiment.units, [&](UnitId id) {
+            const auto &unit = *FindUnit(world, id);
+            const auto delta = unit.pose.position - transit.entry;
+            return unit.alive && unit.speed > 0.f && std::abs(delta.z) < .15f &&
+                Dot(delta, axis) >= -8.f && Dot(delta, axis) <= length &&
+                std::abs(Dot(delta, lateral)) <= half_width + 5.f;
+        }))
+        return;
+
+    const auto tick = world.tick + 1;
+    for (const auto &unit : world.units) {
+        const auto point = unit.pose.position;
+        const auto delta = point - transit.entry;
+        const auto depth = Dot(delta, axis);
+        const auto offset = std::abs(Dot(delta, lateral));
+        const bool own_file = unit.regiment == regiment.id;
+        if (!unit.alive || std::abs(delta.z) >= .15f || depth < -1.5f || depth > length + 1.5f ||
+            offset > half_width + 1.5f || own_file == files_blocked || UnitTeam(world, unit) != regiment.team)
+            continue;
+        const auto *owner = FindRegiment(world, unit.regiment);
+        const float radius = owner ? owner->formation.body_radius_m : .25f;
+        const float shoulder = radius + regiment.formation.body_radius_m;
+        if (depth < -shoulder || depth > length + shoulder || offset > half_width + radius ||
+            (own_file ? (depth < 0.f || depth > length || Dot(unit.slot.position - point, axis) < .3f)
+                      : (owner && owner->fortress_transit)) || !CanClearGateBlocker(world, unit, owner))
+            continue;
+        const auto found = std::ranges::find_if(world.gate_jams, [&](const GateJam &jam) {
+            return jam.segment == transit.segment && jam.unit == unit.id;
+        });
+        const GateJam observation{transit.segment, unit.id, regiment.id, transit.entry, transit.exit, point, tick, tick};
+        if (found == world.gate_jams.end())
+            world.gate_jams.push_back(observation);
+        else if (!found->cleared_tick && found->observed_tick != tick) {
+            if (tick - found->observed_tick > GateWatchInterval || Distance(point, found->position) > GateStallMovement)
+                *found = observation;
+            else {
+                found->observed_tick = tick;
+                found->waiting = regiment.id;
+                found->entry = transit.entry;
+                found->exit = transit.exit;
+            }
+        }
+    }
+}
+
+void AdvanceFortressGateWatch(World &world, const LocalMelee *contact) {
+    if (world.gate_jams.empty() || world.tick % GateWatchInterval != 0)
+        return;
+    const auto tick = world.tick + 1;
+    std::erase_if(world.gate_jams, [&](const GateJam &jam) {
+        const auto *unit = FindUnit(world, jam.unit);
+        return !unit || !unit->alive || !IsDestroyedFortressGate(world, jam.segment) ||
+            (jam.cleared_tick ? tick - jam.cleared_tick >= GateClearanceHold
+                              : tick - jam.observed_tick >= GateWatchInterval);
+    });
+    std::vector<uint32_t> cleared;
+    for (auto &jam : world.gate_jams) {
+        if (jam.cleared_tick || tick - jam.stalled_since < GateWatchInterval ||
+            tick - jam.observed_tick > GateWatchInterval / 2 || std::ranges::find(cleared, jam.segment) != cleared.end())
+            continue;
+        auto &unit = *FindUnit(world, jam.unit);
+        const auto *owner = FindRegiment(world, unit.regiment);
+        const auto *waiting = FindRegiment(world, jam.waiting);
+        if (Distance(unit.pose.position, jam.position) > GateStallMovement || !CanClearGateBlocker(world, unit, owner) ||
+            !waiting || waiting->panic || waiting->melee_engaged || waiting->units.empty() ||
+            (contact && owner && contact->InMeleeContact(*owner)))
+            continue;
+        if (!jam.marked_tick)
+            jam.marked_tick = tick;
+        const auto radius = contact ? contact->BodyRadius(unit) : owner ? owner->formation.body_radius_m : .25f;
+        if (const auto destination = GateRecoveryDestination(world, jam, unit, radius, contact)) {
+            unit.pose.position = *destination;
+            unit.bypassing = false;
+            unit.contact_travel = {};
+            jam.cleared_tick = tick;
+            cleared.push_back(jam.segment);
+        }
+    }
+}
+
 static void AdvanceFortressTransit(World &world, RegimentState &regiment, float dt, const LocalMelee *contact,
                                    std::span<const Obstacle> speed_terrain) {
     auto &transit = *regiment.fortress_transit;
@@ -2066,6 +2253,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     const auto lateral = Vec3{-axis.y, axis.x, 0.f};
     const float body_radius = regiment.formation.body_radius_m;
     const auto files = FindFortressPassageFiles(world, regiment, transit, contact);
+    if (!reserved && world.tick % GateWatchInterval == 0)
+        ObserveFortressGateJam(world, regiment, transit, files.Blocked());
     const float lane_gap = files.two_files ? files.lanes[1].offset : 0.f;
     const float holding_distance = std::max(2.f, body_radius * 4.f + .5f);
     const float headway = body_radius * 2.f + .35f;
@@ -2513,8 +2702,10 @@ void AdvanceFormations(World &w, float dt) {
     AdvanceFormations(w, dt, contact ? &*contact : nullptr);
     if (contact) {
         contact->ApplyShoves(w);
+        AdvanceFortressGateWatch(w, &*contact);
         contact->Refresh(w);
-    }
+    } else
+        AdvanceFortressGateWatch(w, nullptr);
 }
 void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     const auto controlled_circle = ControlledMagicCircleRegiment(w);
@@ -3035,7 +3226,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             const auto *figure = prepared ? &prepared->figures[figure_index] : nullptr;
             auto *u = figure ? &w.units[figure->index] : FindUnit(w, r.units[figure_index]);
             if (!u || !u->alive || u->control == ControlMode::PlayerControlled ||
-                IsTimeSuspended(w, r.id, u->id))
+                IsTimeSuspended(w, r.id, u->id) || HoldClearedGateBlocker(w, *u, r))
                 continue;
             if (u->slot_index >= r.slots.size())
                 continue;

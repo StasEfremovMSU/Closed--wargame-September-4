@@ -679,6 +679,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     std::optional<FinalGroundIndex> final_positions;
     if (contact)
         contact->ApplyShoves(w);
+    AdvanceFortressGateWatch(w, contact ? &*contact : nullptr);
     for (const auto &[id, position_before_movement] : before_fire_walls)
         ConstrainFireWallMovement(w, *FindUnit(w, id), position_before_movement);
     if (contact) {
