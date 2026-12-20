@@ -129,7 +129,7 @@ struct FMissionRosterEntry
 
     int32 CommandStaffCount() const
     {
-        if (IsSoloFigure() || IsTrollCompany())
+        if (IsSoloFigure() || IsTrollCompany() || Platform == battle::BattlePlatform::ScythedChariot)
             return 0;
         if (HasZombieNecromancer())
             return 1;

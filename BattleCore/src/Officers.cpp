@@ -1114,7 +1114,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 continue;
             }
         }
-        if (standing_position || (!commander && !active && !r.autonomous_single_figure)) {
+        const bool chariot = w.scenario.rules.regiment_tactics &&
+            FindUnit(w, r.units.front())->platform == BattlePlatform::ScythedChariot;
+        if (standing_position || (!commander && !active && !r.autonomous_single_figure && !chariot)) {
             d.regiment = r.id;
             d.point = r.pose.position;
             d.action = standing_position ? OrderType::HoldLine : OrderType::Hold;
@@ -1128,14 +1130,13 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d = Evaluate(p, traits, &attack);
         } else
             d = Evaluate(p, traits, active ? &resolved : nullptr);
-        const bool released_to_sweep = !active ? bool(commander) :
+        const bool released_to_sweep = !active || (
             resolved.type == OrderType::MoveTo && task && task->parent_task && task->authority.may_pursue &&
             task->authority.may_change_target &&
             (task->authority.initiative == command::InitiativePolicy::WithinIntent ||
-             task->authority.initiative == command::InitiativePolicy::Free);
-        if (w.scenario.rules.regiment_tactics && released_to_sweep && !standing_position &&
-            !player_order && !r.panic && !r.disordered && !flank && !positional_support &&
-            FindUnit(w, r.units.front())->platform == BattlePlatform::ScythedChariot) {
+             task->authority.initiative == command::InitiativePolicy::Free));
+        if (chariot && released_to_sweep && !standing_position &&
+            !player_order && !r.panic && !r.disordered && !flank && !positional_support) {
             // A scythed squadron attacks a footprint it can rake, even when it
             // has far fewer figures than the infantry it has sighted.
             const auto target = [&](const Contact &contact) {
@@ -1366,8 +1367,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 if (!existing_route)
                     d.path = FindFlankRoute(nav, w, r, *rear, d.target);
                 d.reason = "pegasus: fly to a rear landing";
-            } else if (enemy && IsAttacking(d.action) && w.scenario.rules.regiment_tactics &&
-                FindUnit(w, r.units.front())->platform == BattlePlatform::ScythedChariot) {
+            } else if (enemy && IsAttacking(d.action) && chariot) {
                 const bool same_target = IsAttacking(r.ai_action) && r.ai_target == d.target;
                 if (same_target && w.tick < r.decision_tick)
                     continue;

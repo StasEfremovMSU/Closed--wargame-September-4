@@ -763,6 +763,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             continue;
         const auto& Entry = ResolvedRoster[Index];
         const int32 StaffCount = Entry.CommandStaffCount();
+        const bool bChariot = Entry.Platform == battle::BattlePlatform::ScythedChariot;
         const bool bHasStandard = StaffCount == MissionCommandStaffCount;
         const int32 Count = TroopCount(Entry) + StaffCount;
         const bool bMountedRegiment = Entry.bCavalry;
@@ -798,7 +799,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             (Infantry.Mounted->ArchetypeId == TEXT("elf_cavalry") ||
              Infantry.Mounted->ArchetypeId == TEXT("elf_mounted_archers")));
         Regiment.autonomous_single_figure = Entry.IsSoloFigure();
-        Regiment.disallow_temporary_command = Entry.HasZombieNecromancer() || Regiment.autonomous_single_figure;
+        Regiment.disallow_temporary_command = Entry.HasZombieNecromancer() || Regiment.autonomous_single_figure || bChariot;
         if (Entry.InfantryProfile == TEXT("fire_dragon"))
             Regiment.initial_morale = .9f;
         Regiment.formation = MissionFormation(Entry, Terrain, Field, bLinearInfantry, Infantry);
@@ -840,9 +841,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             Unit.id = {Base + uint64(Slot) + 1};
             Unit.regiment = Regiment.id;
             Unit.pose = Regiment.pose;
-            const bool bChariotStaff = Entry.Platform == battle::BattlePlatform::ScythedChariot &&
-                Slot >= StaffStart && Slot < StaffStart + StaffCount;
-            const bool bMounted = bMountedRegiment || bChariotStaff;
+            const bool bMounted = bMountedRegiment;
             const bool bSpearman = Slot < Entry.Spearmen;
             Unit.troop = bMounted ? battle::UnitTroop::Mounted
                        : bSpearman ? battle::UnitTroop::Spearman : battle::UnitTroop::Infantry;
@@ -859,14 +858,18 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             Scenario.units.push_back(Unit);
         }
 
-        if (!StaffCount)
+        if (!StaffCount && !bChariot)
             continue;
         const uint64 StaffId = uint64(Index * MissionCommandStaffCount + 1);
         const Command::NodeId LeafId{Regiment.id.value};
-        auto& Commander = Scenario.officers.emplace_back(battle::OfficerSpec{
-            {StaffId}, {Base + uint64(StaffStart + 1)}, 2, 1.f, .7f, .6f, 12.f});
-        if (Entry.HasZombieNecromancer())
-            Commander.magic_school = battle::MagicSchool::Grave;
+        if (StaffCount)
+        {
+            auto& Commander = Scenario.officers.emplace_back(battle::OfficerSpec{
+                {StaffId}, {Base + uint64(StaffStart + 1)}, 2, 1.f, .7f, .6f, 12.f});
+            if (Entry.HasZombieNecromancer())
+                Commander.magic_school = battle::MagicSchool::Grave;
+            Setup.hierarchy.officers.push_back(CommanderProfile({StaffId}));
+        }
         if (bHasStandard)
         {
             Scenario.officers.push_back({{StaffId + 1}, {Base + uint64(StaffStart + 2)}, 3, 1.f, 0.f, 0.f, 12.f});
@@ -877,15 +880,14 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             Scenario.officers.push_back({{StaffId + 2}, {Base + uint64(StaffStart + StaffCount)}, 4, 0.f, 0.f, 1.f, 12.f});
             Setup.hierarchy.support.push_back({{StaffId + 2}, LeafId, Command::SupportDuty::Musician});
         }
-        Setup.hierarchy.officers.push_back(CommanderProfile({StaffId}));
-
         Command::CommandNode Leaf;
         Leaf.id = LeafId;
         Leaf.parent = {uint64(RegimentSlots + GroupIndex + 1)};
         Leaf.level = Command::Level::Regiment;
         Leaf.team = Regiment.team;
         Leaf.name = Regiment.name;
-        Leaf.commander = {StaffId};
+        if (StaffCount)
+            Leaf.commander = {StaffId};
         Leaf.regiment = Regiment.id;
         Setup.hierarchy.nodes.push_back(std::move(Leaf));
     }

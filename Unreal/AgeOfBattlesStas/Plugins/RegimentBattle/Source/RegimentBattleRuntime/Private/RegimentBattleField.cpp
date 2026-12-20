@@ -4464,7 +4464,8 @@ struct FRegimentBattleSession
             }
             if (Event.kind == battle::EventKind::CorpseDropped)
             {
-                if (const auto* Body = battle::FindUnit(Simulation, Event.target))
+                if (const auto* Body = battle::FindUnit(Simulation, Event.target);
+                    Body && Body->platform != battle::BattlePlatform::ScythedChariot)
                 {
                     const auto Location = WorldLocation(Body->pose.position, Origin);
                     const auto Normal = Body->pose.position.z > .15f ? FVector::UpVector : FallenGroundNormal(Location, Origin);
@@ -4615,9 +4616,11 @@ struct FRegimentBattleSession
                 if (!Target)
                     continue;
                 FVector GroundLocation = WorldLocation(Target->pose.position, Origin);
-                if (Target->time_skiff && Event.kind == battle::EventKind::Died)
+                const bool bGroundWreck = Target->platform == battle::BattlePlatform::ScythedChariot;
+                if ((Target->time_skiff || bGroundWreck) && Event.kind == battle::EventKind::Died)
                     GroundLocation.Z = TerrainZAt(GroundLocation, Origin);
-                const bool bElevated = !Target->time_skiff && Simulation.scenario.fortress && Target->pose.position.z > .15f;
+                const bool bElevated = !Target->time_skiff && !bGroundWreck &&
+                    Simulation.scenario.fortress && Target->pose.position.z > .15f;
                 const FVector GroundNormal = Event.kind != battle::EventKind::Died || bElevated
                     ? FVector::UpVector : FallenGroundNormal(GroundLocation, Origin);
                 const auto* Source = battle::FindUnit(Simulation, Event.source);
@@ -5326,10 +5329,16 @@ struct FRegimentBattleSession
             Body.Location.Z = TerrainZAt(Body.Location, Origin);
             Grounded(FantasyCreatures.Find(*Creature), Body.Location, Facing, FVector::OneVector);
         }
+        else if (Unit.platform == battle::BattlePlatform::ScythedChariot)
+        {
+            // The whole team rolls onto its side around the drawbar.
+            const FVector Drawbar = Facing.GetAxisX();
+            const double Roll = FMath::DegreesToRadians(FVector::DotProduct(Drawbar, Axis) < 0. ? -90. : 90.);
+            Grounded(Platforms.Find(Unit.platform), Body.Location, FQuat(Drawbar, Roll) * Facing, FVector::OneVector);
+        }
         else if (Unit.platform != battle::BattlePlatform::None)
         {
-            const double Angle = battle::IsElephant(Unit.platform) || Unit.platform == battle::BattlePlatform::ScythedChariot
-                ? 81.0 : 38.0;
+            const double Angle = battle::IsElephant(Unit.platform) ? 81.0 : 38.0;
             Grounded(Platforms.Find(Unit.platform), Body.Location, FQuat(Axis, FMath::DegreesToRadians(Angle)) * Facing,
                 FVector(1.0), Unit.platform == battle::BattlePlatform::FieldGun
                     ? FLinearColor(.56f, .48f, .40f) : FLinearColor::White);
@@ -5956,6 +5965,59 @@ bool FRegimentVisualRootTest::RunTest(const FString&)
     TestTrue(TEXT("Dragon eyes follow altitude and turn at a stable dragon-scale offset"),
         Eyes.Equals(FVector(0., 310., 1085.), .01));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFallenChariotTest, "RegimentBattle.Presentation.FallenChariot",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFallenChariotTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    if (!TestNotNull(TEXT("Battlefield"), Field))
+        return false;
+
+    using battle::BattlePlatform;
+    auto Session = MakeUnique<FRegimentBattleSession>(battle::World{}, false, battle::MarchField{},
+        battle::MarchTerrain::OpenField);
+    auto& Simulation = Session->Simulation;
+    auto& Chariot = Simulation.units.emplace_back();
+    Chariot.id = {1};
+    Chariot.platform = BattlePlatform::ScythedChariot;
+    Chariot.pose.position = {4.f, 2.f, 4.f};
+    Chariot.pose.yaw = .7f;
+    Chariot.alive = false;
+    Simulation.tick = 10;
+    Simulation.events = {
+        {{1}, Simulation.tick, battle::EventKind::Died, {}, Chariot.id},
+        {{2}, Simulation.tick, battle::EventKind::CorpseDropped, {}, Chariot.id, {}, 4.f},
+    };
+    auto& View = Session->Units.Add(Chariot.id.value);
+    auto& Model = Session->Platforms.Add(Chariot.platform);
+    Model.Create(*Field, BuildRegimentAncientPlatform(Chariot.platform), nullptr);
+    if (!TestNotNull(TEXT("Chariot mesh"), Model.Mesh.Get()))
+        return false;
+
+    const FVector Origin(2100., -3200., 135.);
+    Session->RecordCombatEvents(*World, Origin, Origin, false);
+    if (!TestTrue(TEXT("The death event records a wreck"), View.Death.IsSet()))
+        return false;
+    TestFalse(TEXT("The wreck has no airborne fall animation"), Session->WallFalls.Contains(Chariot.id.value));
+    Session->AddFallenProxy(*Field, nullptr, 0, 0, View, Origin);
+    const auto& Wrecks = Session->FallenProxies[0].GetBodies();
+    if (!TestEqual(TEXT("One chariot wreck is rendered"), Wrecks.Num(), 1))
+        return false;
+    const auto& Wreck = Wrecks.First();
+    const auto& Pose = Wreck.Pieces[0].Pose;
+    const auto At = Origin + FVector(400., 200., 0.);
+    TestTrue(TEXT("The wreck sits on the field at the casualty location"), Wreck.Location.Equals(At));
+    const FBox Bounds = Model.Mesh->GetBounds().GetBox().TransformBy(Pose);
+    TestTrue(TEXT("The wreck's lower edge touches the ground"), FMath::IsNearlyEqual(Bounds.Min.Z, At.Z + 2.));
+    TestTrue(TEXT("The drawbar lies along the field"), FMath::IsNearlyZero(Pose.GetUnitAxis(EAxis::X).Z));
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldCardPresentationTest, "RegimentBattle.Presentation.FieldCardAnchor",

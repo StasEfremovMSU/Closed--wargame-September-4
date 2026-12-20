@@ -411,6 +411,24 @@ TEST_CASE("combat.ancient_scythed_chariot_needs_room_and_clear_ground_to_charge"
     CHECK_FALSE(Impact(rough));
 }
 
+TEST_CASE("combat.ancient_chariot_can_charge_without_a_separate_commander") {
+    auto scenario = PlatformDuel(BattlePlatform::ScythedChariot);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.rules.adaptive_battle = scenario.rules.sustained_melee = true;
+    scenario.regiments[0].formation = {1, 6.4f, 2.45f};
+    scenario.regiments[0].speed = 7.3f;
+    scenario.units[0].speed = 7.3f;
+    auto world = MakeWorld(scenario);
+    REQUIRE(world.officers.empty());
+
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    const auto *chariots = FindRegiment(world, {1});
+    REQUIRE(chariots);
+    CHECK(chariots->ai_action == OrderType::Attack);
+    CHECK(chariots->ai_target == RegimentId{2});
+}
+
 TEST_CASE("combat.ancient_chariot_runs_along_the_flank_and_sweeps_edge_files") {
     auto scenario = test::Duel(12);
     scenario.rules.regiment_tactics = scenario.rules.local_melee = true;

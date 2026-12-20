@@ -110,9 +110,6 @@ bool FRegimentAncientBattleTest::RunTest(const FString& Parameters)
                 {
                     ++StaffCount;
                     TestFalse(TEXT("Command staff in platform detachments keep ordinary weapons"), Unit.archer);
-                    if (Platforms[Index] == BattlePlatform::ScythedChariot)
-                        TestEqual(TEXT("Chariot commanders and support ride horses"),
-                            Unit.troop, battle::UnitTroop::Mounted);
                     continue;
                 }
                 ++EngineCount;
@@ -126,15 +123,23 @@ bool FRegimentAncientBattleTest::RunTest(const FString& Parameters)
                 }
             }
             TestEqual(TEXT("Scaling preserves each specialist count"), EngineCount, 2);
-            if (Platforms[Index] == BattlePlatform::ScythedChariot)
+            const bool bChariot = Platforms[Index] == BattlePlatform::ScythedChariot;
+            if (bChariot)
             {
                 const auto Regiment = std::ranges::find(Scenario.regiments, RegimentId, &battle::RegimentSpec::id);
                 TestTrue(TEXT("Chariot teams leave clearance between ranks"),
                     Regiment != Scenario.regiments.end() && Regiment->formation.spacing_m >= 6.4f);
+                const auto& Hierarchy = Scenario.command_setup->hierarchy;
+                const auto Leaf = std::ranges::find(Hierarchy.nodes, RegimentId, &battle::command::CommandNode::regiment);
+                TestTrue(TEXT("The chariot formation belongs to its group without a separate commander"),
+                    Leaf != Hierarchy.nodes.end() && Leaf->parent && !Leaf->commander);
+                TestFalse(TEXT("The chariot formation has no support assignments"),
+                    std::ranges::any_of(Hierarchy.support, [&](const auto& Assignment)
+                    { return Assignment.command.value == RegimentId.value; }));
             }
             const bool bArtillery = battle::IsSiegeEngine(Platforms[Index]);
-            TestEqual(TEXT("Artillery retains its commander and musician, and other platforms retain all three"),
-                StaffCount, bArtillery ? 2 : MissionCommandStaffCount);
+            const int32 ExpectedStaff = bChariot ? 0 : bArtillery ? 2 : MissionCommandStaffCount;
+            TestEqual(TEXT("Each platform has its own command staff complement"), StaffCount, ExpectedStaff);
             if (bArtillery)
             {
                 using namespace battle::command;
