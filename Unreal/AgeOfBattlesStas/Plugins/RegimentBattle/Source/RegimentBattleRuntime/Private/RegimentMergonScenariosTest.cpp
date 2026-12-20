@@ -14,6 +14,7 @@
 #include <algorithm>
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Simulation.h"
 #include "battle/Terrain.h"
@@ -221,13 +222,14 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
             TestFalse(TEXT("The eastern wall blocks access from the field to the lower east court"), Cross(56, 22, 46, 22));
             TestFalse(TEXT("The lower western wall blocks access between the southern towers"), Cross(33, 19.5f, 44, 19.5f));
             TestFalse(TEXT("The southern wall joins the small and composite towers"), Cross(43, 41, 43, 32));
-            TestTrue(TEXT("All Legion companies deploy outside the five-metre corridors and west of the bridge"),
-                Algo::CountIf(Deployed, [](const auto* Regiment)
-                {
-                    return Regiment->team == 1 && Regiment->pose.position.x < 12.f;
-                }) == 10);
+            TestEqual(TEXT("Both armies retain ten deployed companies"), Deployed.Num(), 20);
             for (int32 Team = 0; Team < 2; ++Team)
             {
+                TestEqual(TEXT("All ten companies on this side deploy west of the bridge"),
+                    int32(Algo::CountIf(Deployed, [Team](const auto* Regiment)
+                    {
+                        return Regiment->team == Team && Regiment->pose.position.x < 12.f;
+                    })), 10);
                 const auto* Regiment = battle::FindRegiment(World,
                     {uint64(MissionRosterIndex(Team, 2) + 1)});
                 if (TestNotNull(TEXT("Both flanks retain a deployed line company"), Regiment))
@@ -286,6 +288,61 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
         TestTrue(Preset.Name + TEXT(" awards victory to the infantry that reaches the actual objective"),
             World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
     }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGoldenLionGateTraversalTest, "RegimentBattle.Mergon.GateTraversal", Flags)
+
+bool FRegimentGoldenLionGateTraversalTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    battle::World World;
+    if (!LoadWorld(*this, GoldenLion, Preset, World))
+        return false;
+
+    const auto HeroId = MissionIndividualId(0, 0);
+    const auto* Hero = battle::FindUnit(World, HeroId);
+    if (!TestNotNull(TEXT("The battle fields the playable Lion"), Hero) ||
+        !TestTrue(TEXT("The player can take control of the Lion"), battle::ApplyControlCommand(World,
+            {.kind = battle::CommandKind::AcquireControl, .unit = HeroId}) == battle::Status::Ok))
+        return false;
+
+    const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    constexpr float StepSeconds = float(FRegimentBattlePlayback::StepSeconds);
+    const auto WalkTo = [&](battle::Vec3 Destination)
+    {
+        battle::Command Move;
+        Move.kind = battle::CommandKind::MoveControlledUnit;
+        Move.unit = HeroId;
+        // Use the time step and movement command from battle input, without advancing enemy AI.
+        for (int32 Step = 0; Step < 1000; ++Step)
+        {
+            const auto From = Hero->pose.position;
+            const auto Delta = Destination - From;
+            const float Distance = battle::Length(Delta);
+            if (Distance < .04f)
+                return true;
+            const float Speed = FMath::Min(2.f, Distance / StepSeconds);
+            Move.velocity = Delta * (Speed / Distance);
+            if (battle::ApplyControlCommand(World, Move) != battle::Status::Ok)
+                return false;
+            battle::AdvanceControlled(World, StepSeconds, nullptr, &Navigation);
+            if (battle::Length(Hero->pose.position - From) < .001f)
+                return false;
+        }
+        return false;
+    };
+    if (!TestTrue(TEXT("The Lion can leave his authored start and cross the western bridge and gate"),
+            WalkTo({9.f, 0.f, 0.f}) && WalkTo({33.f, 0.f, 0.f})))
+        return false;
+    if (!TestTrue(TEXT("The Lion can enter the upper courtyard through the western staircase and inner arch"),
+            WalkTo({33.f, 5.25f, 0.f}) && WalkTo({45.5f, 5.25f, 0.f})))
+        return false;
+    if (!TestTrue(TEXT("The Lion can cross the river on the southern stairs and leave by the lower gate"),
+            WalkTo({45.5f, 22.f, 0.f}) && WalkTo({42.5f, 22.f, 0.f}) &&
+            WalkTo({42.5f, 30.5f, 0.f}) && WalkTo({32.f, 30.5f, 0.f})))
+        return false;
+    TestTrue(TEXT("The Lion can enter again through the lower gate"), WalkTo({42.5f, 30.5f, 0.f}));
     return !HasAnyErrors();
 }
 
