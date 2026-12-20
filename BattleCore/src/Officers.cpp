@@ -1134,7 +1134,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         // of a fight using head counts, or chase a routed remnant past fresh troops.
         const bool demon_advance = !w.scenario.fortress && !standing_position && !player_order &&
             !r.panic && !flank && !positional_support && (!active ||
-                (resolved.priority == 0 && IsHolding(resolved.type))) && IsBansrotRegiment(w, r);
+                (resolved.priority == 0 && (IsHolding(resolved.type) || resolved.type == OrderType::MoveTo) &&
+                 (!task || (task->staff_directive == command::StaffDirective::None &&
+                            !task->supersede_player_orders_through)))) && IsBansrotRegiment(w, r);
         if (demon_advance) {
             const auto target = std::ranges::find_if(p.enemies, [&](const Contact &contact) {
                 const auto *enemy = FindRegiment(w, contact.id);
