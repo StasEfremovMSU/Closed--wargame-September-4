@@ -82,6 +82,12 @@ bool FBansrotEncounterTest::RunTest(const FString&)
             for (const auto& Regiment : World.regiments)
                 if (Regiment.panic)
                     ++Routed[Regiment.team];
+            if (Ticks > 120 && I % 1200 == 119)
+                for (const auto& R : World.regiments)
+                    UE_LOG(LogTemp, Display, TEXT("BanTrace %d %d %d %.1f %.1f act=%d order=%d priority=%d melee=%d fear=%d route=%d"),
+                        I + 1, R.team, int32(R.id.value), R.pose.position.x, R.pose.position.y, int32(R.ai_action),
+                        R.order ? int32(R.order->type) : -1, R.order ? int32(R.order->priority) : -1,
+                        int32(R.melee_engaged), int32(R.panic), int32(R.route.size()));
             UE_LOG(LogTemp, Display, TEXT("Bansrot tick %d alive %d/%d panic %d/%d outcome %d winner %d"),
                 I + 1, Alive[0], Alive[1], Routed[0], Routed[1], int32(World.outcome), World.winner_team);
         }
