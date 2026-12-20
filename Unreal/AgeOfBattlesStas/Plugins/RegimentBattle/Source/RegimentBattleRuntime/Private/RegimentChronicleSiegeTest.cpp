@@ -485,6 +485,27 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         std::vector<FStartingFootman> Footmen;
         int32 Bows = 0;
         std::optional<float> AdvanceAt600;
+        Tick FirstMoveOrder = 0;
+        Tick FirstMeter = 0;
+        Tick FirstTenMeters = 0;
+        Tick FirstFailure = 0;
+        OrderId LastFailedOrder{};
+        int32 FailedOrders = 0;
+        Tick FirstShot = 0;
+        Tick LastShot = 0;
+        int32 Shots = 0;
+        FString FirstRejection;
+        FString EquipmentOwner;
+        FString QueueOwner;
+        Tick FirstFiringPost = 0;
+        Tick FirstLaneStall = 0;
+        float PeakLaneStall = 0.f;
+        float MinAdvance = 0.f;
+        float MaxAdvance = 0.f;
+        Vec3 Previous{};
+        Tick FirstStall = 0;
+        std::optional<Order> StallOrder;
+        FString StallSweep;
         bool AssignedEquipment = false;
         bool EquipmentQueue = false;
         bool Entered = false;
@@ -513,7 +534,12 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         if (InsideOuterCurtain(Start) ||
             FMath::Min(GroundDistance(Start, NearestEquipment), GroundDistance(Start, NearestGate)) < 25.f)
             continue;
-        FRearCompany Company{Regiment.id, Start, NearestEquipment, NearestGate, {}};
+        FRearCompany Company{};
+        Company.Id = Regiment.id;
+        Company.Start = Start;
+        Company.Equipment = NearestEquipment;
+        Company.Gate = NearestGate;
+        Company.Previous = Start;
         for (const auto Id : Regiment.units)
         {
             const auto* Unit = FindUnit(World, Id);
@@ -548,6 +574,48 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         return FMath::Max(GroundDistance(Company.Start, Company.Equipment) - GroundDistance(Position, Company.Equipment),
             GroundDistance(Company.Start, Company.Gate) - GroundDistance(Position, Company.Gate));
     };
+    FRegimentMissionProgress Mission(Preset, World);
+    auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    const auto Sweep = [&](const RegimentState& Regiment)
+    {
+        Pose Goal = Regiment.pose;
+        const TCHAR* Source = TEXT("+20mX");
+        if (Regiment.waypoint < Regiment.route.size())
+        {
+            Goal = Regiment.route[Regiment.waypoint];
+            Source = TEXT("waypoint");
+        }
+        else if (Regiment.order && !IsHolding(Regiment.order->type))
+        {
+            Goal = {Regiment.order->point, Regiment.order->facing.value_or(Regiment.pose.yaw)};
+            Source = TEXT("order");
+        }
+        if (GroundDistance(Regiment.pose.position, Goal.position) <= 1.f)
+        {
+            Goal = Regiment.pose;
+            Goal.position = Goal.position + Vec3{20.f, 0.f, 0.f};
+            Source = TEXT("+20mX");
+        }
+        const auto Size = Footprint(Regiment);
+        const auto Delta = Goal.position - Regiment.pose.position;
+        FString Allies;
+        for (const auto& Other : World.regiments)
+        {
+            const auto Offset = Other.pose.position - Regiment.pose.position;
+            if (Other.id == Regiment.id || Other.team != Regiment.team || Other.units.empty() ||
+                FlightSeparates(Regiment, Other) || Offset.x * Delta.x + Offset.y * Delta.y <= 0.f)
+                continue;
+            const auto OtherSize = Footprint(Other);
+            const float Fraction = SweepLimit(Regiment.pose, Goal, Size, Other.pose, OtherSize);
+            if (Fraction < .99999f || RectanglesOverlap(Goal, Size, Other.pose, OtherSize))
+                Allies += FString::Printf(TEXT("%s%llu@%.2f"), Allies.IsEmpty() ? TEXT("") : TEXT(","),
+                    Other.id.value, Fraction);
+        }
+        return FString::Printf(TEXT("%s=(%.1f,%.1f) allies=%s grid=%s endpointTerrain=%s"),
+            Source, Goal.position.x, Goal.position.y, Allies.IsEmpty() ? TEXT("-") : *Allies,
+            Navigation.CanTraverse(Regiment.pose, Goal, Size) ? TEXT("clear") : TEXT("blocked"),
+            FormationTerrainFits(World, Goal, Size) ? TEXT("clear") : TEXT("blocked"));
+    };
     const auto SampleMovement = [&]()
     {
         std::vector<Vec3> Breaches;
@@ -558,8 +626,37 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         for (auto& Company : RearCompanies)
         {
             const auto* Regiment = FindRegiment(World, Company.Id);
-            if (Regiment && World.tick == 600)
-                Company.AdvanceAt600 = Advance(Company, Regiment->pose.position);
+            if (Regiment)
+            {
+                const auto Point = Regiment->pose.position;
+                const float Closure = Advance(Company, Point);
+                const float Moved = GroundDistance(Company.Start, Point);
+                Company.MinAdvance = FMath::Min(Company.MinAdvance, Closure);
+                Company.MaxAdvance = FMath::Max(Company.MaxAdvance, Closure);
+                if (World.tick == 600)
+                    Company.AdvanceAt600 = Closure;
+                if (!Company.FirstMeter && Moved >= 1.f)
+                    Company.FirstMeter = World.tick;
+                if (!Company.FirstTenMeters && Moved >= 10.f)
+                    Company.FirstTenMeters = World.tick;
+                if (!Company.FirstFiringPost && Regiment->siege_firing_post)
+                    Company.FirstFiringPost = World.tick;
+                if (Regiment->march_lane)
+                {
+                    Company.PeakLaneStall = FMath::Max(Company.PeakLaneStall, Regiment->march_lane->stalled_seconds);
+                    if (!Company.FirstLaneStall && Regiment->march_lane->stalled_seconds >= MarchLane::StallSeconds)
+                        Company.FirstLaneStall = World.tick;
+                }
+                if (!Company.FirstStall && World.tick >= 100 &&
+                    (Company.FirstMeter || Company.FirstMoveOrder || World.tick >= 200) &&
+                    GroundDistance(Company.Previous, Point) < .2f)
+                {
+                    Company.FirstStall = World.tick;
+                    Company.StallOrder = Regiment->order;
+                    Company.StallSweep = Sweep(*Regiment);
+                }
+                Company.Previous = Point;
+            }
             if (Regiment && !Company.AssignedEquipment)
             {
                 Company.AssignedEquipment = AssignedToSiegeTower(World, *Regiment) ||
@@ -567,6 +664,18 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
                     {
                         return Device.crew_regiment == Company.Id;
                     });
+                if (Company.AssignedEquipment)
+                {
+                    for (size_t Index = 0; Index < World.siege_equipment.size(); ++Index)
+                        if (const auto& Device = World.siege_equipment[Index]; Device.crew_regiment == Company.Id)
+                            Company.EquipmentOwner += FString::Printf(TEXT("%s#%d/phase%d@%llu "),
+                                Device.kind == SiegeEquipmentKind::Ladder ? TEXT("ladder") : TEXT("ram"),
+                                int32(Index + 1), int32(Device.phase), World.tick);
+                    for (size_t Index = 0; Index < World.siege_towers.size(); ++Index)
+                        if (const auto& Tower = World.siege_towers[Index]; Tower.regiment == Company.Id)
+                            Company.EquipmentOwner += FString::Printf(TEXT("tower#%d/phase%d@%llu "),
+                                int32(Index + 1), int32(Tower.phase), World.tick);
+                }
             }
             if (Regiment && !Company.EquipmentQueue && Regiment->order &&
                 Regiment->order->priority == PlayerOrderPriority - 2 && Regiment->order->facing &&
@@ -583,14 +692,17 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
                     return FMath::Abs(Offset.z) < .25f && FMath::Min(FMath::Abs(Back), FMath::Abs(Back - Size.depth_m - 2.f)) <= 2.f &&
                         FMath::Min(Side, FMath::Abs(Side - Size.width_m - .7f)) <= 2.f;
                 };
-                Company.EquipmentQueue = std::ranges::any_of(World.siege_equipment, [&](const SiegeEquipmentState& Device)
-                {
-                    return Device.phase != SiegeEquipmentPhase::Emplaced && Device.phase != SiegeEquipmentPhase::Withdrawing &&
-                        MatchesQueue(Device.pose);
-                }) || std::ranges::any_of(World.siege_towers, [&](const SiegeTowerState& Tower)
-                {
-                    return Tower.phase != SiegeTowerPhase::Destroyed && MatchesQueue(Tower.pose);
-                });
+                for (size_t Index = 0; Index < World.siege_equipment.size(); ++Index)
+                    if (const auto& Device = World.siege_equipment[Index]; Device.phase != SiegeEquipmentPhase::Emplaced &&
+                        Device.phase != SiegeEquipmentPhase::Withdrawing && MatchesQueue(Device.pose))
+                        Company.QueueOwner += FString::Printf(TEXT("%s#%d/crew%llu@%llu "),
+                            Device.kind == SiegeEquipmentKind::Ladder ? TEXT("ladder") : TEXT("ram"),
+                            int32(Index + 1), Device.crew_regiment.value, World.tick);
+                for (size_t Index = 0; Index < World.siege_towers.size(); ++Index)
+                    if (const auto& Tower = World.siege_towers[Index]; Tower.phase != SiegeTowerPhase::Destroyed && MatchesQueue(Tower.pose))
+                        Company.QueueOwner += FString::Printf(TEXT("tower#%d/crew%llu@%llu "),
+                            int32(Index + 1), Tower.regiment.value, World.tick);
+                Company.EquipmentQueue = !Company.QueueOwner.IsEmpty();
             }
             if (Company.Entered)
                 continue;
@@ -681,8 +793,9 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         }
     };
 
-    FRegimentMissionProgress Mission(Preset, World);
-    auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    TMap<uint64, size_t> RearIndex;
+    for (size_t Index = 0; Index < RearCompanies.size(); ++Index)
+        RearIndex.Add(RearCompanies[Index].Id.value, Index);
     for (constexpr Tick Deadline = 1800; World.tick < Deadline && World.outcome == BattleOutcome::Running;)
     {
         const auto ObstacleCount = World.scenario.obstacles.size();
@@ -694,6 +807,41 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             return false;
         }
         Mission.Update(World);
+        for (auto& Company : RearCompanies)
+        {
+            const auto* Regiment = FindRegiment(World, Company.Id);
+            if (!Regiment || !Regiment->order)
+                continue;
+            const auto& Order = *Regiment->order;
+            if (!Company.FirstMoveOrder && Order.type == OrderType::MoveTo)
+                Company.FirstMoveOrder = World.tick;
+            if (Order.status == OrderStatus::Failed && (!Company.FailedOrders || Company.LastFailedOrder != Order.id))
+            {
+                if (!Company.FirstFailure)
+                    Company.FirstFailure = World.tick;
+                Company.LastFailedOrder = Order.id;
+                ++Company.FailedOrders;
+            }
+        }
+        for (const auto& Event : World.events)
+        {
+            if (Event.kind != EventKind::CommandRejected && (Event.kind != EventKind::AttackLaunched || !Event.projectile))
+                continue;
+            const auto* Index = RearIndex.Find(Event.regiment.value);
+            if (!Index)
+                continue;
+            auto& Company = RearCompanies[*Index];
+            if (Event.kind == EventKind::CommandRejected)
+            {
+                if (Company.FirstRejection.IsEmpty())
+                    Company.FirstRejection = FString::Printf(TEXT("%s@%llu"), UTF8_TO_TCHAR(Event.reason.c_str()), World.tick);
+                continue;
+            }
+            if (!Company.FirstShot)
+                Company.FirstShot = World.tick;
+            Company.LastShot = World.tick;
+            ++Company.Shots;
+        }
         if (ObstacleCount != World.scenario.obstacles.size() ||
             std::ranges::any_of(World.events, [](const auto& Event) { return Event.kind == EventKind::SiegeBreached; }))
             Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
@@ -756,6 +904,7 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
     const TCHAR* const OrderStatuses[] = {TEXT("pending"), TEXT("active"), TEXT("done"), TEXT("failed"), TEXT("cancelled")};
     int32 Advanced = 0, Lateral = 0, Anchored = 0;
     AddInfo(TEXT("Daykan rear diagnostics: advance is signed closure of the formation anchor toward its initial nearest equipment or gate, whichever improved most, at tick 600/end. Queue marks a sampled staging goal matching equipment geometry."));
+    AddInfo(TEXT("Daykan stall details: first stall is the first 20-tick sample with <0.2 m anchor motion after mobilization (or tick 200 without mobilization). Sweep tests allied footprints ahead; @0 means immediate intersection. Zero tick means unobserved."));
     for (const auto& Company : RearCompanies)
     {
         const auto* Regiment = FindRegiment(World, Company.Id);
@@ -783,6 +932,19 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             int32(Regiment->waypoint), int32(Regiment->route.size()), Regiment->march_lane ? TEXT("+lane") : TEXT(""),
             Regiment->fortress_transit ? TEXT("+transit") : TEXT(""), Company.AssignedEquipment ? TEXT("assigned") : TEXT("-"),
             Company.EquipmentQueue ? TEXT("+queue") : TEXT("")));
+        const auto* Lane = Regiment->march_lane ? &*Regiment->march_lane : nullptr;
+        AddInfo(FString::Printf(
+            TEXT("Rear %llu trace release=%llu moveOrder=%llu moved1m/10m=%llu/%llu closureMin/Max=%.1f/%.1f firstStall=%llu/%s/%s/%d firstSweep=[%s] finalSweep=[%s] failures=%d(first=%llu) rejection=[%s] lane=%.2fs/attempt%d/yield%llu peak=%.2fs firstLaneStall=%llu post=%llu shots=%d(%llu..%llu) owner=[%s] queue=[%s]"),
+            Company.Id.value, Regiment->siege_assault_release.value_or(0), Company.FirstMoveOrder, Company.FirstMeter,
+            Company.FirstTenMeters, Company.MinAdvance, Company.MaxAdvance, Company.FirstStall,
+            Company.StallOrder ? OrderTypes[int(Company.StallOrder->type)] : TEXT("none"),
+            Company.StallOrder ? OrderStatuses[int(Company.StallOrder->status)] : TEXT("-"),
+            Company.StallOrder ? Company.StallOrder->priority : 0, *Company.StallSweep, *Sweep(*Regiment),
+            Company.FailedOrders, Company.FirstFailure, *Company.FirstRejection,
+            Lane ? Lane->stalled_seconds : 0.f, Lane ? int32(Lane->recovery_attempts) : 0,
+            Lane ? Lane->yield_to.value : uint64(0), Company.PeakLaneStall, Company.FirstLaneStall,
+            Company.FirstFiringPost, Company.Shots, Company.FirstShot, Company.LastShot,
+            *Company.EquipmentOwner, *Company.QueueOwner));
     }
     AddInfo(FString::Printf(TEXT("Daykan rear outcome: %d advanced, %d moved sideways or away, %d stayed anchored"),
         Advanced, Lateral, Anchored));
