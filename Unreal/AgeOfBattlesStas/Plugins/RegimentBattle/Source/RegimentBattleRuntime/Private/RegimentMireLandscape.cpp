@@ -96,7 +96,7 @@ private:
     UE::Geometry::FDynamicMesh3& Mesh;
 };
 
-void GrowSedge(FMireMesh& Mesh, FRandomStream& Random, FVector Root, double Scale, bool bCattail)
+void GrowSedge(FMireMesh& Mesh, FRandomStream& Random, FVector Root, double Scale, double Clearance, bool bCattail)
 {
     const int32 Tone = 2 * Random.RandRange(0, 2);
     const int32 LeafCount = Random.RandRange(4, 6);
@@ -105,9 +105,11 @@ void GrowSedge(FMireMesh& Mesh, FRandomStream& Random, FVector Root, double Scal
         const double Angle = Random.FRandRange(-UE_PI, UE_PI);
         const FVector2D Direction(FMath::Cos(Angle), FMath::Sin(Angle));
         const double Length = Random.FRandRange(34.f, 77.f) * Scale;
-        Mesh.Leaf(Root + FVector(Direction * 4. * Scale, 0.),
-            Length * Direction + FVector2D(4., -12.) * Scale,
-            Random.FRandRange(43.f, 101.f) * Scale, Random.FRandRange(2.2f, 5.3f) * Scale, Tone);
+        const FVector2D Reach = Length * Direction + FVector2D(4., -12.) * Scale;
+        const double Height = Random.FRandRange(43.f, 101.f) * Scale;
+        const double Width = Random.FRandRange(2.2f, 5.3f) * Scale;
+        const double Fit = FMath::Min(1., (Clearance - 4. * Scale) / (Reach.Size() + Width));
+        Mesh.Leaf(Root + FVector(Direction * 4. * Scale, 0.), Reach * Fit, Height, Width * Fit, Tone);
     }
     if (!bCattail)
         return;
@@ -267,9 +269,16 @@ double ExteriorHeight(FVector2D P, double Distance, double RimHeight)
 {
     const double Sills = 108. * WetPattern(P) + 30. * Noise(P, 890., {-4.1, 2.7});
     const double Broad = Noise(P, 32800., {3.7, 5.8}) + .27 * Noise(P, 11800., {19.1, -4.5});
-    const double Distant = FMath::SmoothStep(16000., 89000., Distance);
+    const double Angle = FMath::Atan2(P.Y, P.X);
+    const double NearFold = 31200. + 6500. * FMath::Sin(3. * Angle) + 3600. * FMath::Cos(6. * Angle);
+    const double FarFold = 83400. + 10700. * FMath::Cos(2. * Angle + .71);
+    const double NearRidge = (1480. + 730. * FMath::Cos(5. * Angle + .82)) *
+        FMath::Exp(-FMath::Square((Distance - NearFold) / 14100.));
+    const double FarRidge = (2190. + 1070. * Broad + 620. * FMath::Sin(6. * Angle)) *
+        FMath::Exp(-FMath::Square((Distance - FarFold) / 28100.));
     return RimHeight * (1. - FMath::SmoothStep(0., 850., Distance)) +
-        FMath::SmoothStep(0., 1750., Distance) * Sills + Distant * (510. + 1680. * Broad);
+        FMath::SmoothStep(0., 1750., Distance) * Sills * (1. - FMath::SmoothStep(13000., 30000., Distance)) +
+        FMath::SmoothStep(9400., 28000., Distance) * (NearRidge + FarRidge);
 }
 
 FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::span<const battle::Obstacle> Areas,
@@ -280,9 +289,13 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
     FMireMesh Sedge(Details.Sedge), DistantSedge(Details.DistantSedge), Deadwood(Details.Deadwood), Pools(Details.Pools);
     const FDynamicMeshAABBTree3 PlayableTree(&Ground, true);
     const FDynamicMeshAABBTree3 ExteriorTree(Exterior, Exterior != nullptr);
-    const FBox2D Citadel(Cm * FVector2D(Fort.Bounds.Min) - FVector2D(116.),
-        Cm * FVector2D(Fort.Bounds.Max) + FVector2D(116.));
-    TArray<FBox2D> Clearances;
+    // Model the two stepped envelopes separately. The bridge projects well beyond the western wall.
+    const double LowerCourt = Cm * Fort.LowerGate.Y - 770.;
+    const FVector2D East = Cm * FVector2D(Fort.Bounds.Max) + FVector2D(115.);
+    TArray<FBox2D, TInlineAllocator<8>> Clearances;
+    Clearances.Emplace(FVector2D(Cm * Fort.WestGatehouse.X - 215., Cm * Fort.Bounds.Min.Y - 110.),
+        FVector2D(East.X, LowerCourt));
+    Clearances.Emplace(FVector2D(Cm * Fort.LowerGate.X - 550., LowerCourt), East);
     for (const auto& Area : Areas)
         if (Area.feature == battle::TerrainFeature::Bridge || Area.feature == battle::TerrainFeature::Road)
             Clearances.Add(AreaBounds(Area));
@@ -290,13 +303,14 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
     {
         return FMath::Max(FMath::Abs(P.X) - HalfExtent.X, FMath::Abs(P.Y) - HalfExtent.Y);
     };
-    const auto Clear = [&](FVector2D P, double Margin)
+    const auto ClearanceAt = [&](FVector2D P)
     {
-        return EdgeDistance(Citadel, P) > Margin && !Clearances.ContainsByPredicate([&](const FBox2D& Block)
-        {
-            return EdgeDistance(Block, P) < Margin;
-        });
+        double Clearance = TNumericLimits<double>::Max();
+        for (const FBox2D& Block : Clearances)
+            Clearance = FMath::Min(Clearance, EdgeDistance(Block, P));
+        return Clearance;
     };
+    const auto Clear = [&](FVector2D P, double Margin) { return ClearanceAt(P) > Margin; };
     const auto GroundAt = [&](FVector2D P) -> TOptional<double>
     {
         const bool bOutside = Beyond(P) > 0.;
@@ -321,14 +335,16 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
             const double A = Random.FRandRange(-UE_PI, UE_PI);
             const FVector2D Radial(FMath::Cos(A), FMath::Sin(A));
             const FVector2D P = Site + Spread * Radial * FMath::Sqrt(Random.FRand());
-            if (!Clear(P, 72.))
+            const double Clearance = ClearanceAt(P);
+            if (Clearance <= 72.)
                 continue;
             const auto GroundZ = GroundAt(P);
             if (!GroundZ || *GroundZ < -125.)
                 continue;
             const double Stem = Scale * Random.FRandRange(.69f, 1.23f);
             auto& Layer = Beyond(P) > 1350. ? DistantSedge : Sedge;
-            GrowSedge(Layer, Random, FVector(P, *GroundZ - 1.5), Stem, bCattails && Random.FRand() < .28f);
+            GrowSedge(Layer, Random, FVector(P, *GroundZ - 1.5), Stem, Clearance - 28.,
+                bCattails && Random.FRand() < .28f);
         }
     };
     const auto Pool = [&](FVector2D P, FVector2D Radii, double Rotation)
@@ -385,6 +401,14 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
         Patch(Site + FVector2D(-140., 235.), {235., 127.}, 47, 1.38, true);
         Patch(Site + FVector2D(260., -115.), {161., 108.}, 24, 1.19, true);
     }
+
+    // Continuous belts of reeds lead the eye along each side of the two cleared approaches.
+    for (const FVector2D P : {FVector2D(-1720., 3570.), FVector2D(-970., 3710.), FVector2D(-370., 3360.),
+        FVector2D(290., 3850.), FVector2D(710., 3440.), FVector2D(1180., 3540.), FVector2D(1740., 3520.),
+        FVector2D(2210., 3390.), FVector2D(2580., 3540.), FVector2D(1040., 2640.), FVector2D(1830., 2730.),
+        FVector2D(2860., 2750.), FVector2D(-1280., 510.), FVector2D(-740., -460.), FVector2D(-490., 490.),
+        FVector2D(210., 430.), FVector2D(605., -490.)})
+        Patch(P, {232., 123.}, 45, 1.25, true);
 
     for (double Y = -HalfExtent.Y + 390.; Y < HalfExtent.Y; Y += 485.)
         for (double X = -HalfExtent.X + 215.; X < HalfExtent.X; X += 505.)

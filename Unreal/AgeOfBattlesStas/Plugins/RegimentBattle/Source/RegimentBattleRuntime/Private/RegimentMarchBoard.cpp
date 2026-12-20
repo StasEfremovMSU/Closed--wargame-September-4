@@ -1393,6 +1393,7 @@ UE::Geometry::FDynamicMesh3 MakeThermopylaeOutcrops(const battle::TerrainHill& H
 struct FBoardSurfaceMaterials
 {
     UMaterialInterface* Ground = nullptr;
+    UMaterialInterface* DistantGround = nullptr;
     UMaterialInterface* Soil = nullptr;
     UMaterialInterface* River = nullptr;
     UMaterialInterface* Ice = nullptr;
@@ -1418,8 +1419,10 @@ UMaterialInterface* PaintedShapeMaterial(EBoardColor Color, const FBoardSurfaceM
     switch (Color)
     {
     case B::Meadow: case B::Lawn: case B::DryGrass: case B::Plain:
-    case B::Snow: case B::ShelteredSnow: case B::DistantGrass: case B::DistantField:
+    case B::Snow: case B::ShelteredSnow:
         return Paint.Ground;
+    case B::DistantGrass: case B::DistantField:
+        return Paint.DistantGround ? Paint.DistantGround : Paint.Ground;
     case B::Ice:
         return Paint.Ice;
     case B::WallStone:
@@ -3069,6 +3072,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (Terrain == T::Peipus && !bSurveyLake && Point.Y > HalfExtent.Y && Point.Y < HalfExtent.Y + 4500.0 &&
             FMath::Abs(Point.X) < HalfExtent.X + 4200.0)
             return EBoardColor::Ice;
+        if (Fort && Distance > 15300. + 2600. * FMath::PerlinNoise2D(Point / 4700.))
+            return EBoardColor::DistantField;
         if (bSurveyGround)
             return EBoardColor::Meadow;
         if (Distance < 3100.0)
@@ -3990,15 +3995,15 @@ struct FRegimentDaylight
         bool bMire = false)
     {
         static constexpr FRegimentSkyProfile StormSunset{
-            {.076f, .035f, .038f}, {.34f, .145f, .069f}, {.027f, .016f, .018f}, {.31f, .133f, .067f},
-            {.80f, .34f, .085f}, {.235f, .99f, .30f, .59f}, -14.f, 4800.f, 0.f, 4.2f, .96f, 3.2f, .14f};
+            {.016f, .006f, .008f}, {.094f, .035f, .017f}, {.007f, .004f, .005f}, {.087f, .032f, .019f},
+            {.33f, .115f, .027f}, {.235f, .99f, .30f, .59f}, -20.f, 4650.f, 0.f, 4.1f, 1.19f, 4.5f, .12f};
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
         const bool bValleyMist = Terrain == battle::MarchTerrain::Hydaspes ||
             Terrain == battle::MarchTerrain::Sekigahara ||
             Terrain == battle::MarchTerrain::Nagashino || Terrain == battle::MarchTerrain::Mikatagahara;
         const auto& SkyProfile = bMire ? StormSunset : SkyProfileFor(Terrain);
-        const double SunYaw = bMire ? 127. : OriginalSunRotation.Yaw + SkyProfile.SunYawOffset;
+        const double SunYaw = bMire ? -11. : OriginalSunRotation.Yaw + SkyProfile.SunYawOffset;
         const FRotator LightingAngle(SkyProfile.SunPitch, SunYaw, 0.);
         const bool bPalaepaphos = Terrain == battle::MarchTerrain::Palaepaphos;
         const bool bVistaDry = bDry || Terrain == battle::MarchTerrain::Poltava ||
@@ -4006,7 +4011,7 @@ struct FRegimentDaylight
         const bool bVistaCold = bCold || Terrain == battle::MarchTerrain::Austerlitz;
         if (bPalaepaphos || bMire)
         {
-            const FRotator FillAngle(bMire ? -36. : -50., bMire ? -35. : LightingAngle.Yaw + 141., 0.);
+            const FRotator FillAngle(bMire ? -39. : -50., bMire ? -66. : LightingAngle.Yaw + 141., 0.);
             if (!ProfileFill.IsValid())
                 if (AActor* Owner = BoardOwner.Get())
                 {
@@ -4026,8 +4031,8 @@ struct FRegimentDaylight
             {
                 auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
                 Light->SetWorldRotation(FillAngle);
-                Light->SetLightColor(bMire ? FLinearColor(.82f, .87f, .96f) : FLinearColor(.74f, .84f, 1.f));
-                Light->SetIntensity(bMire ? 2.75f : 1.75f);
+                Light->SetLightColor(bMire ? FLinearColor(1., .86f, .72f) : FLinearColor(.74f, .84f, 1.f));
+                Light->SetIntensity(bMire ? 1.03f : 1.75f);
             }
         }
         else
@@ -4068,7 +4073,8 @@ struct FRegimentDaylight
                         MireDomeMaterial.Reset(UMaterialInstanceDynamic::Create(MireSky, Dome));
                 auto* Material = bMire && MireDomeMaterial.IsValid() ? MireDomeMaterial.Get() : StockDomeMaterial.Get();
                 Dome->SetMaterial(0, Material);
-                const FVector Sun = -LightingAngle.Vector();
+                // The bright cloud opening sits toward the horizon while the direct light rakes the walls.
+                const FVector Sun = bMire ? -FRotator(-10., 127., 0.).Vector() : -LightingAngle.Vector();
                 Material->SetVectorParameterValue(TEXT("SunDirection"), {float(Sun.X), float(Sun.Y), float(Sun.Z), 1.f});
                 Material->SetVectorParameterValue(TEXT("Zenith"), SkyProfile.Zenith);
                 Material->SetVectorParameterValue(TEXT("Horizon"), SkyProfile.Horizon);
@@ -4090,10 +4096,10 @@ struct FRegimentDaylight
             if (bMire)
             {
                 Component->SetFogHeightFalloff(.24f);
-                Component->SetFogInscatteringColor(FLinearColor(.22f, .093f, .052f));
-                Component->SetStartDistance(9900.f);
-                Component->SetFogMaxOpacity(.39f);
-                Component->SetFogDensity(.022f);
+                Component->SetFogInscatteringColor(FLinearColor(.049f, .021f, .014f));
+                Component->SetStartDistance(11100.f);
+                Component->SetFogMaxOpacity(.49f);
+                Component->SetFogDensity(.021f);
             }
             else if (bStockVistas)
             {
@@ -5031,21 +5037,29 @@ struct FRegimentMarchBoard::FScene
             }
             else if (IsRiverColor(Color) && RingSite == S::SoLeyl)
                 BaseColor = LinearColor(0x454F39);
-            if (bMire && IsRiverColor(Color))
-                BaseColor = RegimentMireLandscape::IronWater;
+            if (bMire)
+            {
+                if (IsRiverColor(Color))
+                    BaseColor = RegimentMireLandscape::IronWater;
+                else if (Color == EBoardColor::DistantField)
+                    BaseColor = LinearColor(0x60412F);
+                else if (Color == EBoardColor::RockSeam || Color == EBoardColor::Scree)
+                    BaseColor = LinearColor(0x6B5947);
+            }
             Material->SetVectorParameterValue(TEXT("Color"), BaseColor);
             Material->SetScalarParameterValue(TEXT("Roughness"), .89f);
             if (IsGroundColor(Color))
             {
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
-                const FLinearColor Soil = bMergonWoodland && Color == EBoardColor::Meadow ?
-                    LinearColor(0x646A4F) : EarthTone(Color, Choice, BaseColor);
+                const FLinearColor Soil = bMire && Color == EBoardColor::DistantField ? LinearColor(0x513124) :
+                    bMire && (Color == EBoardColor::RockSeam || Color == EBoardColor::Scree) ? LinearColor(0x46392D) :
+                    bMergonWoodland && Color == EBoardColor::Meadow ? LinearColor(0x646A4F) : EarthTone(Color, Choice, BaseColor);
                 Material->SetVectorParameterValue(TEXT("EarthTone"), Soil);
                 const bool bNarvaEarthwork = Choice == battle::MarchTerrain::Narva &&
                     (Color == EBoardColor::BankTurf || Color == EBoardColor::EarthBank || Color == EBoardColor::Ditch);
                 const bool bPoltavaEarthwork = Choice == battle::MarchTerrain::Poltava &&
                     (Color == EBoardColor::BankTurf || Color == EBoardColor::EarthBank || Color == EBoardColor::Ditch);
-                const float Pattern = bPoltavaEarthwork ? .0047f : bNarvaEarthwork ? .0017f
+                const float Pattern = bMire && Color == EBoardColor::DistantField ? .0012f : bPoltavaEarthwork ? .0047f : bNarvaEarthwork ? .0017f
                     : Choice == battle::MarchTerrain::SinenaBridge && Color == EBoardColor::Bank ? .0041f
                     : Color == EBoardColor::Dust || Color == EBoardColor::Rut ? .0080f
                     : Choice == battle::MarchTerrain::Borodino
@@ -5636,6 +5650,7 @@ struct FRegimentMarchBoard::FScene
                 auto River = MergonFortress->BuildRiver(Ground);
                 PlacePaintedTerrain(&Ground);
                 FBoardSurfaceMaterials Paint;
+                Paint.DistantGround = Colors[int32(B::DistantField)].Get();
                 if (auto* Base = LoadObject<UMaterialInterface>(nullptr,
                     TEXT("/Game/Battle/Materials/Terrain/M_RegimentMappedGround.M_RegimentMappedGround")))
                 {
@@ -5654,8 +5669,8 @@ struct FRegimentMarchBoard::FScene
                         Material->SetTextureParameterValue(TEXT("DetailTile"), RegimentMireLandscape::BuildMudDetail());
                         Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 232.f);
                         Material->SetScalarParameterValue(TEXT("DetailStrength"), 1.18f);
-                        Material->SetScalarParameterValue(TEXT("Roughness"), .76f);
-                        Material->SetScalarParameterValue(TEXT("Specular"), .29f);
+                        Material->SetScalarParameterValue(TEXT("Roughness"), .91f);
+                        Material->SetScalarParameterValue(TEXT("Specular"), .045f);
                         Paint.Ground = Material;
                     }
                 }
@@ -5703,7 +5718,19 @@ struct FRegimentMarchBoard::FScene
                 AddSurface(*Root, Terrain, MergonFortress->BuildMasonry(), StoneMaterials, false, {}, Ashlar);
                 for (const auto& Mesh : Terrain.Meshes)
                     if (auto* Component = Mesh.Get())
+                    {
                         RegimentMireStone::Apply(*Component, BoardOrigin);
+                        if (const auto* Asset = Component->GetStaticMesh().Get())
+                        {
+                            const FName Rock = Asset->GetFName();
+                            if (Rock == TEXT("CliffLedge") || Rock == TEXT("CliffCorner") || Rock == TEXT("FieldBoulder") ||
+                                Rock == TEXT("ShaleChips") || Rock == TEXT("FieldFlints"))
+                            {
+                                if (auto* Stone = Colors[int32(B::RockSeam)].Get())
+                                    Component->SetMaterial(0, Stone);
+                            }
+                        }
+                    }
                 for (const auto& Surface : Terrain.Surfaces)
                     if (auto* Component = Surface.Get())
                         RegimentMireStone::Apply(*Component, BoardOrigin);

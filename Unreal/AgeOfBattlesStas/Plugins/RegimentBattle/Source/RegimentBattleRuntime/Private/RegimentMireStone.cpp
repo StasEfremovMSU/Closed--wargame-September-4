@@ -10,15 +10,16 @@ struct FMireStoneVariant
 {
     FName StockPackage;
     const TCHAR* Replacement;
+    float Tone;
 };
 
 const FMireStoneVariant Variants[] = {
     {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar"),
-        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireStone.M_RegimentMireStone")},
+        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireStone.M_RegimentMireStone"), .34f},
     {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortLimestone"),
-        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMireLimestone.MI_RegimentMireLimestone")},
+        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMireLimestone.MI_RegimentMireLimestone"), .44f},
     {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving"),
-        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMirePaving.MI_RegimentMirePaving")},
+        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMirePaving.MI_RegimentMirePaving"), .46f},
 };
 }
 
@@ -45,6 +46,7 @@ void RegimentMireStone::Apply(UPrimitiveComponent& Component, const FVector& Boa
                     Override = UMaterialInstanceDynamic::Create(Parent, &Component);
                     Override->SetVectorParameterValue(TEXT("BoardOrigin"),
                         FLinearColor(BoardOrigin.X, BoardOrigin.Y, BoardOrigin.Z));
+                    Override->SetScalarParameterValue(TEXT("StoneTone"), Variants[Variant].Tone);
                 }
             }
 
