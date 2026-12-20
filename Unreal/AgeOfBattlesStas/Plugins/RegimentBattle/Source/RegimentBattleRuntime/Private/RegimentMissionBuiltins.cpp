@@ -457,7 +457,7 @@ FMissionPreset BansrotPreset(const FRegimentEraDefinition& Era)
             }
             Entry.FormationFiles = bKnights ? 12 : 16;
             Place(Preset, MissionRosterIndex(0, Row * 5 + File), Entry.Clamped(),
-                -36.f - Row * 24.f, (File - 2) * 32.f, File < 2 ? 1 : File == 2 ? 2 : 3);
+                -30.f - Row * 24.f, (File - 2) * 32.f, File < 2 ? 1 : File == 2 ? 2 : 3);
         }
 
     const TCHAR* Profiles[] = {TEXT("bansrot_chain"), TEXT("bansrot_sword"), TEXT("bansrot_flail")};
@@ -465,12 +465,12 @@ FMissionPreset BansrotPreset(const FRegimentEraDefinition& Era)
     {
         FMissionRosterEntry Entry(27, 0);
         Entry.InfantryProfile = Profiles[File];
-        Place(Preset, MissionRosterIndex(1, File), Entry.Clamped(), File == 1 ? 39.f : 45.f,
+        Place(Preset, MissionRosterIndex(1, File), Entry.Clamped(), File == 1 ? 21.f : 26.f,
             (File - 1) * 24.f, File + 1);
     }
     auto& Monster = Preset.Individuals[1][0];
     Monster.Kind = EMissionIndividualKind::BansrotMarshal;
-    Monster.StartX = 25.f;
+    Monster.StartX = 10.f;
     Monster.StartY = 0.f;
     return Preset;
 }
