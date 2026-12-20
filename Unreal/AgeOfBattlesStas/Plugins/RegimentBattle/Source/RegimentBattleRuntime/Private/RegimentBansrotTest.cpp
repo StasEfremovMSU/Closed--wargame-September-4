@@ -33,6 +33,7 @@ bool FBansrotEncounterTest::RunTest(const FString&)
     if (!TestTrue(TEXT("Battle can start"), bool(Created)))
         return false;
     auto& World = Created.value;
+    TMap<int32, Vec3> Homes;
     int32 Humans = 0, Companies = 0;
     for (const auto& Regiment : World.regiments)
     {
@@ -44,6 +45,7 @@ bool FBansrotEncounterTest::RunTest(const FString&)
             continue;
         }
         ++Companies;
+        Homes.Add(int32(Regiment.id.value), Regiment.pose.position);
         TestEqual(TEXT("Thirty demons per company"), int32(Regiment.units.size()), 30);
         TestTrue(TEXT("Demon company uses avalanche"), Regiment.formation.shape == FormationShape::Avalanche);
         for (auto Id : Regiment.units)
@@ -72,7 +74,12 @@ bool FBansrotEncounterTest::RunTest(const FString&)
         if (!Step(World, {}, {}, Navigation))
             return false;
         if (I == 119)
+        {
             TestTrue(TEXT("Marshal advances independently"), Distance(FindUnit(World, Id)->pose.position, Start) > 1.f);
+            for (const auto& R : World.regiments)
+                if (const auto* Home = Homes.Find(int32(R.id.value)))
+                    TestTrue(TEXT("Demon company advances despite the numerical disadvantage"), Distance(R.pose.position, *Home) > 2.f);
+        }
         if (I % 400 == 119 || I + 1 == Ticks || World.outcome != BattleOutcome::Running)
         {
             int32 Alive[2]{}, Routed[2]{};
@@ -82,12 +89,6 @@ bool FBansrotEncounterTest::RunTest(const FString&)
             for (const auto& Regiment : World.regiments)
                 if (Regiment.panic)
                     ++Routed[Regiment.team];
-            if (Ticks > 120 && I % 1200 == 119)
-                for (const auto& R : World.regiments)
-                    UE_LOG(LogTemp, Display, TEXT("BanTrace %d %d %d %.1f %.1f act=%d order=%d priority=%d melee=%d fear=%d route=%d"),
-                        I + 1, R.team, int32(R.id.value), R.pose.position.x, R.pose.position.y, int32(R.ai_action),
-                        R.order ? int32(R.order->type) : -1, R.order ? int32(R.order->priority) : -1,
-                        int32(R.melee_engaged), int32(R.panic), int32(R.route.size()));
             UE_LOG(LogTemp, Display, TEXT("Bansrot tick %d alive %d/%d panic %d/%d outcome %d winner %d"),
                 I + 1, Alive[0], Alive[1], Routed[0], Routed[1], int32(World.outcome), World.winner_team);
         }
