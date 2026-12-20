@@ -2112,7 +2112,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
     const auto court_gate = !fort.castle_town ? FortressOuterGateSegment(world) : 0;
     const auto gate_point = gate_open ? std::optional{SiegeSegmentAimPoint(world, court_gate ? court_gate : gate)} : std::nullopt;
     // On a small assault the devices can commit every company. Keep the
-    // companies on the gate axis in reserve as soon as the first door is open.
+    // gate escort in reserve from the outset so it reaches the second door intact.
     const bool reserve_gate_company = court_gate &&
         std::ranges::count_if(world.scenario.regiments, [&](const RegimentSpec &company) {
             return IsSiegeAttacker(world, company.team);

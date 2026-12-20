@@ -370,24 +370,10 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     bool bHeavyRamStruck = false;
     bool bLightRamStruck = false;
     bool bBatterySupportedAfterOuterBreach = false;
-    const auto TraceGate = [&] {
-        if (World.tick % 250 != 0) return;
-        for (const auto& R : World.regiments) {
-            if (R.team != 1 || R.wall_detachment) continue;
-            const auto Ground = std::ranges::count_if(R.units, [&](auto Id) {
-                const auto* U = FindUnit(World, Id);
-                return U && U->alive && U->pose.position.z < .25f && !U->archer;
-            });
-            AddInfo(FString::Printf(TEXT("GateTrace %llu %llu n=%d/%d x=%.1f y=%.1f transit=%d order=%d priority=%d"),
-                World.tick, R.id.value, int32(Ground), int32(R.units.size()), R.pose.position.x, R.pose.position.y,
-                int32(bool(R.fortress_transit)), R.order ? int32(R.order->type) : -1, R.order ? int32(R.order->priority) : 0));
-        }
-    };
     for (int32 TickIndex = 0; TickIndex < 3600 &&
         (SiegeSegmentIntact(World, GateId) || (bFullGarrison && !bBatteryHitWall)); ++TickIndex)
     {
         const auto ObstacleCount = World.scenario.obstacles.size();
-        TraceGate();
         if (!TestTrue(TEXT("The ordinary siege simulation advances"), bool(Step(World, {}, {}, Grid))))
             return false;
         if (World.scenario.obstacles.size() != ObstacleCount)
@@ -476,7 +462,6 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     for (int32 TickIndex = 0; TickIndex < AssaultTicks && World.outcome == BattleOutcome::Running; ++TickIndex)
     {
         const auto ObstacleCount = World.scenario.obstacles.size();
-        TraceGate();
         if (!TestTrue(TEXT("Simulation advances after the breach"), bool(Step(World, {}, {}, Grid))))
             return false;
         if (World.scenario.obstacles.size() != ObstacleCount)
