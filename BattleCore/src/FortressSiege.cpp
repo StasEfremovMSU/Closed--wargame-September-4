@@ -718,26 +718,41 @@ void StageRegiment(World &world, const RegimentState &regiment, Vec3 target, flo
     SubmitOrder(world, order);
 }
 
+bool SiegePostFree(const World &world, const RegimentState &regiment, Pose post, RegimentId departing = {});
+
 void StageFootRegiment(World &world, const NavigationService &nav, const RegimentState &regiment,
-                       const Approach &side, Pose preferred, bool short_range) {
+                       const Approach &side, Pose preferred, bool short_range, bool check_bow_route = false) {
+    constexpr Tick RetryTicks = 40;
+    if (check_bow_route && ((world.tick > 1 && world.tick % RetryTicks != regiment.id.value % RetryTicks) ||
+        (LiveOrder(regiment, SiegeStagePriority) && regiment.order->type == OrderType::MoveTo &&
+         regiment.waypoint < regiment.route.size() && !StalledSiegeStage(regiment))))
+        return;
     preferred.position = ClearFortressRamApproach(world, nav, regiment, preferred);
     const auto size = Footprint(regiment);
-    if (FormationTerrainFits(world, preferred, size)) {
+    const auto fit = [&](Pose post) {
+        return check_bow_route ? SiegePostFree(world, regiment, post) : FormationTerrainFits(world, post, size);
+    };
+    const auto direct = [&](Pose post) {
+        return !check_bow_route || post == regiment.pose ||
+            FindFormationRoute(FlatNavigationService{}, world, regiment, post).status == Status::Ok;
+    };
+    if (fit(preferred) && direct(preferred)) {
         StageRegiment(world, regiment, preferred.position, preferred.yaw);
         return;
     }
 
-    constexpr Tick RetryTicks = 40;
     std::optional<Vec3> waiting_post;
     if (regiment.order && regiment.order->priority == SiegeStagePriority &&
         regiment.order->status <= OrderStatus::Completed &&
-        FormationTerrainFits(world, {regiment.order->point, preferred.yaw}, size)) {
+        fit({regiment.order->point, preferred.yaw})) {
         const auto cleared = ClearFortressRamApproach(world, nav, regiment, {regiment.order->point, preferred.yaw});
-        StageRegiment(world, regiment, cleared, preferred.yaw);
-        // A short-range company can close again when a forward post opens.
-        if (!short_range || regiment.order->type != OrderType::HoldLine)
-            return;
-        waiting_post = cleared;
+        if (direct({cleared, preferred.yaw})) {
+            StageRegiment(world, regiment, cleared, preferred.yaw);
+            // A short-range company can close again when a forward post opens.
+            if (!short_range || regiment.order->type != OrderType::HoldLine)
+                return;
+            waiting_post = cleared;
+        }
     }
     if (world.tick % RetryTicks != regiment.id.value % RetryTicks)
         return;
@@ -765,7 +780,7 @@ void StageFootRegiment(World &world, const NavigationService &nav, const Regimen
         const float retreat = retreats[index / offsets.size()];
         const float offset = offsets[index % offsets.size()];
         Pose post{preferred.position - side.inward * retreat + side.lateral * offset, preferred.yaw};
-        if (!FormationTerrainFits(world, post, size))
+        if (!fit(post))
             continue;
         post.position = ClearFortressRamApproach(world, nav, regiment, post);
         if ((waiting_post && Dot(post.position - *waiting_post, side.inward) < .5f) ||
@@ -1307,7 +1322,6 @@ bool SectorOrder(const RegimentState &company) {
         !company.order->player_direct && company.order->status <= OrderStatus::Completed;
 }
 
-bool SiegePostFree(const World &world, const RegimentState &regiment, Pose post, RegimentId departing = {});
 
 void ReinforceSector(World &world, const NavigationService &nav, std::set<RegimentId> &protected_regiments) {
     const auto &fort = *world.scenario.fortress;
@@ -2905,7 +2919,8 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
                                          -.5f * size.depth_m - gap);
             const auto post = Vec3{outer.x, outer.y, fort.center.z} + outer_side.inward * depth +
                 outer_side.lateral * (ready ? 0.f : outer_lane);
-            StageFootRegiment(world, nav, regiment, outer_side, {post, outer_side.yaw}, bow_range > 0.f);
+            StageFootRegiment(world, nav, regiment, outer_side, {post, outer_side.yaw}, bow_range > 0.f,
+                              fort.castle_town && bow_range > 0.f);
             continue;
         }
         if (bow_range > 0.f && !entering)
@@ -2956,7 +2971,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             const auto post = side.Position(fort, -depth, lane);
             if (regiment.speed <= 0.f)
                 continue;
-            StageFootRegiment(world, nav, regiment, side, {post, side.yaw}, true);
+            StageFootRegiment(world, nav, regiment, side, {post, side.yaw}, true, fort.castle_town);
             continue;
         }
         if (regiment.loose_skirmish) {
