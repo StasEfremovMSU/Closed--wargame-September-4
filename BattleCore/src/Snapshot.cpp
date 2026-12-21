@@ -72,6 +72,8 @@ Result<World> Restore(const Snapshot &s) {
             jam.cleared_tick < jam.marked_tick || jam.cleared_tick > sample_tick)))
             return bad("invalid gate blockage observation");
     }
+    if (!ValidateFortressClimbs(w))
+        return bad("invalid fortress climb observation");
     if (!ValidateFortressEquipment(w))
         return bad("invalid siege equipment state");
     if (w.units.size() != w.scenario.units.size() ||
@@ -1507,6 +1509,23 @@ uint64_t StateHash(const World &w) {
             h.n(jam.observed_tick);
             h.n(jam.marked_tick);
             h.n(jam.cleared_tick);
+        }
+    }
+    if (!w.fortress_climbs.empty()) {
+        h.text("fortress climbs");
+        h.n(w.fortress_climbs.size());
+        for (const auto &climb : w.fortress_climbs) {
+            h.n(climb.unit.value);
+            h.n(climb.departure);
+            h.n(climb.queued_tick);
+            h.n(climb.requested_tick);
+            h.n(climb.observed_tick);
+            h.n(climb.stalled_ticks);
+            h.vec(climb.sample);
+            h.n(climb.underway);
+            h.n(climb.landing.has_value());
+            if (climb.landing)
+                h.vec(*climb.landing);
         }
     }
     if (!w.siege_equipment.empty()) {

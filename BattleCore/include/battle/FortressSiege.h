@@ -46,6 +46,13 @@ struct SiegeGateRoofManning {
     size_t capacity;
 };
 std::vector<SiegeGateRoofManning> SiegeGateRoofManningDebug(const World &);
+struct SiegeClimbJam {
+    UnitId unit;
+    Vec3 from, landing;
+    Tick stalled_ticks;
+    bool going_up;
+};
+std::vector<SiegeClimbJam> SiegeClimbJamsDebug(const World &);
 // Ground values range from 0 to 100. Only terrain samples have nonzero spacing.
 // Rampart values are ranks, with 1 the highest priority.
 std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &, SiegePotentialLayer);

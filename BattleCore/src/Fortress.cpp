@@ -78,7 +78,10 @@ bool FortressBodies::Occupied(const UnitState &unit, Vec3 point, float margin) c
 }
 
 float FortressBodies::MoveLimit(const UnitState &unit, Vec3 to, float margin) const {
-    const auto from = unit.pose.position;
+    return MoveLimit(unit, unit.pose.position, to, margin);
+}
+
+float FortressBodies::MoveLimit(const UnitState &unit, Vec3 from, Vec3 to, float margin) const {
     const auto travel = to - from;
     const float length_squared = Dot(travel, travel);
     if (length_squared == 0.f)
@@ -527,6 +530,9 @@ constexpr float NoRoute = std::numeric_limits<float>::max();
 constexpr float EndpointTolerance = .002f;
 constexpr float LadderLandingRise = 1.5f;
 constexpr float LadderLandingWidth = 1.05f;
+constexpr Tick ClimbWatchInterval = 40;
+constexpr Tick ClimbRecoveryInterval = 2 * ClimbWatchInterval;
+constexpr float ClimbProgress = .12f;
 constexpr float LegacyLadderRecoveryReachM = 1.5f;
 
 bool ShareFortressDeck(const World &world, Vec3 from, Vec3 to) {
@@ -584,6 +590,7 @@ struct DeckDestination {
     std::optional<Vec3> ground_anchor{}, ground_onward{};
     bool reserved_landing{};
     const UnitState *enemy{};
+    std::optional<size_t> climb_entry{};
 };
 
 struct LandingClaim {
@@ -1181,8 +1188,10 @@ public:
             // cost to avoid turning the soldier around on every other rung.
             for (const size_t end : {2 * i, 2 * i + 1}) {
                 const float distance = Distance(from, ends_[end]) + route[end].distance;
-                if (distance < best.distance)
+                if (distance < best.distance) {
                     best = {ends_[end], distance, true, route[end].point};
+                    best.climb_entry = end ^ 1;
+                }
             }
             return best;
         }
@@ -1215,7 +1224,7 @@ public:
                 best = route[i];
                 cost = candidate;
                 if (best.climbing) {
-                    if (!descent)
+                    if (!descent || !OnGround(links_[i / 2].lower))
                         best.departure = i;
                     if (links_[i / 2].roof_lip) {
                         best.point = (*links_[i / 2].roof_lip)[i % 2];
@@ -1507,6 +1516,9 @@ public:
 
     DeckDestination ReserveClimb(const FortressBodies &bodies, const UnitState &unit, float radius,
                                  DeckDestination goal) const {
+        const auto entry = goal.departure ? goal.departure : goal.climb_entry;
+        if (entry && !OnGround(links_[*entry / 2].lower))
+            return goal;
         if (!fort_.castle_town || !goal.climbing)
             return goal;
         const auto from = unit.pose.position;
@@ -1577,6 +1589,9 @@ public:
         }
         return {};
     }
+
+    bool MoveClimb(World &, FortressBodies &, UnitState &, DeckDestination, float radius, float dt,
+                   const LocalMelee *) const;
 
 private:
     bool CanAimAt(const UnitState &shooter, const UnitState &enemy, FireDiscipline discipline,
@@ -1789,8 +1804,11 @@ private:
         }
         const auto onward = next == path.size() - 1 ? std::optional{route[upper].point} :
                             next == 0 ? std::optional{route[lower].point} : std::nullopt;
-        return DeckDestination{path[next], go_up ? ascend : descend, true, onward, true,
-                               next == 0 ? std::optional{path[1] - path[0]} : std::nullopt};
+        DeckDestination destination{path[next], go_up ? ascend : descend, true, onward, true,
+                                    next == 0 ? std::optional{path[1] - path[0]} : std::nullopt};
+        if (link.connected)
+            destination.climb_entry = go_up ? lower : upper;
+        return destination;
     }
 
     std::optional<DeckDestination> RecoverOldRoofClimb(Vec3 from, const DeckLink &link) const {
@@ -2178,6 +2196,284 @@ void MoveCourtyardFile(World &world, FortressBodies &bodies, UnitState &unit, De
         RecordWallAscent(world, unit);
 }
 
+bool ClimbMagicAllowsMovement(const World &world, const UnitState &unit) {
+    return world.magic_effects.empty() || (!IsInTimeCorridor(world, unit.regiment) &&
+        MagicMovementMultiplier(world, unit.regiment, unit.id) > 0.f &&
+        MagicMovementMultiplier(world, unit.regiment) > 0.f);
+}
+
+bool CanRepositionClimbUnit(const World &world, const UnitState &unit) {
+    const auto *owner = FindRegiment(world, unit.regiment);
+    return unit.alive && unit.control == ControlMode::FormationControlled && unit.id != world.controlled &&
+        unit.speed > 0.f && !unit.time_skiff && !unit.jump_started_tick && unit.platform == BattlePlatform::None &&
+        unit.troop != UnitTroop::Mounted && EffectiveMonsterKind(unit) == MonsterKind::None &&
+        !IsSiegeEquipmentCrew(world, unit.id) &&
+        (!owner || (!FortressAssaultOrdersOverride(world, *owner) &&
+            (!owner->order || !(owner->order->player_direct || owner->order->priority >= PlayerOrderPriority) ||
+                (owner->order->expiry_tick && world.tick >= owner->order->expiry_tick)))) &&
+        ClimbMagicAllowsMovement(world, unit) && unit.melee_threat_until <= world.tick && !unit.kneeling_fire_tick &&
+        std::ranges::none_of(world.attacks, [&](const PendingAttack &attack) {
+            return !attack.projectile && (attack.source == unit.id || attack.target == unit.id);
+        });
+}
+
+bool ClimbSweepClear(const World &world, const FortressBodies &bodies, const UnitState &unit,
+                     float radius, Vec3 from, Vec3 to) {
+    const FormationFootprint footprint{2.f * radius, 2.f * radius};
+    return bodies.MoveLimit(unit, from, to) >= .999f &&
+        (world.magic_effects.empty() ||
+         FireWallMovementLimit(world, {from, unit.pose.yaw}, {to, unit.pose.yaw}, footprint) >= 1.f);
+}
+
+struct LadderTravel {
+    std::array<Vec3, 4> points{};
+    size_t count{};
+
+    LadderTravel(const DeckLink &link, bool up, Vec3 landing)
+        : points(link.roof_lip ? link.RoofPath() : std::array<Vec3, 4>{link.lower, link.upper}),
+          count(link.roof_lip ? 4 : 2) {
+        if (!up)
+            std::reverse(points.begin(), points.begin() + count);
+        points[count - 1] = landing;
+    }
+
+    size_t Next(Vec3 from) const {
+        size_t nearest = 1;
+        float error = NoRoute;
+        for (size_t i = 1; i < count; ++i) {
+            const auto leg = points[i] - points[i - 1];
+            const float length_squared = Dot(leg, leg);
+            if (length_squared <= .000001f)
+                continue;
+            const float t = std::clamp(Dot(from - points[i - 1], leg) / length_squared, 0.f, 1.f);
+            const float offset = Distance(from, points[i - 1] + leg * t);
+            if (offset < error) {
+                nearest = i;
+                error = offset;
+            }
+        }
+        if (nearest + 1 < count && Distance(from, points[nearest]) <= .001f)
+            ++nearest;
+        return nearest;
+    }
+};
+
+template<class Consider>
+void ClimbLandingCandidates(Vec3 mouth, float radius, float width, Consider consider) {
+    consider(mouth);
+    const auto spacing = std::max(.52f, 2.f * radius + .035f);
+    for (float distance : {std::min(spacing, width), width}) {
+        for (unsigned i = 0; i < 8; ++i)
+            consider(mouth + Forward(float(i) * (Pi / 4.f)) * distance);
+        if (spacing >= width)
+            break;
+    }
+}
+
+bool ClimbLandingFree(const World &world, const FortressBodies &bodies, const UnitState &unit,
+                      float radius, Vec3 mouth, Vec3 seat) {
+    return ShareFortressDeck(world, mouth, seat) && !bodies.Occupied(unit, seat) &&
+        std::ranges::none_of(world.fortress_climbs, [&](const FortressClimb &other) {
+            return other.unit != unit.id && other.landing &&
+                Distance(*other.landing, seat) < radius + bodies.Radius(*FindUnit(world, other.unit));
+        });
+}
+
+std::optional<Vec3> FindClimbLanding(const World &world, const FortressBodies &bodies, const UnitState &unit,
+                                      float radius, const DeckLink &link, bool up, std::optional<Vec3> onward) {
+    const auto mouth = up ? link.upper : link.lower;
+    std::optional<Vec3> best;
+    float best_cost = NoRoute;
+    const LadderTravel rail(link, up, mouth);
+    ClimbLandingCandidates(mouth, radius, LadderLandingWidth, [&](Vec3 seat) {
+        if (!up && link.roof_lip && Dot(seat - mouth, link.roof_lip->front() - mouth) > EndpointTolerance)
+            return;
+        const float cost = Distance(mouth, seat) + (onward ? Distance(seat, *onward) : 0.f);
+        if (cost < best_cost && ClimbLandingFree(world, bodies, unit, radius, mouth, seat) &&
+            ClimbSweepClear(world, bodies, unit, radius, rail.points[rail.count - 2], seat)) {
+            best = seat;
+            best_cost = cost;
+        }
+    });
+    return best;
+}
+
+void ClearIdleClimbBlocker(World &world, FortressBodies &bodies, const UnitState &climber,
+                          Vec3 mouth, float radius, float dt) {
+    const UnitState *blocker = nullptr;
+    auto nearest = std::pair{NoRoute, UnitId{}};
+    for (const auto *other : bodies.Nearby(mouth, radius + bodies.MaxRadius() + LadderLandingWidth)) {
+        const float distance = Distance(mouth, other->pose.position);
+        if (other == &climber || distance > radius + bodies.Radius(*other) + LadderLandingWidth ||
+            std::pair{distance, other->id} >= nearest || UnitTeam(world, *other) != UnitTeam(world, climber) ||
+            !ShareFortressDeck(world, mouth, other->pose.position) || !CanRepositionClimbUnit(world, *other) ||
+            Length(other->desired_velocity) > ClimbProgress ||
+            std::ranges::find(world.fortress_climbs, other->id, &FortressClimb::unit) != world.fortress_climbs.end())
+            continue;
+        blocker = other;
+        nearest = {distance, other->id};
+    }
+    if (!blocker)
+        return;
+    auto &unit = *FindUnit(world, blocker->id);
+    const auto from = unit.pose.position;
+    const auto body = bodies.Radius(unit);
+    const float clearance = radius + body + LadderLandingWidth;
+    float best_distance = NoRoute;
+    Vec3 destination = from;
+    ClimbLandingCandidates(mouth, body, clearance + .35f, [&](Vec3 seat) {
+        const float travel = Distance(from, seat);
+        if (travel < best_distance && Distance(seat, mouth) >= clearance &&
+            ClimbLandingFree(world, bodies, unit, body, mouth, seat) &&
+            ShareFortressDeck(world, from, seat) && ClimbSweepClear(world, bodies, unit, body, from, seat)) {
+            destination = seat;
+            best_distance = travel;
+        }
+    });
+    if (best_distance != NoRoute)
+        bodies.Move(unit, from + (destination - from) * std::min(1.f, unit.speed * dt / best_distance));
+}
+
+std::optional<Vec3> RecoverStalledClimber(const World &world, const FortressBodies &bodies, const UnitState &unit,
+                                         float radius, const DeckLink &link, bool on_ladder) {
+    const auto from = unit.pose.position;
+    std::optional<Vec3> best;
+    float best_distance = NoRoute;
+    for (const bool up : {false, true}) {
+        const auto mouth = up ? link.upper : link.lower;
+        const bool same_deck = ShareFortressDeck(world, from, mouth);
+        if (!on_ladder && !same_deck)
+            continue;
+        ClimbLandingCandidates(mouth, radius, 2.f * LadderLandingWidth, [&](Vec3 seat) {
+            if ((!up && link.roof_lip && Dot(seat - mouth, link.roof_lip->front() - mouth) > EndpointTolerance) ||
+                Distance(from, seat) <= ClimbProgress || !ClimbLandingFree(world, bodies, unit, radius, mouth, seat))
+                return;
+            float distance = 0.f;
+            if (same_deck) {
+                if (!ShareFortressDeck(world, from, seat) ||
+                    !ClimbSweepClear(world, bodies, unit, radius, from, seat))
+                    return;
+                distance = Distance(from, seat);
+            } else {
+                // Follow the authored rungs and lip in either direction before
+                // stepping onto the deck. A straight shortcut can cross masonry.
+                const LadderTravel path(link, up, mouth);
+                Vec3 previous = from;
+                for (size_t i = path.Next(from); i < path.count; ++i) {
+                    if (!ClimbSweepClear(world, bodies, unit, radius, previous, path.points[i]))
+                        return;
+                    distance += Distance(previous, path.points[i]);
+                    previous = path.points[i];
+                }
+                if (!ClimbSweepClear(world, bodies, unit, radius, previous, seat))
+                    return;
+                distance += Distance(previous, seat);
+            }
+            if (distance < best_distance) {
+                best_distance = distance;
+                best = seat;
+            }
+        });
+    }
+    return best;
+}
+
+bool DeckRoutes::MoveClimb(World &world, FortressBodies &bodies, UnitState &unit, DeckDestination goal,
+                           float radius, float dt, const LocalMelee *contact) const {
+    auto &queue = world.fortress_climbs;
+    auto found = std::ranges::lower_bound(queue, unit.id, {}, &FortressClimb::unit);
+    const bool registered = found != queue.end() && found->unit == unit.id;
+    const auto from = unit.pose.position;
+    auto request = goal.departure ? goal.departure : goal.climb_entry;
+    if (registered && found->underway) {
+        const auto entry = size_t(found->departure - 1);
+        const auto &old_link = links_[entry / 2];
+        if (old_link.connected && OnClimb(old_link, from))
+            request = entry;
+    }
+    if (!request || OnGround(links_[*request / 2].lower) || !links_[*request / 2].connected) {
+        if (registered)
+            queue.erase(found);
+        return false;
+    }
+    const auto entry = *request;
+    const auto &link = links_[entry / 2];
+    const bool up = entry % 2 == 0;
+    const Vec3 mouth = ends_[entry ^ 1];
+    const bool on_ladder = OnClimb(link, from) && !SameDeck(from, from);
+    const auto tick = world.tick + 1;
+    const FortressClimb starting{unit.id, uint32_t(entry + 1), tick, tick, tick, 0, from, on_ladder};
+    if (!registered)
+        found = queue.insert(found, starting);
+    else if (found->departure != entry + 1)
+        *found = starting;
+    auto &climb = *found;
+    climb.requested_tick = tick;
+    if (!ClimbMagicAllowsMovement(world, unit))
+        return true;
+
+    if (!climb.underway) {
+        const auto earlier = [&](const UnitState &other) {
+            const auto queued = std::ranges::lower_bound(queue, other.id, {}, &FortressClimb::unit);
+            if (queued == queue.end() || queued->unit != other.id || (queued->departure - 1) / 2 != entry / 2 ||
+                tick - queued->requested_tick > 1 || !ClimbMagicAllowsMovement(world, other) ||
+                std::pair{queued->queued_tick, queued->unit} >= std::pair{climb.queued_tick, climb.unit})
+                return false;
+            const auto prior = size_t(queued->departure - 1);
+            return Distance(other.pose.position, ends_[prior]) <= EndpointTolerance &&
+                FindClimbLanding(world, bodies, other, bodies.Radius(other), link, prior % 2 == 0, {});
+        };
+        for (const auto *other : bodies.Nearby(from, link.Length() + LadderLandingWidth)) {
+            if (other != &unit && ((OnClimb(link, other->pose.position) && !SameDeck(other->pose.position,
+                other->pose.position)) || earlier(*other))) {
+                climb.observed_tick = tick;
+                climb.sample = from;
+                climb.stalled_ticks = 0;
+                return true;
+            }
+        }
+    }
+    if (!climb.landing || !ClimbLandingFree(world, bodies, unit, radius, mouth, *climb.landing))
+        climb.landing = FindClimbLanding(world, bodies, unit, radius, link, up, goal.onward);
+    if (!climb.landing)
+        ClearIdleClimbBlocker(world, bodies, unit, mouth, radius, dt);
+
+    if (tick - climb.observed_tick >= ClimbWatchInterval) {
+        climb.observed_tick = tick;
+        climb.stalled_ticks = Distance(from, climb.sample) < ClimbProgress
+            ? std::min(ClimbRecoveryInterval, climb.stalled_ticks + ClimbWatchInterval) : 0;
+        climb.sample = from;
+        if (climb.stalled_ticks >= ClimbRecoveryInterval && CanRepositionClimbUnit(world, unit)) {
+            if (const auto seat = RecoverStalledClimber(world, bodies, unit, radius, link, on_ladder)) {
+                bodies.Move(unit, *seat);
+                if (seat->z > from.z)
+                    RecordWallAscent(world, unit);
+                unit.contact_travel = {};
+                unit.bypassing = false;
+                queue.erase(found);
+                return true;
+            }
+        }
+    }
+    if (!climb.landing)
+        return true;
+    const LadderTravel path(link, up, *climb.landing);
+    const auto next = path.points[path.Next(from)];
+    const FormationFootprint footprint{2.f * radius, 2.f * radius};
+    if (world.magic_effects.empty() ||
+        FireWallMovementLimit(world, {from, unit.pose.yaw}, {next, unit.pose.yaw}, footprint) >= 1.f) {
+        DeckDestination step{next, Distance(from, next), true};
+        step.roof_climb = link.roof_lip.has_value();
+        step.reserved_landing = true;
+        MoveCourtyardFile(world, bodies, unit, step, radius, dt, contact);
+        if (Distance(unit.pose.position, *climb.landing) <= .001f)
+            queue.erase(found);
+        else
+            climb.underway |= unit.pose.position != from;
+    }
+    return true;
+}
+
 void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBodies &bodies,
                             DeckRoutes &routes, std::vector<LandingClaim> &claims,
                             float dt, const LocalMelee *contact) {
@@ -2230,7 +2526,8 @@ void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBo
                 goal = routes.ChooseRampartPost(from, radius, station);
             goal = routes.ReserveClimb(bodies, unit, radius, goal);
         }
-        MoveCourtyardFile(world, bodies, unit, goal, radius, dt, contact);
+        if (!routes.MoveClimb(world, bodies, unit, goal, radius, dt, contact))
+            MoveCourtyardFile(world, bodies, unit, goal, radius, dt, contact);
         if (threat && at_home && unit.pose.position != from &&
             !WithinDaykanWallPost(world, station, unit.pose.position))
             bodies.Move(unit, from);
@@ -2276,6 +2573,48 @@ bool IsDaykanRampartPosition(const World &world, Vec3 point) {
 
 void AppendDeckPotentialDebug(const World &world, bool ramparts, std::vector<SiegePotentialPoint> &points) {
     DeckRoutes(world).AppendPotentialDebug(ramparts, points);
+}
+
+bool ValidateFortressClimbs(const World &world) {
+    if (world.fortress_climbs.empty())
+        return true;
+    if (!world.scenario.fortress || world.siege_segments.empty())
+        return false;
+    const auto topology = GetDeckTopology(world);
+    UnitId previous{};
+    for (const auto &climb : world.fortress_climbs) {
+        if (climb.unit <= previous || !FindUnit(world, climb.unit) || !climb.departure ||
+            (climb.departure - 1) / 2 >= topology->links.size() || !climb.queued_tick ||
+            climb.queued_tick > climb.observed_tick || climb.observed_tick > climb.requested_tick ||
+            climb.requested_tick > world.tick + 1 || climb.stalled_ticks > ClimbRecoveryInterval ||
+            climb.stalled_ticks % ClimbWatchInterval || !Finite(climb.sample))
+            return false;
+        const auto index = size_t(climb.departure - 1);
+        const auto &link = topology->links[index / 2];
+        const auto mouth = topology->ends[index ^ 1];
+        if (link.lower.z <= world.scenario.fortress->center.z || (climb.landing &&
+            (!Finite(*climb.landing) || climb.landing->z != mouth.z ||
+             Distance(*climb.landing, mouth) > LadderLandingWidth + .001f)))
+            return false;
+        previous = climb.unit;
+    }
+    return true;
+}
+
+std::vector<SiegeClimbJam> SiegeClimbJamsDebug(const World &world) {
+    std::vector<SiegeClimbJam> jams;
+    if (world.fortress_climbs.empty())
+        return jams;
+    const auto topology = GetDeckTopology(world);
+    for (const auto &climb : world.fortress_climbs) {
+        const auto *unit = FindUnit(world, climb.unit);
+        const auto index = size_t(climb.departure - 1);
+        if (climb.stalled_ticks >= ClimbWatchInterval && unit && unit->alive &&
+            topology->links[index / 2].connected)
+            jams.push_back({climb.unit, unit->pose.position, topology->ends[index ^ 1],
+                            climb.stalled_ticks, index % 2 == 0});
+    }
+    return jams;
 }
 
 std::vector<SiegeGateRoofManning> SiegeGateRoofManningDebug(const World &world) {
@@ -2477,7 +2816,8 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                 goal = routes->OccupyCourt(from, radius, false, {});
             if (!overridden && !targeted)
                 goal = routes->ReserveClimb(bodies(), unit, radius, goal);
-            MoveCourtyardFile(world, bodies(), unit, goal, radius, dt, contact);
+            if (!routes->MoveClimb(world, bodies(), unit, goal, radius, dt, contact))
+                MoveCourtyardFile(world, bodies(), unit, goal, radius, dt, contact);
             if (unit.slot_index < regiment.slots.size()) {
                 if (!keep_bow_post) {
                     unit.slot = guard ? Pose{guard->point, unit.pose.yaw} : unit.pose;
@@ -2496,6 +2836,9 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
         if ((autonomous || targeted) && grounded)
             regiment.pose.position = center * (1.f / grounded);
     }
+    std::erase_if(world.fortress_climbs, [&](const FortressClimb &climb) {
+        return climb.requested_tick != world.tick + 1;
+    });
     return moved;
 }
 } // namespace battle

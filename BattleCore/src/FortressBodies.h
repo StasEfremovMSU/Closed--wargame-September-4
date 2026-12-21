@@ -15,6 +15,7 @@ public:
     float MaxRadius() const { return max_radius_; }
     bool Occupied(const UnitState &, Vec3 point, float margin = 0.f) const;
     float MoveLimit(const UnitState &, Vec3 to, float margin = 0.f) const;
+    float MoveLimit(const UnitState &, Vec3 from, Vec3 to, float margin = 0.f) const;
     void Move(UnitState &, Vec3 to);
     size_t Count(Obstacle bounds, float height, float tolerance) const;
     std::vector<const UnitState *> Nearby(Vec3, float reach) const;

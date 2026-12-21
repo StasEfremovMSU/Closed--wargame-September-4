@@ -110,6 +110,14 @@ struct GateJam {
     // One-based ticks. A zero mark or clearance means it has not occurred.
     Tick stalled_since{}, observed_tick{}, marked_tick{}, cleared_tick{};
 };
+struct FortressClimb {
+    UnitId unit{};
+    uint32_t departure{}; // One-based deck endpoint index.
+    Tick queued_tick{}, requested_tick{}, observed_tick{}, stalled_ticks{};
+    Vec3 sample{};
+    bool underway{};
+    std::optional<Vec3> landing{};
+};
 struct OfficerOrderState {
     OfficerOrderAction action{};
     UnitId issuer{}, standard{};
@@ -323,6 +331,7 @@ struct World {
     std::vector<SmokeCloud> smoke;
     std::vector<SiegeSegmentState> siege_segments;
     std::vector<GateJam> gate_jams;
+    std::vector<FortressClimb> fortress_climbs;
     std::vector<SiegeEquipmentState> siege_equipment;
     std::vector<SiegeMantletState> siege_mantlets;
     std::vector<SiegeTowerState> siege_towers;
