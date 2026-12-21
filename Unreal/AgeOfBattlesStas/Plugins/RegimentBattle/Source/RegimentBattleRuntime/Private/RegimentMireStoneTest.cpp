@@ -5,6 +5,7 @@
 #include "Components/DynamicMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture.h"
@@ -38,7 +39,7 @@ bool FRegimentMireStoneCoverageTest::RunTest(const FString&)
             if (Material)
             {
                 const FName Name = Material->GetFName();
-                if (Name == TEXT("M_FortAshlar"))
+                if (Name == TEXT("M_FortAshlar") || Name == TEXT("M_FortOchre"))
                     return TEXT("Ashlar");
                 if (Name == TEXT("M_FortLimestone"))
                     return TEXT("Limestone");
@@ -65,6 +66,13 @@ bool FRegimentMireStoneCoverageTest::RunTest(const FString&)
             TestTrue(Label + TEXT(" keeps the authored surface texture"),
                 Surface->GetTextureParameterValue(FMaterialParameterInfo(TEXT("StoneAlbedo")), Albedo) &&
                 Albedo && Albedo->GetName() == FString::Printf(TEXT("T_%s_Color"), Kind));
+
+            if (FCString::Strcmp(Kind, TEXT("Ashlar")) == 0)
+            {
+                float Tone = 0.f;
+                TestTrue(Label + TEXT(" keeps the main wall at a midtone"),
+                    Surface->GetScalarParameterValue(FMaterialParameterInfo(TEXT("StoneTone")), Tone) && Tone >= .18f);
+            }
         };
 
         TSet<FName> StoneMeshes;
@@ -110,12 +118,14 @@ bool FRegimentMireStoneCoverageTest::RunTest(const FString&)
                 ++Gatehouses;
         }
         TestEqual(TEXT("Both animated gatehouses contribute masonry slots"), Gatehouses, 2);
-        TestTrue(TEXT("The red trim is unchanged"), PreservedMaterials.Contains(TEXT("M_FortOchre")));
         TestTrue(TEXT("The wood is unchanged"), PreservedMaterials.Contains(TEXT("M_FortCedar")));
 
         TSet<FString> ProceduralStone;
+        const UDynamicMeshComponent* Stonework = nullptr;
         for (auto* Component : TInlineComponentArray<UDynamicMeshComponent*>(Owner))
         {
+            if (Component->ComponentHasTag(TEXT("MergonFortressStonework")))
+                Stonework = Component;
             const auto* Surface = Component->GetMaterial(0);
             UTexture* Albedo = nullptr;
             if (UsesMireStone(Surface) &&
@@ -126,6 +136,40 @@ bool FRegimentMireStoneCoverageTest::RunTest(const FString&)
         }
         TestTrue(TEXT("Procedural foundations and court paving both use mire stone"),
             ProceduralStone.Contains(TEXT("T_Ashlar_Color")) && ProceduralStone.Contains(TEXT("T_Paving_Color")));
+        if (TestNotNull(TEXT("Golden Lion renders masonry reveals and dressed battlements"), Stonework))
+        {
+            const auto* Shadow = Stonework->GetMaterial(2);
+            TestTrue(TEXT("The arrow slit backs use the charcoal shadow material"),
+                Shadow && Shadow->GetFName() == TEXT("M_Shadow"));
+            const auto& Mesh = *Stonework->GetMesh();
+            const auto* Slots = Mesh.Attributes() ? Mesh.Attributes()->GetMaterialID() : nullptr;
+            bool bRecess = false;
+            if (Slots)
+            {
+                for (int32 Back : Mesh.TriangleIndicesItr())
+                {
+                    if (Slots->GetValue(Back) != 2)
+                        continue;
+                    const FVector Center = Mesh.GetTriCentroid(Back);
+                    const FVector Normal = Mesh.GetTriNormal(Back);
+                    for (int32 Dressed : Mesh.TriangleIndicesItr())
+                    {
+                        if (Slots->GetValue(Dressed) != 0)
+                            continue;
+                        const FVector Offset = Mesh.GetTriCentroid(Dressed) - Center;
+                        if (Offset.SizeSquared() < FMath::Square(90.) && FMath::Abs(Offset.Z) < 70. &&
+                            FVector::DotProduct(Normal, Offset) > 18.)
+                        {
+                            bRecess = true;
+                            break;
+                        }
+                    }
+                    if (bRecess)
+                        break;
+                }
+            }
+            TestTrue(TEXT("A dressed stone surround stands proud of its shadowed opening"), bRecess);
+        }
     }
     World->DestroyWorld(false);
     return true;
