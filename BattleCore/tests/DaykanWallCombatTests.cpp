@@ -908,6 +908,57 @@ TEST_CASE("fortress.Daykan assault infantry traverses the outer square tower in 
     CHECK_FALSE(through_solid_crown);
 }
 
+TEST_CASE("fortress.Daykan a narrow roof ladder admits only one direction") {
+    constexpr Vec3 roof{-51.56f, -45.f, 7.58f};
+    constexpr Vec3 curtain{-50.f, -35.f, 4.8f};
+    auto scenario = DaykanWall(roof);
+    const auto ladders = FortressRoofLadderPaths(*scenario.fortress);
+    const auto flight = std::ranges::find_if(ladders, [&](const auto &ladder) {
+        return ladder.roof_lip && Distance(ladder.upper, roof) < 3.5f && ladder.lower.y > roof.y;
+    });
+    REQUIRE(flight != ladders.end());
+    scenario.units.front().speed = 0.f;
+    auto wall_target = scenario.units.front();
+    wall_target.id = {3};
+    wall_target.regiment = {4};
+    wall_target.pose.position = curtain;
+    scenario.units.push_back(wall_target);
+    auto wall_post = scenario.regiments.front();
+    wall_post.id = wall_target.regiment;
+    wall_post.pose = wall_target.pose;
+    scenario.regiments.push_back(wall_post);
+    auto down = scenario.units[1];
+    down.id = {4};
+    down.regiment = {3};
+    down.pose.position = flight->upper;
+    scenario.units.push_back(down);
+    auto company = scenario.regiments[1];
+    company.id = down.regiment;
+    company.pose = down.pose;
+    scenario.regiments.push_back(company);
+    auto created = CreateWorld(scenario, 8513);
+    const auto diagnostic = created.diagnostics.empty() ? "" : created.diagnostics.front().message;
+    INFO(diagnostic);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &ascending = *FindUnit(world, {2});
+    auto &descending = *FindUnit(world, {4});
+    ascending.pose.position = flight->lower;
+    descending.pose.position = flight->upper;
+    const auto attack = [&](RegimentId regiment, UnitId target) {
+        auto &owner = *FindRegiment(world, regiment);
+        owner.order = Order{.id = {world.next_order_id++}, .recipient = owner.id, .type = OrderType::MeleeAssault,
+            .priority = PlayerOrderPriority, .target_unit = target, .status = OrderStatus::Active,
+            .player_direct = true};
+    };
+    attack(ascending.regiment, {1});
+    attack(descending.regiment, {3});
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    const bool climbs = ascending.pose.position.z > flight->lower.z;
+    const bool descends = descending.pose.position.z > flight->upper.z;
+    CHECK(climbs != descends);
+}
+
 TEST_CASE("fortress.Daykan restores a climber saved on the former square tower route") {
     auto scenario = DaykanWall({-51.56f, -45.f, 7.58f});
     scenario.units.front().speed = 0.f;
