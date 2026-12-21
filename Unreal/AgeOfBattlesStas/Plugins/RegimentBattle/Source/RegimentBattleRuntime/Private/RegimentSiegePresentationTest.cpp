@@ -124,6 +124,69 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeClimbJamMarkersTest, "RegimentBattle.Eras.SiegeClimbJamMarkers",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegeClimbJamMarkersTest::RunTest(const FString&)
+{
+    using namespace battle;
+    using namespace RegimentSiegePotential;
+    World State;
+    State.tick = 100;
+    State.scenario.fortress = MarchFortressLayout({360, 260}, MarchTerrain::EasternDaykan);
+    const auto& Fort = *State.scenario.fortress;
+    State.scenario.siege_segments = MarchFortressSegments(Fort);
+    State.siege_segments.resize(State.scenario.siege_segments.size(), {1});
+
+    const auto Ladders = FortressRoofLadderPaths(Fort);
+    const Vec3 Roof{-51.56f, -45.f, 7.58f};
+    const auto Flight = std::ranges::find_if(Ladders, [&](const auto& Ladder)
+    {
+        return Ladder.roof_lip && Distance(Ladder.upper, Roof) < 3.5f && Ladder.lower.y > Roof.y;
+    });
+    if (!TestTrue(TEXT("The western Daykan roof has a usable ladder"), Flight != Ladders.end()))
+        return false;
+    const uint32 Ascent = 1 + 2 * uint32(Fort.ladder_feet.size() + FortressGroundStairs(Fort).size()
+        + (Flight - Ladders.begin()));
+    const auto Queue = [&](UnitId Id, uint32 Departure, Vec3 Position, Tick Stall)
+    {
+        auto& Unit = State.units.emplace_back();
+        Unit.id = Id;
+        Unit.alive = true;
+        Unit.pose.position = Position;
+        State.fortress_climbs.push_back({.unit = Id, .departure = Departure, .queued_tick = 1,
+            .requested_tick = State.tick, .observed_tick = State.tick, .stalled_ticks = Stall, .sample = Position});
+    };
+    Queue({1}, Ascent, Flight->lower, 40);
+    const auto Trapped = Flight->lower + (Flight->upper - Flight->lower) * .4f;
+    Queue({2}, Ascent, Trapped, 80);
+    Queue({3}, Ascent + 1, Flight->upper, 40);
+    if (!TestEqual(TEXT("BattleCore supplies all three blocked climbers"), int32(SiegeClimbJamsDebug(State).size()), 3))
+        return false;
+
+    FView View;
+    const auto WorldLocation = [](const Vec3& Point) { return FVector(100. * Point.x, 100. * Point.y, 100. * Point.z); };
+    const auto Refresh = [&] { UpdateGateJamMarkers(View, State, WorldLocation); };
+    for (const EMode Mode : {EMode::Motion, EMode::Defense})
+    {
+        View.Mode = Mode;
+        Refresh();
+        if (TestEqual(TEXT("The two ascenders share a marker and descent has its own"), View.GateJams.Num(), 2))
+            TestTrue(TEXT("The ascent marker follows the longest-stalled climber"),
+                View.GateJams[0].Location.Equals(WorldLocation(Trapped), .01));
+    }
+    View.Mode = EMode::Off;
+    Refresh();
+    TestTrue(TEXT("Turning off debug clears the ladder markers"), View.GateJams.IsEmpty());
+    View.Mode = EMode::Attack;
+    Refresh();
+    TestEqual(TEXT("Reopening the map shows jams still in progress"), View.GateJams.Num(), 2);
+    State.fortress_climbs.clear();
+    Refresh();
+    TestTrue(TEXT("When the ladder clears the overlay discards its labels"), View.GateJams.IsEmpty());
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeDeviceLabelTest, "RegimentBattle.Eras.SiegeDeviceLabels",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
