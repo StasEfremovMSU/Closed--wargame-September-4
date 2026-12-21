@@ -31,6 +31,16 @@ const FGuid GoldenLion(0x18627BCD, 0x68974E3C, 0xA25685F0, 0x263244F1);
 const FGuid MageCouncil(0x32F313E6, 0x763B4F84, 0xB9AA7FE7, 0xFD806F59);
 const FGuid BloodScorpion(0xB853FB46, 0x360E4562, 0x8B0CD063, 0xD14642CB);
 
+constexpr battle::Vec3 GoldenLionFortressPoint(float X, float Y)
+{
+    return {18.95f + (X - 18.95f) * 1.10f, Y * 1.10f, 0.f};
+}
+
+constexpr battle::Vec3 GoldenLionGateRoute[] = {{9.f, 0.f, 0.f}, GoldenLionFortressPoint(33.f, 0.f),
+    GoldenLionFortressPoint(33.f, 5.25f), GoldenLionFortressPoint(45.5f, 5.25f),
+    GoldenLionFortressPoint(45.5f, 22.f), GoldenLionFortressPoint(42.5f, 22.f),
+    GoldenLionFortressPoint(42.5f, 30.5f), GoldenLionFortressPoint(32.f, 30.5f)};
+
 struct FEpisode
 {
     FGuid Id;
@@ -231,27 +241,29 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
         {
             const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
             const battle::FormationFootprint Column{2.4f, 2.4f};
-            const auto Cross = [&](float X0, float Y0, float X1, float Y1)
+            const auto Cross = [&](battle::Vec3 From, battle::Vec3 To)
             {
-                return Navigation.CanTraverse({{X0, Y0, 0.f}, 0.f}, {{X1, Y1, 0.f}, 0.f}, Column);
+                return Navigation.CanTraverse({From, 0.f}, {To, 0.f}, Column);
             };
-            const battle::Vec3 Route[] = {{9.f, 0.f, 0.f}, {33.f, 0.f, 0.f}, {33.f, 5.25f, 0.f},
-                {45.5f, 5.25f, 0.f}, {45.5f, 22.f, 0.f}, {42.5f, 22.f, 0.f},
-                {42.5f, 30.5f, 0.f}, {32.f, 30.5f, 0.f}};
-            for (int32 Index = 1; Index < UE_ARRAY_COUNT(Route); ++Index)
+            const auto CrossFortress = [&](float X0, float Y0, float X1, float Y1)
             {
-                const auto From = Route[Index - 1];
-                const auto To = Route[Index];
+                return Cross(GoldenLionFortressPoint(X0, Y0), GoldenLionFortressPoint(X1, Y1));
+            };
+            for (int32 Index = 1; Index < UE_ARRAY_COUNT(GoldenLionGateRoute); ++Index)
+            {
                 TestTrue(FString::Printf(TEXT("A narrow column travels segment %d from the west bridge to the lower gate"),
-                    Index), Cross(From.x, From.y, To.x, To.y));
+                    Index), Cross(GoldenLionGateRoute[Index - 1], GoldenLionGateRoute[Index]));
             }
-            TestFalse(TEXT("Units cannot cross the gorge north of the bridge"), Cross(9, -10, 23, -10));
-            TestFalse(TEXT("Units cannot cross the gorge south of the bridge"), Cross(9, 9, 22, 9));
-            TestFalse(TEXT("The incoming river blocks crossing beside the north field edge"), Cross(10, -48, 23, -48));
-            TestFalse(TEXT("The outgoing river blocks crossing east of the outer moat"), Cross(68, 16, 68, 30));
-            TestFalse(TEXT("The river remains impassable beside the east field edge"), Cross(77, 19, 77, 34));
-            TestTrue(TEXT("A column crosses the river on the rising stair deck"), Cross(45.5, 18, 45.5, 23));
-            const battle::Vec3 StairFoot{45.5f, 23.f, 0.f}, StairHead{45.5f, 18.f, 0.f};
+            TestFalse(TEXT("Units cannot cross the gorge north of the bridge"), CrossFortress(9, -10, 23, -10));
+            TestFalse(TEXT("Units cannot cross the gorge south of the bridge"), CrossFortress(9, 9, 22, 9));
+            TestFalse(TEXT("The incoming river blocks crossing beside the north field edge"),
+                Cross({10, -48, 0}, {23, -48, 0}));
+            TestFalse(TEXT("The outgoing river blocks crossing east of the outer moat"),
+                Cross({68, 16, 0}, {68, 30, 0}));
+            TestFalse(TEXT("The river remains impassable beside the east field edge"),
+                Cross({77, 19, 0}, {77, 34, 0}));
+            const auto StairFoot = GoldenLionFortressPoint(45.5f, 23.f), StairHead = GoldenLionFortressPoint(45.5f, 18.f);
+            TestTrue(TEXT("A column crosses the river on the rising stair deck"), Cross(StairHead, StairFoot));
             TestEqual(TEXT("Infantry keeps normal speed along the rising stairs"),
                 battle::TerrainSpeedMultiplier(StairFoot, StairHead, World.scenario.obstacles,
                     battle::UnitTroop::Infantry, 3.f), 1.f);
@@ -261,17 +273,23 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
             TestFalse(TEXT("The rising stairs retain their original charge eligibility"),
                 battle::TerrainForbidsCharge(StairFoot, StairHead, World.scenario.obstacles));
             TestTrue(TEXT("The west wooden bridge still forbids charges"),
-                battle::TerrainForbidsCharge({8.f, 0.f, 0.f}, {17.f, 0.f, 0.f}, World.scenario.obstacles));
+                battle::TerrainForbidsCharge(GoldenLionFortressPoint(8.f, 0.f), GoldenLionFortressPoint(17.f, 0.f),
+                    World.scenario.obstacles));
             TestFalse(TEXT("The river gorge does not block a shot between its two banks"),
                 battle::EvaluateTerrainShot({9.f, -10.f, 1.f}, {23.f, -10.f, 1.f}, World.scenario.obstacles).blocked);
-            TestTrue(TEXT("The lower gate remains independently accessible without the west bridge"), Cross(9, 30.5f, 42, 30.5f));
-            TestFalse(TEXT("The eastern moat stops a column clear of the masonry"), Cross(63, 21.f, 54, 21.f));
-            TestFalse(TEXT("The north masonry from west square to first round tower is impermeable"), Cross(32, -9, 32, 0));
-            TestFalse(TEXT("The north masonry between round towers is impermeable"), Cross(45.5f, -9, 45.5f, 1));
-            TestFalse(TEXT("The eastern wall blocks access from the field to the upper east court"), Cross(56, 5, 46, 5));
-            TestFalse(TEXT("The eastern wall blocks access from the field to the lower east court"), Cross(56, 22, 46, 22));
-            TestFalse(TEXT("The lower western wall blocks access between the southern towers"), Cross(33, 19.5f, 44, 19.5f));
-            TestFalse(TEXT("The southern wall joins the small and composite towers"), Cross(43, 41, 43, 32));
+            TestTrue(TEXT("The lower gate remains independently accessible without the west bridge"),
+                CrossFortress(9, 30.5f, 42, 30.5f));
+            TestFalse(TEXT("The eastern moat stops a column clear of the masonry"), CrossFortress(63, 21.f, 54, 21.f));
+            TestFalse(TEXT("The north masonry from west square to first round tower is impermeable"),
+                CrossFortress(32, -9, 32, 0));
+            TestFalse(TEXT("The north masonry between round towers is impermeable"), CrossFortress(45.5f, -9, 45.5f, 1));
+            TestFalse(TEXT("The eastern wall blocks access from the field to the upper east court"),
+                CrossFortress(56, 5, 46, 5));
+            TestFalse(TEXT("The eastern wall blocks access from the field to the lower east court"),
+                CrossFortress(56, 22, 46, 22));
+            TestFalse(TEXT("The lower western wall blocks access between the southern towers"),
+                CrossFortress(33, 19.5f, 44, 19.5f));
+            TestFalse(TEXT("The southern wall joins the small and composite towers"), CrossFortress(43, 41, 43, 32));
             TestEqual(TEXT("Both armies retain ten deployed companies"), Deployed.Num(), 20);
             for (int32 Team = 0; Team < 2; ++Team)
             {
@@ -398,16 +416,16 @@ bool FRegimentGoldenLionGateTraversalTest::RunTest(const FString&)
         return false;
     };
     if (!TestTrue(TEXT("The Lion can leave his authored start and cross the western bridge and gate"),
-            WalkTo({9.f, 0.f, 0.f}) && WalkTo({33.f, 0.f, 0.f})))
+            WalkTo(GoldenLionGateRoute[0]) && WalkTo(GoldenLionGateRoute[1])))
         return false;
     if (!TestTrue(TEXT("The Lion can enter the upper courtyard through the western staircase and inner arch"),
-            WalkTo({33.f, 5.25f, 0.f}) && WalkTo({45.5f, 5.25f, 0.f})))
+            WalkTo(GoldenLionGateRoute[2]) && WalkTo(GoldenLionGateRoute[3])))
         return false;
     if (!TestTrue(TEXT("The Lion can cross the river on the southern stairs and leave by the lower gate"),
-            WalkTo({45.5f, 22.f, 0.f}) && WalkTo({42.5f, 22.f, 0.f}) &&
-            WalkTo({42.5f, 30.5f, 0.f}) && WalkTo({32.f, 30.5f, 0.f})))
+            WalkTo(GoldenLionGateRoute[4]) && WalkTo(GoldenLionGateRoute[5]) &&
+            WalkTo(GoldenLionGateRoute[6]) && WalkTo(GoldenLionGateRoute[7])))
         return false;
-    TestTrue(TEXT("The Lion can enter again through the lower gate"), WalkTo({42.5f, 30.5f, 0.f}));
+    TestTrue(TEXT("The Lion can enter again through the lower gate"), WalkTo(GoldenLionGateRoute[6]));
     return !HasAnyErrors();
 }
 

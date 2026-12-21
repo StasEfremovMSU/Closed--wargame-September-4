@@ -316,7 +316,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             Riverbed && Bank && River && *River > *Riverbed + 35. && *Bank - *River > 300.);
         TestTrue(TEXT("The river runs five and a half metres below the field"), River &&
             FMath::IsNearlyEqual(*River, -550., 4.));
-        const FVector2D RiverCourse[] = {{15.95, -52.3}, {15.38, -9.9}, {13.67, 0.}, {15.38, 9.9},
+        const FVector2D RiverCourse[] = {{15.95, -51.5}, {15.38, -9.9}, {13.67, 0.}, {15.38, 9.9},
             {21.21, 17.6}, {30.56, 21.23}, {40.73, 22.}, {48.16, 22.}, {54.21, 22.},
             {61.91, 22.39}, {68.41, 23.36}, {73.38, 24.78}, {78.5, 27.1}};
         for (const FVector2D At : RiverCourse)
@@ -368,7 +368,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             });
         }
         TestTrue(TEXT("The river-passage rays probe the stone curtain below its upper wall"), bHitMasonry);
-        const auto Moat = FortressGround({34.85, 26.5});
+        const auto Moat = FortressGround({36., 30.5}, true);
         TestTrue(TEXT("A separate deep moat surrounds the lower gatework"), Moat && *Moat < -400.);
         const auto GateFoot = FortressGround({17.40, 2.67});
         TestTrue(TEXT("The southeast gatehouse pier is seated at the top of the rock"),
