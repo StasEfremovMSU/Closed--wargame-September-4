@@ -2,6 +2,7 @@
 #include "battle/Control.h"
 #include "battle/DragonOrders.h"
 #include "FieldCombat.h"
+#include "Fortress.h"
 #include "MagicRules.h"
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
@@ -792,7 +793,7 @@ std::optional<Vec3> FortressLadderDestination(const World &w, UnitId id, bool as
             return;
         const bool reachable = on_deck ? FortressDeckMeleePath(w, position, entry) :
             UnitTerrainLimit(w, position, entry, .002f) >= 1.f;
-        if (!reachable)
+        if (!reachable || (!ground_ladder && !FortressClimbIsClear(w, *officer, lower, upper, ascend)))
             return;
         nearest = gap;
         destination = ascend ? upper : lower;

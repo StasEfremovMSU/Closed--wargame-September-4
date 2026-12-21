@@ -59,6 +59,7 @@ bool WithinDaykanWallPost(const World &, Vec3 post, Vec3 point);
 bool IsDaykanRampartPosition(const World &, Vec3 point);
 bool CanReachDaykanReliefPost(const World &, Vec3 home, Vec3 point);
 bool ValidateFortressClimbs(const World &);
+bool FortressClimbIsClear(const World &, const UnitState &, Vec3 lower, Vec3 upper, bool ascend);
 
 inline bool IsFortressBallista(const World &world, const UnitSpec &unit, const RegimentState *post) {
     return unit.platform == BattlePlatform::Ballista && post && post->wall_detachment &&

@@ -912,6 +912,9 @@ TEST_CASE("fortress.Daykan assault infantry traverses the outer square tower in 
 TEST_CASE("fortress.Daykan a narrow roof ladder admits only one direction") {
     constexpr Vec3 roof{-51.56f, -45.f, 7.58f};
     constexpr Vec3 curtain{-50.f, -35.f, 4.8f};
+    bool ascent_first = true;
+    SUBCASE("from the curtain first") {}
+    SUBCASE("from the roof first") { ascent_first = false; }
     auto scenario = DaykanWall(roof);
     const auto ladders = FortressRoofLadderPaths(*scenario.fortress);
     const auto flight = std::ranges::find_if(ladders, [&](const auto &ladder) {
@@ -930,13 +933,15 @@ TEST_CASE("fortress.Daykan a narrow roof ladder admits only one direction") {
     scenario.regiments.push_back(wall_post);
     auto down = scenario.units[1];
     down.id = {4};
-    down.regiment = {3};
+    down.regiment = {ascent_first ? 3u : 2u};
     down.pose.position = flight->upper;
-    scenario.units.push_back(down);
     auto company = scenario.regiments[1];
-    company.id = down.regiment;
+    company.id = {3};
     company.pose = down.pose;
     scenario.regiments.push_back(company);
+    if (!ascent_first)
+        scenario.units[1].regiment = {3};
+    scenario.units.push_back(down);
     auto created = CreateWorld(scenario, 8513);
     const auto diagnostic = created.diagnostics.empty() ? "" : created.diagnostics.front().message;
     INFO(diagnostic);
@@ -958,6 +963,37 @@ TEST_CASE("fortress.Daykan a narrow roof ladder admits only one direction") {
     const bool climbs = ascending.pose.position.z > flight->lower.z;
     const bool descends = descending.pose.position.z > flight->upper.z;
     CHECK(climbs != descends);
+}
+
+TEST_CASE("fortress.Daykan a straight tower ladder reaches a clear shoulder beside its occupied exit") {
+    constexpr Vec3 roof{-49.f, -65.f, 8.44f};
+    auto scenario = DaykanWall(roof);
+    auto blocker = scenario.units.back();
+    blocker.id = {3};
+    scenario.units.push_back(blocker);
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto ladders = FortressRoofLadderPaths(*scenario.fortress);
+    const auto flight = std::ranges::find_if(ladders, [&](const auto &ladder) {
+        return !ladder.roof_lip && Distance(ladder.upper, roof) < 2.f &&
+            FortressDeckMeleePath(world, ladder.lower, ladder.lower);
+    });
+    REQUIRE(flight != ladders.end());
+    auto &climber = *FindUnit(world, {2});
+    auto &controlled = *FindUnit(world, {3});
+    climber.pose.position = flight->lower;
+    controlled.pose.position = flight->upper;
+    controlled.control = ControlMode::PlayerControlled;
+    world.controlled = controlled.id;
+    CHECK_FALSE(FortressLadderDestination(world, controlled.id, false));
+    for (; world.tick < 80 && climber.pose.position.z != flight->upper.z; ++world.tick)
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(climber.pose.position.z == doctest::Approx(flight->upper.z));
+    CHECK(FortressDeckMeleePath(world, climber.pose.position, flight->upper));
+    CHECK(climber.pose.position != flight->upper);
+    CHECK(controlled.pose.position == flight->upper);
 }
 
 TEST_CASE("fortress.Daykan an obstructed climber is observed before being returned to a safe deck") {
