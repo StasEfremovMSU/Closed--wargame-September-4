@@ -94,8 +94,8 @@ bool FRegimentGoldenLionFortressScaleTest::RunTest(const FString&)
     TestTrue(TEXT("Both drawbridge lanes stay open through their resized crossings"),
         !Blocked(15.375f, 0.f) && !Blocked(36.605f, 33.55f));
     TestTrue(TEXT("The lower drawbridge joins the moat banks at the rescaled deck height"),
-        FMath::IsNearlyEqual(Fort.WalkingHeightCm({3660.5, 3355.}), 8.8, .1) &&
-            Fort.GroundHeightCm({3660.5, 3355.}) < -400.);
+        FMath::IsNearlyEqual(Fort.WalkingHeightCm({3770.5, 3355.}), 8.8, .1) &&
+            Fort.GroundHeightCm({3770.5, 3355.}) < -400.);
     return !HasAnyErrors();
 }
 
