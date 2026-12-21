@@ -1,8 +1,11 @@
 #include "RegimentMireStone.h"
 
 #include "Components/PrimitiveComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/Texture.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "RegimentFieldScenery.h"
 #include "UObject/Package.h"
@@ -15,17 +18,20 @@ struct FMireStoneVariant
     FName StockPackage;
     const TCHAR* Replacement;
     float Tone;
+    bool bFascia = false;
 };
 
 const FMireStoneVariant Variants[] = {
     {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar"),
-        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireStone.M_RegimentMireStone"), .265f},
+        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireStone.M_RegimentMireStone"), .39f},
     {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortLimestone"),
-        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMireLimestone.MI_RegimentMireLimestone"), .39f},
+        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMireLimestone.MI_RegimentMireLimestone"), .5f},
     {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving"),
-        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMirePaving.MI_RegimentMirePaving"), .24f},
+        TEXT("/Game/Battle/Materials/Terrain/MI_RegimentMirePaving.MI_RegimentMirePaving"), .30f},
     {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortOchre"),
-        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireStone.M_RegimentMireStone"), .205f},
+        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireStone.M_RegimentMireStone"), .30f},
+    {TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortCedar"),
+        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMireStone.M_RegimentMireStone"), .125f, true},
 };
 
 enum class EStonework { Dressing, Reveal, Shadow };
@@ -103,10 +109,10 @@ public:
         const auto Scale = Facade.Instance.GetScale3D();
         const double Depth = Facade.Radius > 0. ? 1. :
             Scale.Z / (FMath::Abs(Facade.Outward.X) > .5 ? Scale.X : Scale.Y);
-        const auto Foot = Facade.Rectangle(Along, Height, 54., 96., -.8 * Depth);
-        const auto Rim = Facade.Rectangle(Along, Height, 40., 82., 25. * Depth);
-        const auto Mouth = Facade.Rectangle(Along, Height, 16., 67., 30. * Depth);
-        const auto Back = Facade.Rectangle(Along, Height, 10., 50., 2. * Depth);
+        const auto Foot = Facade.Rectangle(Along, Height, 41., 73., -.8 * Depth);
+        const auto Rim = Facade.Rectangle(Along, Height, 30., 62., 25. * Depth);
+        const auto Mouth = Facade.Rectangle(Along, Height, 12., 51., 30. * Depth);
+        const auto Back = Facade.Rectangle(Along, Height, 8., 38., 2. * Depth);
         Band(Foot, Rim, EStonework::Reveal);
         Band(Rim, Mouth, EStonework::Dressing);
         Band(Mouth, Back, EStonework::Reveal);
@@ -208,6 +214,10 @@ UE::Geometry::FDynamicMesh3 RegimentMireStone::BuildStonework(const FRegimentFie
 
 void RegimentMireStone::Apply(UPrimitiveComponent& Component, const FVector& BoardOrigin)
 {
+    const auto* Static = Cast<UStaticMeshComponent>(&Component);
+    const auto* Mesh = Static ? Static->GetStaticMesh().Get() : nullptr;
+    const bool bRoundTower = Mesh &&
+        (Mesh->GetFName() == TEXT("TowerRound") || Mesh->GetFName() == TEXT("TowerRoundHigh"));
     UMaterialInstanceDynamic* Overrides[UE_ARRAY_COUNT(Variants)] = {};
     for (int32 Slot = 0; Slot < Component.GetNumMaterials(); ++Slot)
     {
@@ -218,19 +228,31 @@ void RegimentMireStone::Apply(UPrimitiveComponent& Component, const FVector& Boa
         const FName Package = Stock->GetOutermost()->GetFName();
         for (int32 Variant = 0; Variant < UE_ARRAY_COUNT(Variants); ++Variant)
         {
-            if (Variants[Variant].StockPackage != Package)
+            const auto& Surface = Variants[Variant];
+            if (Surface.StockPackage != Package || (Surface.bFascia && !bRoundTower))
                 continue;
 
             auto*& Override = Overrides[Variant];
             if (!Override)
             {
-                if (auto* Parent = LoadObject<UMaterialInterface>(nullptr, Variants[Variant].Replacement))
+                if (auto* Parent = LoadObject<UMaterialInterface>(nullptr, Surface.Replacement))
                 {
                     Override = UMaterialInstanceDynamic::Create(Parent, &Component);
                     Override->SetVectorParameterValue(TEXT("BoardOrigin"),
                         FLinearColor(BoardOrigin.X, BoardOrigin.Y, BoardOrigin.Z));
-                    Override->SetScalarParameterValue(TEXT("StoneTone"), Variants[Variant].Tone);
+                    Override->SetScalarParameterValue(TEXT("StoneTone"), Surface.Tone);
                     Override->SetScalarParameterValue(TEXT("StoneSpecular"), .11f);
+                    if (Surface.bFascia)
+                    {
+                        // This round-tower slot is only the cedar drip edge beneath the slate.
+                        // Weather all three cedar maps through the grayscale shader.
+                        Override->SetTextureParameterValue(TEXT("StoneAlbedo"), LoadObject<UTexture>(nullptr,
+                            TEXT("/BattleScenery/Meshes/AntiqueFortress/Textures/T_Cedar_Color.T_Cedar_Color")));
+                        Override->SetTextureParameterValue(TEXT("StoneNormal"), LoadObject<UTexture>(nullptr,
+                            TEXT("/BattleScenery/Meshes/AntiqueFortress/Textures/T_Cedar_Normal.T_Cedar_Normal")));
+                        Override->SetTextureParameterValue(TEXT("StoneORM"), LoadObject<UTexture>(nullptr,
+                            TEXT("/BattleScenery/Meshes/AntiqueFortress/Textures/T_Cedar_ORM.T_Cedar_ORM")));
+                    }
                 }
             }
 

@@ -77,11 +77,23 @@ bool FRegimentMireStoneCoverageTest::RunTest(const FString&)
 
         TSet<FName> StoneMeshes;
         TSet<FName> PreservedMaterials;
+        TSet<FName> DarkenedFascias;
         const auto CheckSlot = [&](const UPrimitiveComponent& Component, const UMaterialInterface* Stock,
                                    FName Mesh, int32 Slot)
         {
             const auto* Surface = Component.GetMaterial(Slot);
             const FString Label = FString::Printf(TEXT("%s slot %d"), *Mesh.ToString(), Slot);
+            if (Stock && Stock->GetFName() == TEXT("M_FortCedar") &&
+                (Mesh == TEXT("TowerRound") || Mesh == TEXT("TowerRoundHigh")))
+            {
+                DarkenedFascias.Add(Mesh);
+                CheckSurface(Surface, TEXT("Cedar"), Label);
+                float Tone = 1.f;
+                TestTrue(Label + TEXT(" darkens its cedar drip edge below the slate roof"),
+                    Surface && Surface->GetScalarParameterValue(FMaterialParameterInfo(TEXT("StoneTone")), Tone) &&
+                    Tone < .15f);
+                return false;
+            }
             if (const auto* Kind = StoneKind(Stock))
             {
                 StoneMeshes.Add(Mesh);
@@ -119,6 +131,8 @@ bool FRegimentMireStoneCoverageTest::RunTest(const FString&)
         }
         TestEqual(TEXT("Both animated gatehouses contribute masonry slots"), Gatehouses, 2);
         TestTrue(TEXT("The wood is unchanged"), PreservedMaterials.Contains(TEXT("M_FortCedar")));
+        TestTrue(TEXT("Both round tower profiles retain their slate roofs"), PreservedMaterials.Contains(TEXT("M_Slate")));
+        TestEqual(TEXT("Both round tower profiles have dark cedar drip edges"), DarkenedFascias.Num(), 2);
 
         TSet<FString> ProceduralStone;
         const UDynamicMeshComponent* Stonework = nullptr;

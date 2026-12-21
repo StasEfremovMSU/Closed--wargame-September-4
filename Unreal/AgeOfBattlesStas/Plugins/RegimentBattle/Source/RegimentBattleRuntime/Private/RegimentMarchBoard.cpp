@@ -3831,6 +3831,7 @@ struct FRegimentDaylight
     float OriginalLightFunctionFade = 0.f;
     float OriginalLightFunctionBrightness = 1.f;
     float OriginalSkyIntensity = 0.f;
+    FLinearColor OriginalSunColor = FLinearColor::White;
     bool bOriginalUseTemperature = false;
 
     void Initialize(UWorld& World, AActor& Owner, const FVector& Origin)
@@ -3847,6 +3848,7 @@ struct FRegimentDaylight
                 continue;
             StockSun = Light;
             OriginalSunIntensity = Light->Intensity;
+            OriginalSunColor = Light->GetLightColor();
             OriginalSunRotation = Light->GetComponentRotation();
             OriginalSunMobility = Light->Mobility;
             OriginalLightFunction.Reset(Light->LightFunctionMaterial.Get());
@@ -3996,7 +3998,7 @@ struct FRegimentDaylight
     {
         static constexpr FRegimentSkyProfile StormSunset{
             {.016f, .006f, .008f}, {.094f, .035f, .017f}, {.007f, .004f, .005f}, {.087f, .032f, .019f},
-            {.33f, .115f, .027f}, {.235f, .99f, .30f, .59f}, -20.f, 6950.f, 0.f, 4.1f, 1.35f, 4.5f, .12f};
+            {.33f, .115f, .027f}, {.235f, .99f, .30f, .59f}, -20.f, 10500.f, 0.f, 5.85f, 1.6f, 4.5f, .12f};
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
         const bool bValleyMist = Terrain == battle::MarchTerrain::Hydaspes ||
@@ -4011,7 +4013,7 @@ struct FRegimentDaylight
         const bool bVistaCold = bCold || Terrain == battle::MarchTerrain::Austerlitz;
         if (bPalaepaphos || bMire)
         {
-            const FRotator FillAngle(bMire ? -39. : -50., bMire ? -66. : LightingAngle.Yaw + 141., 0.);
+            const FRotator FillAngle(bMire ? -35. : -50., bMire ? 67. : LightingAngle.Yaw + 141., 0.);
             if (!ProfileFill.IsValid())
                 if (AActor* Owner = BoardOwner.Get())
                 {
@@ -4031,8 +4033,8 @@ struct FRegimentDaylight
             {
                 auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
                 Light->SetWorldRotation(FillAngle);
-                Light->SetLightColor(bMire ? FLinearColor(.71f, .84f, 1.f) : FLinearColor(.74f, .84f, 1.f));
-                Light->SetIntensity(bMire ? 1.85f : 1.75f);
+                Light->SetLightColor(bMire ? FLinearColor(.52f, .73f, 1.f) : FLinearColor(.74f, .84f, 1.f));
+                Light->SetIntensity(bMire ? 3.60f : 1.75f);
             }
         }
         else
@@ -4044,6 +4046,8 @@ struct FRegimentDaylight
         if (UDirectionalLightComponent* Light = StockSun.Get())
         {
             Light->SetWorldRotation(LightingAngle);
+            if (bMire || ActiveSkyProfile == &StormSunset)
+                Light->SetLightColor(bMire ? FLinearColor(.74f, .87f, 1.f) : OriginalSunColor);
             Light->SetTemperature(SkyProfile.Temperature);
             Light->SetUseTemperature(true);
             Light->SetLightSourceAngle(SkyProfile.SourceAngle);
@@ -4152,6 +4156,7 @@ struct FRegimentDaylight
         else if (UDirectionalLightComponent* Light = StockSun.Get())
         {
             Light->SetWorldRotation(OriginalSunRotation);
+            Light->SetLightColor(OriginalSunColor);
             Light->SetUseTemperature(bOriginalUseTemperature);
             Light->SetTemperature(OriginalSunTemperature);
             Light->SetIntensity(OriginalSunIntensity);
