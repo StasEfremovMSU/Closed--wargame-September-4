@@ -7660,6 +7660,15 @@ bool FRegimentUmbrelstadtSurfaceTest::RunTest(const FString&)
     FRegimentBattleSession Session(std::move(Created.value), true, Preset.Field, Preset.Terrain, Preset.Id);
     const FVector Origin(40., 23000., 60.);
     const FVector Incline = FVector(0., .4, -1.).GetSafeNormal();
+    const auto PlanPoint = [](FVector2D At)
+    {
+        return FVector2D(18.95, 0.) + (At - FVector2D(18.95, 0.)) * 1.10;
+    };
+    const auto PlanPosition = [&](double X, double Y)
+    {
+        const auto At = PlanPoint({X, Y});
+        return battle::Vec3{float(At.X), float(At.Y), 0.f};
+    };
     const auto CheckSurface = [&](battle::Vec3 Position, double Height, const TCHAR* Label)
     {
         const FVector Expected = Origin + FVector(100. * Position.x, 100. * Position.y, Height);
@@ -7669,16 +7678,16 @@ bool FRegimentUmbrelstadtSurfaceTest::RunTest(const FString&)
         TestTrue(FString(Label) + TEXT(" oblique tactical pick"), Hit && Hit->Equals(Expected, 1.));
     };
     CheckSurface({6.f, 0.f, 0.f}, 0., TEXT("Unchanged field approach"));
-    CheckSurface({15.7f, 0.f, 0.f}, 8., TEXT("Western bridge deck"));
-    CheckSurface({28.f, 2.5f, 0.f}, 750., TEXT("Intermediate landing"));
-    CheckSurface({45.5f, 5.f, 0.f}, 1140., TEXT("Upper court"));
-    CheckSurface({45.5f, 22.f, 0.f}, 515., TEXT("Ascending bridge"));
-    const FVector UnderBridge(3850., 2200., 475.);
+    CheckSurface(PlanPosition(15.7, 0.), 8.8, TEXT("Western bridge deck"));
+    CheckSurface(PlanPosition(28., 2.5), 825., TEXT("Intermediate landing"));
+    CheckSurface(PlanPosition(45.5, 5.), 1254., TEXT("Upper court"));
+    CheckSurface(PlanPosition(45.5, 22.), 566.5, TEXT("Ascending bridge"));
+    const FVector UnderBridge(100. * PlanPoint({38.5, 22.}), 522.5);
     const FVector TowardBridge = FVector(1., 0., -.1).GetSafeNormal();
     TestFalse(TEXT("A ray into the side of the ascending bridge cannot issue a ground order"),
         Session.PickGround(Origin + UnderBridge, TowardBridge, Origin).IsSet());
     TestFalse(TEXT("A ray starting beneath the upper court cannot select the inside of its masonry"),
-        Session.PickGround(Origin + FVector(4550., 500., 1040.), -FVector::UpVector, Origin).IsSet());
+        Session.PickGround(Origin + FVector(100. * PlanPoint({45.5, 5.}), 1144.), -FVector::UpVector, Origin).IsSet());
     const auto CheckGrade = [&](FVector2D Start, FVector2D End, double StartCm, double EndCm, const TCHAR* Label)
     {
         const auto AtHeight = [&](FVector2D Point)
@@ -7695,9 +7704,11 @@ bool FRegimentUmbrelstadtSurfaceTest::RunTest(const FString&)
         }
         TestTrue(Label, bContinuous && FMath::IsNearlyEqual(Previous, EndCm, 1.));
     };
-    CheckGrade({29., 2.5}, {42., 2.5}, 750., 1140., TEXT("The western stairs climb continuously from the landing"));
-    CheckGrade({45.5, 30.}, {45.5, 14.35}, 8., 1140., TEXT("The southern stairs climb continuously from the lower gate"));
-    Session.AddGroundLine({45.5f, 14.35f, 0.f}, {45.5f, 29.4f, 0.f}, Origin, ERegimentFieldLineKind::Route);
+    CheckGrade(PlanPoint({29., 2.5}), PlanPoint({42., 2.5}), 825., 1254.,
+        TEXT("The western stairs climb continuously from the landing"));
+    CheckGrade(PlanPoint({45.5, 30.}), PlanPoint({45.5, 14.35}), 8.8, 1254.,
+        TEXT("The southern stairs climb continuously from the lower gate"));
+    Session.AddGroundLine(PlanPosition(45.5, 14.35), PlanPosition(45.5, 29.4), Origin, ERegimentFieldLineKind::Route);
     TestTrue(TEXT("A route preview follows the incline and the successive landings"), Session.FieldLines.Num() > 5 &&
         Algo::AllOf(Session.FieldLines, [&](const FRegimentFieldLine& Line)
         {

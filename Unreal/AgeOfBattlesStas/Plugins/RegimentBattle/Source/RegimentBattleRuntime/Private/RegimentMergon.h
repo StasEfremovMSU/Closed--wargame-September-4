@@ -122,6 +122,13 @@ struct FMergonTerraceBand
 
 struct FMergonFortress
 {
+    // The west gatehouse is the common anchor of the fortress plan and its crossings.
+    static constexpr double Scale = 1.10;
+    static constexpr double WestGatehouseX = 18.95;
+    static constexpr double BattlefieldX(double X) { return WestGatehouseX + (X - WestGatehouseX) * Scale; }
+    static constexpr double BattlefieldAxis(double At, bool bXAxis) { return bXAxis ? BattlefieldX(At) : At * Scale; }
+
+    // The authored plan below gives dimensions before scaling. RiverCm is the field's water level.
     static constexpr float Cell = 5.f;
     static constexpr float WallWidth = 1.6f;
     static constexpr float ArchDepth = 1.7f;

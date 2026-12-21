@@ -170,7 +170,8 @@ UTexture2D* BuildSoilAtlas(const FMergonFortress& Fort, FVector2D SurveySize, st
     });
     check(Gate);
     const FVector2D GateAt = Cm * FVector2D(Gate->Center);
-    const FBox2D Sill(GateAt + FVector2D(-194., -136.), GateAt + FVector2D(210., 136.));
+    const FBox2D Sill(GateAt + FMergonFortress::Scale * FVector2D(-194., -136.),
+        GateAt + FMergonFortress::Scale * FVector2D(210., 136.));
     const auto Byte = [](double Value) { return uint8(FMath::Clamp(FMath::RoundToInt(Value), 0, 255)); };
     ParallelFor(Height, [&](int32 Row)
     {
@@ -290,12 +291,13 @@ FDetails BuildDetails(const FMergonFortress& Fort, FVector2D HalfExtent, std::sp
     const FDynamicMeshAABBTree3 PlayableTree(&Ground, true);
     const FDynamicMeshAABBTree3 ExteriorTree(Exterior, Exterior != nullptr);
     // Model the two stepped envelopes separately. The bridge projects well beyond the western wall.
-    const double LowerCourt = Cm * Fort.LowerGate.Y - 770.;
-    const FVector2D East = Cm * FVector2D(Fort.Bounds.Max) + FVector2D(115.);
+    constexpr double Scale = FMergonFortress::Scale;
+    const double LowerCourt = Cm * Fort.LowerGate.Y - 770. * Scale;
+    const FVector2D East = Cm * FVector2D(Fort.Bounds.Max) + FVector2D(115. * Scale);
     TArray<FBox2D, TInlineAllocator<8>> Clearances;
-    Clearances.Emplace(FVector2D(Cm * Fort.WestGatehouse.X - 215., Cm * Fort.Bounds.Min.Y - 110.),
+    Clearances.Emplace(FVector2D(Cm * Fort.WestGatehouse.X - 215. * Scale, Cm * Fort.Bounds.Min.Y - 110. * Scale),
         FVector2D(East.X, LowerCourt));
-    Clearances.Emplace(FVector2D(Cm * Fort.LowerGate.X - 550., LowerCourt), East);
+    Clearances.Emplace(FVector2D(Cm * Fort.LowerGate.X - 550. * Scale, LowerCourt), East);
     for (const auto& Area : Areas)
         if (Area.feature == battle::TerrainFeature::Bridge || Area.feature == battle::TerrainFeature::Road)
             Clearances.Add(AreaBounds(Area));

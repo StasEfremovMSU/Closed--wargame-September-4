@@ -838,7 +838,7 @@ void FRegimentMissionRuntime::BeginTactical()
         const FVector2f Center = Bounds.GetCenter();
         // Keep the battlefield approach and the entire three-court outline in the opening view.
         Focus = Origin + FVector(100. * (Center.X - .24f * Size.X), 100. * (Center.Y - .1f * Size.Y),
-            .45 * FMergonFortress::UpperCourtCm);
+            .45 * FMergonFortress::UpperCourtCm * FMergonFortress::Scale);
         const double Span = 100. * FMath::Max(Size.X, Size.Y);
         CameraOffset = FVector(-.67, 1.04, 2.45) * Span;
         CameraScale = 1.0;

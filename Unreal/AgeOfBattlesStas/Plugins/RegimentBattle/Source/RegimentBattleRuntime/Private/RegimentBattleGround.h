@@ -38,7 +38,7 @@ inline TOptional<FVector> RegimentGroundPoint(const FVector& RayOrigin, const FV
             : RegimentPalaepaphosReliefCm(Earthworks, FVector2D(Position.X, Position.Y));
         return Position.Z - Ground - Earthwork;
     };
-    const double Maximum = Fortress ? FMergonFortress::UpperCourtCm : HillLimit + LocalLimit;
+    const double Maximum = Fortress ? FMergonFortress::UpperCourtCm * FMergonFortress::Scale : HillLimit + LocalLimit;
     const double Depth = Fortress ? RavineLimit : (bSignedRelief ? HillLimit : 0.0) + LocalLimit;
     double Start = FMath::Max(0.0, Base + Maximum / Ray.Z);
     double End = Base - Depth / Ray.Z;
