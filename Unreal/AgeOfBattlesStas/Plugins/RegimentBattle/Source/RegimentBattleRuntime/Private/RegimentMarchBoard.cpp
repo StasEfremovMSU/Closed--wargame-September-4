@@ -3996,7 +3996,7 @@ struct FRegimentDaylight
     {
         static constexpr FRegimentSkyProfile StormSunset{
             {.016f, .006f, .008f}, {.094f, .035f, .017f}, {.007f, .004f, .005f}, {.087f, .032f, .019f},
-            {.33f, .115f, .027f}, {.235f, .99f, .30f, .59f}, -20.f, 5650.f, 0.f, 4.1f, 1.19f, 4.5f, .12f};
+            {.33f, .115f, .027f}, {.235f, .99f, .30f, .59f}, -20.f, 6950.f, 0.f, 4.1f, 1.35f, 4.5f, .12f};
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
         const bool bValleyMist = Terrain == battle::MarchTerrain::Hydaspes ||
@@ -4031,8 +4031,8 @@ struct FRegimentDaylight
             {
                 auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
                 Light->SetWorldRotation(FillAngle);
-                Light->SetLightColor(bMire ? FLinearColor(1., .86f, .72f) : FLinearColor(.74f, .84f, 1.f));
-                Light->SetIntensity(bMire ? 1.03f : 1.75f);
+                Light->SetLightColor(bMire ? FLinearColor(.71f, .84f, 1.f) : FLinearColor(.74f, .84f, 1.f));
+                Light->SetIntensity(bMire ? 1.85f : 1.75f);
             }
         }
         else
@@ -5713,6 +5713,19 @@ struct FRegimentMarchBoard::FScene
                     TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar.M_FortAshlar"));
                 AddSurface(*Root, Terrain, MergonFortress->BuildPaving(), StoneMaterials, false, {}, Paving);
                 AddSurface(*Root, Terrain, MergonFortress->BuildMasonry(), StoneMaterials, false, {}, Ashlar);
+                constexpr B StoneworkMaterials[] = {B::WallPale, B::WallStone, B::PaphosShadow};
+                if (auto* Stonework = AddSurface(*Root, Terrain, RegimentMireStone::BuildStonework(Scenery), StoneworkMaterials))
+                {
+                    Stonework->ComponentTags.Add(TEXT("MergonFortressStonework"));
+                    if (auto* Limestone = LoadObject<UMaterialInterface>(nullptr,
+                        TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortLimestone.M_FortLimestone")))
+                        Stonework->SetMaterial(0, Limestone);
+                    if (Ashlar)
+                        Stonework->SetMaterial(1, Ashlar);
+                    if (auto* Shadow = LoadObject<UMaterialInterface>(nullptr,
+                        TEXT("/BattleScenery/Meshes/RoyalCastle/Materials/M_Shadow.M_Shadow")))
+                        Stonework->SetMaterial(2, Shadow);
+                }
                 for (const auto& Mesh : Terrain.Meshes)
                     if (auto* Component = Mesh.Get())
                         RegimentMireStone::Apply(*Component, BoardOrigin);
