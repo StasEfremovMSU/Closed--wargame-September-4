@@ -40,19 +40,29 @@ struct FSurfaceVertex
     uint8 Enclosure;
 };
 
-struct FGateJamMarker
+struct FClimbJam
 {
-    FVector Location;
+    int32 Count = 0;
+    uint64 LongestStallTicks = 0;
+    bool bGoingUp = false;
+
+    FString Label() const;
+};
+
+struct FJamMarker
+{
+    FVector Location = FVector::ZeroVector;
     int32 Blocked = 0;
     int32 Immobilized = 0;
     int32 Cleared = 0;
+    TOptional<FClimbJam> Climb;
 };
 
 struct FView
 {
     EMode Mode = EMode::Off;
     TArray<FPoint> Points;
-    TArray<FGateJamMarker> GateJams;
+    TArray<FJamMarker> JamMarkers;
     TArray<FPatch> Patches;
     TArray<FSurfaceVertex> SurfaceVertices;
     TArray<FIntVector> SurfaceTriangles;
@@ -62,7 +72,7 @@ struct FView
     double NextSample = 0.0;
 };
 
-void UpdateGateJamMarkers(FView& View, const battle::World& World,
+void UpdateJamMarkers(FView& View, const battle::World& World,
     TFunctionRef<FVector(const battle::Vec3&)> WorldLocation);
 
 inline void AddTerrainTriangle(FView& View, int32 A, int32 B, int32 C)

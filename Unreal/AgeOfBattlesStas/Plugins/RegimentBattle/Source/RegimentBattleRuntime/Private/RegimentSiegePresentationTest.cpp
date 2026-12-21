@@ -69,14 +69,14 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     View.Mode = EMode::Motion;
     const auto RefreshMarkers = [&]
     {
-        UpdateGateJamMarkers(View, World, [](const battle::Vec3& Point) { return FVector(Point.x, Point.y, Point.z); });
+        UpdateJamMarkers(View, World, [](const battle::Vec3& Point) { return FVector(Point.x, Point.y, Point.z); });
     };
     RefreshMarkers();
-    if (TestEqual(TEXT("Motion shows one marker per blocked gate"), View.GateJams.Num(), 2))
+    if (TestEqual(TEXT("Motion shows one marker per blocked gate"), View.JamMarkers.Num(), 2))
     {
-        TestEqual(TEXT("The inner gate groups both confirmed units"), View.GateJams[0].Blocked, 2);
-        TestEqual(TEXT("The outer gate ignores unconfirmed units"), View.GateJams[1].Blocked, 1);
-        TestEqual(TEXT("The outer marker is anchored at the gate"), View.GateJams[1].Location.Y, 10.);
+        TestEqual(TEXT("The inner gate groups both confirmed units"), View.JamMarkers[0].Blocked, 2);
+        TestEqual(TEXT("The outer gate ignores unconfirmed units"), View.JamMarkers[1].Blocked, 1);
+        TestEqual(TEXT("The outer marker is anchored at the gate"), View.JamMarkers[1].Location.Y, 10.);
     }
 
     World.units.resize(2);
@@ -88,39 +88,39 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
         .location = FrozenFigure.pose.position,
         .time_length_m = 20.f, .time_width_m = 10.f});
     RefreshMarkers();
-    if (TestEqual(TEXT("Both reasons share the same gate anchor"), View.GateJams.Num(), 2))
+    if (TestEqual(TEXT("Both reasons share the same gate anchor"), View.JamMarkers.Num(), 2))
     {
-        TestEqual(TEXT("Magical immobilization has its own count"), View.GateJams[0].Immobilized, 1);
-        TestEqual(TEXT("The other unit retains its jam count"), View.GateJams[0].Blocked, 1);
+        TestEqual(TEXT("Magical immobilization has its own count"), View.JamMarkers[0].Immobilized, 1);
+        TestEqual(TEXT("The other unit retains its jam count"), View.JamMarkers[0].Blocked, 1);
     }
 
     World.magic_effects.clear();
     RefreshMarkers();
-    if (TestEqual(TEXT("Both gates remain marked after stasis"), View.GateJams.Num(), 2))
+    if (TestEqual(TEXT("Both gates remain marked after stasis"), View.JamMarkers.Num(), 2))
     {
-        TestEqual(TEXT("Expired stasis removes the immobilization badge"), View.GateJams[0].Immobilized, 0);
-        TestEqual(TEXT("Both units return to the ordinary jam count"), View.GateJams[0].Blocked, 2);
+        TestEqual(TEXT("Expired stasis removes the immobilization badge"), View.JamMarkers[0].Immobilized, 0);
+        TestEqual(TEXT("Both units return to the ordinary jam count"), View.JamMarkers[0].Blocked, 2);
     }
 
     World.gate_jams[0].cleared_tick = World.gate_jams[1].cleared_tick = World.tick;
     RefreshMarkers();
-    if (TestEqual(TEXT("A recent clearance retains the gate marker"), View.GateJams.Num(), 2))
+    if (TestEqual(TEXT("A recent clearance retains the gate marker"), View.JamMarkers.Num(), 2))
     {
-        TestEqual(TEXT("Recovered units leave the jam count"), View.GateJams[0].Blocked, 0);
-        TestEqual(TEXT("The gate shows both successful clearances"), View.GateJams[0].Cleared, 2);
+        TestEqual(TEXT("Recovered units leave the jam count"), View.JamMarkers[0].Blocked, 0);
+        TestEqual(TEXT("The gate shows both successful clearances"), View.JamMarkers[0].Cleared, 2);
     }
     World.tick += 40;
     RefreshMarkers();
-    TestEqual(TEXT("Clearance expires after two battle seconds"), View.GateJams.Num(), 1);
+    TestEqual(TEXT("Clearance expires after two battle seconds"), View.JamMarkers.Num(), 1);
     View.Mode = EMode::Off;
     RefreshMarkers();
-    TestTrue(TEXT("Turning off debug removes gate markers"), View.GateJams.IsEmpty());
+    TestTrue(TEXT("Turning off debug removes gate markers"), View.JamMarkers.IsEmpty());
     View.Mode = EMode::Attack;
     RefreshMarkers();
-    TestEqual(TEXT("The attack map also shows gate jams"), View.GateJams.Num(), 1);
+    TestEqual(TEXT("The attack map also shows gate jams"), View.JamMarkers.Num(), 1);
     World.gate_jams.clear();
     RefreshMarkers();
-    TestTrue(TEXT("A reset removes the previous gate markers"), View.GateJams.IsEmpty());
+    TestTrue(TEXT("A reset removes the previous gate markers"), View.JamMarkers.IsEmpty());
     return !HasAnyErrors();
 }
 
@@ -166,24 +166,30 @@ bool FRegimentSiegeClimbJamMarkersTest::RunTest(const FString&)
 
     FView View;
     const auto WorldLocation = [](const Vec3& Point) { return FVector(100. * Point.x, 100. * Point.y, 100. * Point.z); };
-    const auto Refresh = [&] { UpdateGateJamMarkers(View, State, WorldLocation); };
+    const auto Refresh = [&] { UpdateJamMarkers(View, State, WorldLocation); };
     for (const EMode Mode : {EMode::Motion, EMode::Defense})
     {
         View.Mode = Mode;
         Refresh();
-        if (TestEqual(TEXT("The two ascenders share a marker and descent has its own"), View.GateJams.Num(), 2))
+        if (TestEqual(TEXT("The two ascenders share a marker and descent has its own"), View.JamMarkers.Num(), 2))
+        {
             TestTrue(TEXT("The ascent marker follows the longest-stalled climber"),
-                View.GateJams[0].Location.Equals(WorldLocation(Trapped), .01));
+                View.JamMarkers[0].Location.Equals(WorldLocation(Trapped), .01));
+            TestTrue(TEXT("The ascent label shows both soldiers and the longest wait"),
+                View.JamMarkers[0].Climb && View.JamMarkers[0].Climb->Label() == TEXT("Подъём · 2 чел. · 4 с"));
+            TestTrue(TEXT("The descent label reports its own count and wait"),
+                View.JamMarkers[1].Climb && View.JamMarkers[1].Climb->Label() == TEXT("Спуск · 1 чел. · 2 с"));
+        }
     }
     View.Mode = EMode::Off;
     Refresh();
-    TestTrue(TEXT("Turning off debug clears the ladder markers"), View.GateJams.IsEmpty());
+    TestTrue(TEXT("Turning off debug clears the ladder markers"), View.JamMarkers.IsEmpty());
     View.Mode = EMode::Attack;
     Refresh();
-    TestEqual(TEXT("Reopening the map shows jams still in progress"), View.GateJams.Num(), 2);
+    TestEqual(TEXT("Reopening the map shows jams still in progress"), View.JamMarkers.Num(), 2);
     State.fortress_climbs.clear();
     Refresh();
-    TestTrue(TEXT("When the ladder clears the overlay discards its labels"), View.GateJams.IsEmpty());
+    TestTrue(TEXT("When the ladder clears the overlay discards its labels"), View.JamMarkers.IsEmpty());
     return !HasAnyErrors();
 }
 

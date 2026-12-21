@@ -13044,10 +13044,16 @@ FString RegimentSiegePotential::GateRoofSourceLabel(EMode Mode, const std::vecto
     return Closest ? FString::Printf(TEXT("Ворота · крыша %d/%d"), int32(Closest->occupants), int32(Closest->capacity)) : FString{};
 }
 
-void RegimentSiegePotential::UpdateGateJamMarkers(FView& View, const battle::World& World,
+FString RegimentSiegePotential::FClimbJam::Label() const
+{
+    const int32 Seconds = FMath::RoundToInt(LongestStallTicks * FRegimentBattlePlayback::StepSeconds);
+    return FString::Printf(TEXT("%s · %d чел. · %d с"), bGoingUp ? TEXT("Подъём") : TEXT("Спуск"), Count, Seconds);
+}
+
+void RegimentSiegePotential::UpdateJamMarkers(FView& View, const battle::World& World,
     TFunctionRef<FVector(const battle::Vec3&)> WorldLocation)
 {
-    View.GateJams.Reset();
+    View.JamMarkers.Reset();
     if (View.Mode == EMode::Off || !World.scenario.fortress)
         return;
 
@@ -13070,16 +13076,41 @@ void RegimentSiegePotential::UpdateGateJamMarkers(FView& View, const battle::Wor
         else
         {
             const FVector Location = WorldLocation(battle::SiegeSegmentAimPoint(World, Jam.segment));
-            Index = View.GateJams.Add({Location});
+            Index = View.JamMarkers.Add({Location});
             MarkerIndices.Add(Jam.segment, Index);
         }
-        auto& Marker = View.GateJams[Index];
+        auto& Marker = View.JamMarkers[Index];
         if (Jam.cleared_tick)
             ++Marker.Cleared;
         else if (battle::IsGateJamImmobilized(World, Jam))
             ++Marker.Immobilized;
         else
             ++Marker.Blocked;
+    }
+
+    struct FLandingMarkers
+    {
+        int32 Ascent = INDEX_NONE;
+        int32 Descent = INDEX_NONE;
+    };
+    TMap<FVector, FLandingMarkers> LandingMarkers;
+    for (const auto& Jam : battle::SiegeClimbJamsDebug(World))
+    {
+        auto& Landing = LandingMarkers.FindOrAdd(FVector(Jam.landing.x, Jam.landing.y, Jam.landing.z));
+        int32& Index = Jam.going_up ? Landing.Ascent : Landing.Descent;
+        if (Index == INDEX_NONE)
+        {
+            Index = View.JamMarkers.AddDefaulted();
+            View.JamMarkers[Index].Climb.Emplace(FClimbJam{.bGoingUp = Jam.going_up});
+        }
+        auto& Marker = View.JamMarkers[Index];
+        auto& Climb = Marker.Climb.GetValue();
+        ++Climb.Count;
+        if (Jam.stalled_ticks > Climb.LongestStallTicks)
+        {
+            Climb.LongestStallTicks = Jam.stalled_ticks;
+            Marker.Location = WorldLocation(Jam.from);
+        }
     }
 }
 
@@ -13102,11 +13133,11 @@ void ARegimentBattleField::UpdateSiegePotential()
     }
     if (View.Mode == EMode::Off || !bSiege)
     {
-        View.GateJams.Reset();
+        View.JamMarkers.Reset();
         return;
     }
     const FVector Origin = GetBattleOrigin();
-    UpdateGateJamMarkers(View, World, [&](const battle::Vec3& Position)
+    UpdateJamMarkers(View, World, [&](const battle::Vec3& Position)
     {
         return Session->WorldLocation(Position, Origin);
     });

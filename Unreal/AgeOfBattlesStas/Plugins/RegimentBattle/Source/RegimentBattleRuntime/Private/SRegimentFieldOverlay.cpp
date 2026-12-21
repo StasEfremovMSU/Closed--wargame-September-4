@@ -77,12 +77,12 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     const FLinearColor ClearInk(FColor(164, 248, 211));
     const FLinearColor ImmobilizedInk(FColor(187, 200, 255));
     const FBox2D JamLabelArea(FVector2D(6., MarkerTop), FVector2D(Width - 6., Bottom));
-    for (const auto& Jam : View.GateJams)
+    for (const auto& Jam : View.JamMarkers)
     {
         FVector2D At;
         if (!Project(Jam.Location, At) || At.X < 6. || At.X > Width - 6. || At.Y < MarkerTop || At.Y > Bottom)
             continue;
-        const auto& AnchorInk = Jam.Blocked ? JamInk : Jam.Immobilized ? ImmobilizedInk : ClearInk;
+        const auto& AnchorInk = Jam.Blocked || Jam.Climb ? JamInk : Jam.Immobilized ? ImmobilizedInk : ClearInk;
         FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(),
             {At + FVector2D(0., -5.), At + FVector2D(5., 0.), At + FVector2D(0., 5.),
              At + FVector2D(-5., 0.), At + FVector2D(0., -5.)}, ESlateDrawEffect::None, AnchorInk, true, 2.f);
@@ -111,6 +111,8 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
             PaintLabel(FString::Printf(TEXT("Обездвижены · %d"), Jam.Immobilized), ImmobilizedBox, ImmobilizedInk);
         if (Jam.Cleared)
             PaintLabel(FString::Printf(TEXT("Сдвинуто · %d"), Jam.Cleared), ClearBox, ClearInk);
+        if (Jam.Climb)
+            PaintLabel(Jam.Climb->Label(), JamBox, JamInk);
     }
 
     struct FPlacedLabel
