@@ -1,3 +1,4 @@
+#include "ReplayIo.h"
 #include "TestSupport.h"
 #include "../src/Fortress.h"
 #include "../src/LocalMelee.h"
@@ -957,6 +958,67 @@ TEST_CASE("fortress.Daykan a narrow roof ladder admits only one direction") {
     const bool climbs = ascending.pose.position.z > flight->lower.z;
     const bool descends = descending.pose.position.z > flight->upper.z;
     CHECK(climbs != descends);
+}
+
+TEST_CASE("fortress.Daykan an obstructed climber is observed before being returned to a safe deck") {
+    constexpr Vec3 roof{-51.56f, -45.f, 7.58f};
+    auto scenario = DaykanWall(roof);
+    const auto ladders = FortressRoofLadderPaths(*scenario.fortress);
+    const auto flight = std::ranges::find_if(ladders, [&](const auto &ladder) {
+        return ladder.roof_lip && Distance(ladder.upper, roof) < 3.5f && ladder.lower.y > roof.y;
+    });
+    REQUIRE(flight != ladders.end());
+    scenario.units.front().speed = 0.f;
+    auto blocking_player = scenario.units.back();
+    blocking_player.id = {3};
+    scenario.units.push_back(blocking_player);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto rail = flight->roof_lip->front() - flight->lower;
+    const auto trapped = flight->lower + rail * .36f;
+    const auto blocker = flight->lower + rail * .46f;
+    FindUnit(world, {2})->pose.position = trapped;
+    FindUnit(world, {3})->pose.position = blocker;
+    FindUnit(world, {3})->control = ControlMode::PlayerControlled;
+    world.controlled = {3};
+
+    for (; world.tick < 40; ++world.tick)
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(SiegeClimbJamsDebug(world).empty());
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    const auto jams = SiegeClimbJamsDebug(world);
+    REQUIRE(jams.size() == 1);
+    CHECK(jams[0].unit == UnitId{2});
+    CHECK(jams[0].stalled_ticks == 40);
+    CHECK(jams[0].going_up);
+    CHECK(FindUnit(world, {2})->pose.position == trapped);
+
+    const test::TempDir temp;
+    const auto path = temp.path / "stalled-climber.json";
+    const auto saved = io::SaveSnapshot(path, Capture(world));
+    const auto diagnostic = saved.diagnostics.empty() ? "" : saved.diagnostics.front().message;
+    INFO(diagnostic);
+    REQUIRE(saved);
+    auto loaded = io::LoadSnapshot(path);
+    REQUIRE(loaded);
+    auto &restored = loaded.value.state;
+    CHECK(StateHash(restored) == StateHash(world));
+    for (; world.tick < 80; ++world.tick) {
+        restored.tick = world.tick;
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+        AdvanceCourtyardAssault(restored, .05f, nullptr);
+    }
+    CHECK(FindUnit(world, {2})->pose.position == trapped);
+    restored.tick = world.tick;
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    AdvanceCourtyardAssault(restored, .05f, nullptr);
+    const auto cleared = FindUnit(world, {2})->pose.position;
+    CHECK(cleared.z == doctest::Approx(flight->lower.z));
+    CHECK(FortressDeckMeleePath(world, cleared, flight->lower));
+    CHECK(FindUnit(world, {3})->pose.position == blocker);
+    CHECK(SiegeClimbJamsDebug(world).empty());
+    CHECK(StateHash(restored) == StateHash(world));
 }
 
 TEST_CASE("fortress.Daykan restores a climber saved on the former square tower route") {
