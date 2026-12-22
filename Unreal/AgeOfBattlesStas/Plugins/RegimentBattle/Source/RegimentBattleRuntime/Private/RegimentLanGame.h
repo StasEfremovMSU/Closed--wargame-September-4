@@ -34,7 +34,7 @@ public:
     void Init() override;
     void Shutdown() override;
     AGameModeBase* CreateGameModeForURL(FURL InURL, UWorld* InWorld) override;
-#if UE_ALLOW_EXEC_COMMANDS
+#if WITH_EDITOR && UE_ALLOW_EXEC_COMMANDS
     bool Exec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Out) override;
 #endif
     void OpenLanMenu();
@@ -58,9 +58,11 @@ private:
     FTSTicker::FDelegateHandle RoomTicker;
     TSharedPtr<SWidget> Panel;
     TWeakPtr<SWidget> PanelFocus;
+    TWeakPtr<SWidget> MenuFocus;
     TWeakObjectPtr<APlayerController> FocusedController;
     EScreen Screen = EScreen::Closed;
     FText Message;
+    FText LocalAddresses;
     FString LastAddress;
     int32 PlayerCount = INDEX_NONE;
     bool bLoggedRole = false;

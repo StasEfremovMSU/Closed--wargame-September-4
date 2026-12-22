@@ -104,9 +104,21 @@ AGameModeBase* URegimentLanGameInstance::CreateGameModeForURL(FURL InURL, UWorld
     return Super::CreateGameModeForURL(MoveTemp(InURL), InWorld);
 }
 
-#if UE_ALLOW_EXEC_COMMANDS
+#if WITH_EDITOR && UE_ALLOW_EXEC_COMMANDS
 bool URegimentLanGameInstance::Exec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Out)
 {
+    if (FParse::Command(&Cmd, TEXT("LanTrialHost")))
+    {
+        OpenLanMenu();
+        Host();
+        return true;
+    }
+    if (FParse::Command(&Cmd, TEXT("LanTrialJoin")))
+    {
+        OpenLanMenu();
+        Join(FText::FromString(Cmd));
+        return true;
+    }
     if (FParse::Command(&Cmd, TEXT("LanTrialLeave")))
     {
         Leave();
@@ -122,7 +134,11 @@ void URegimentLanGameInstance::OpenLanMenu()
         return;
     Message = FText::GetEmpty();
     Screen = EScreen::Menu;
+    if (FSlateApplication::IsInitialized())
+        MenuFocus = FSlateApplication::Get().GetKeyboardFocusedWidget();
     ShowPanel();
+    if (FSlateApplication::IsInitialized())
+        FSlateApplication::Get().SetKeyboardFocus(PanelFocus.Pin());
 }
 
 void URegimentLanGameInstance::Host()
@@ -144,6 +160,7 @@ void URegimentLanGameInstance::Join(const FText& Address)
     if (!Endpoint)
     {
         Message = LOCTEXT("InvalidAddress", "Введите IPv4-адрес. Порт можно указать через двоеточие, например 192.168.1.20:7777.");
+        UE_LOG(LogRegimentLan, Log, TEXT("LAN trial invalid endpoint"));
         return;
     }
     Message = FText::GetEmpty();
@@ -159,6 +176,17 @@ void URegimentLanGameInstance::Leave()
     {
         Screen = EScreen::Closed;
         RemovePanel();
+        if (auto* Controller = GetFirstLocalPlayerController())
+        {
+            FInputModeGameAndUI Mode;
+            Mode.SetHideCursorDuringCapture(false);
+            Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+            if (const auto Focus = MenuFocus.Pin())
+                Mode.SetWidgetToFocus(Focus);
+            Controller->SetInputMode(Mode);
+            Controller->SetShowMouseCursor(true);
+        }
+        MenuFocus.Reset();
         return;
     }
     if (Screen == EScreen::Joining || Screen == EScreen::Room)
@@ -185,6 +213,8 @@ void URegimentLanGameInstance::OnMapLoaded(UWorld* World)
         return;
 
     RemovePanel();
+    MenuFocus.Reset();
+    LocalAddresses = FText::GetEmpty();
     PlayerCount = INDEX_NONE;
     bLoggedRole = false;
     switch (World->GetNetMode())
@@ -193,6 +223,9 @@ void URegimentLanGameInstance::OnMapLoaded(UWorld* World)
     case NM_Client:
         Screen = EScreen::Room;
         Message = FText::GetEmpty();
+        JoinDeadline = 0.0;
+        if (World->GetNetMode() == NM_ListenServer)
+            LocalAddresses = GetLocalAddresses();
         if (auto* Driver = World->GetNetDriver())
         {
             Driver->InitialConnectTimeout = float(JoinTimeoutSeconds);
@@ -206,6 +239,7 @@ void URegimentLanGameInstance::OnMapLoaded(UWorld* World)
             Message = LOCTEXT("HostFailed", "Не удалось открыть комнату. Проверьте, доступен ли сетевой порт.");
         Screen = EScreen::Menu;
         JoinDeadline = 0.0;
+        UE_LOG(LogRegimentLan, Log, TEXT("LAN trial returned to standalone"));
         break;
     default:
         return;
@@ -269,11 +303,8 @@ bool URegimentLanGameInstance::UpdateRoom(float DeltaSeconds)
     if (!RegimentAuth::CanPlay())
     {
         RemovePanel();
-        if (bLoggedRole)
-        {
-            bLoggedRole = false;
+        if (Screen == EScreen::Room || Screen == EScreen::Joining || Screen == EScreen::Hosting)
             ReturnToMenu();
-        }
         return true;
     }
     if (Screen != EScreen::Closed)
@@ -288,9 +319,12 @@ bool URegimentLanGameInstance::UpdateRoom(float DeltaSeconds)
     {
         if (auto* Controller = GetFirstLocalPlayerController(); Controller && FocusedController.Get() != Controller)
         {
+            if (Screen == EScreen::Menu && !MenuFocus.IsValid() && FSlateApplication::IsInitialized())
+                MenuFocus = FSlateApplication::Get().GetKeyboardFocusedWidget();
             Controller->SetShowMouseCursor(true);
             FInputModeGameAndUI Mode;
             Mode.SetHideCursorDuringCapture(false);
+            Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
             if (const auto Focus = PanelFocus.Pin())
                 Mode.SetWidgetToFocus(Focus);
             Controller->SetInputMode(Mode);
@@ -308,7 +342,6 @@ bool URegimentLanGameInstance::UpdateRoom(float DeltaSeconds)
         UE_LOG(LogRegimentLan, Log, TEXT("LAN trial role=%s"),
             GetWorld()->GetNetMode() == NM_ListenServer ? TEXT("Host") : TEXT("Guest"));
         bLoggedRole = true;
-        JoinDeadline = 0.0;
     }
     if (const auto* State = GetWorld()->GetGameState(); State && PlayerCount != State->PlayerArray.Num())
     {
@@ -377,7 +410,6 @@ void URegimentLanGameInstance::ShowPanel()
                 Join(Text);
         });
     TSharedPtr<SButton> BackButton;
-    const FText LocalAddresses = GetLocalAddresses();
     Panel = SNew(SBorder)
         .BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
         .BorderBackgroundColor(FLinearColor(.025f, .022f, .018f, 1.f))
@@ -452,8 +484,6 @@ void URegimentLanGameInstance::ShowPanel()
         PanelFocus = Address;
     else
         PanelFocus = BackButton;
-    if (FSlateApplication::IsInitialized())
-        FSlateApplication::Get().SetKeyboardFocus(PanelFocus.Pin());
 }
 
 void URegimentLanGameInstance::RemovePanel()
