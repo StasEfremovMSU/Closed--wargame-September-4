@@ -24,11 +24,11 @@ $null = New-Item -ItemType Directory -Path $logDir
 $runs = [System.Collections.Generic.List[object]]::new()
 
 function Start-TrialProcess {
-    param([string]$Name, [string]$Url, [string[]]$ExtraArguments = @())
+    param([string]$Name, [string[]]$ExtraArguments = @())
 
     $log = Join-Path $logDir "$Name.log"
     $arguments = @(
-        ('"' + $project + '"'), $Url, '-game', '-nullrhi', '-nosound',
+        ('"' + $project + '"'), $map, '-game', '-nullrhi', '-nosound',
         '-unattended', '-noLiveCoding', '-DisablePlugins=UdpMessaging,TcpMessaging',
         '-ddc=InstalledNoZenLocalFallback', ('-LocalDataCachePath="' + $cacheDir + '"'),
         ('-abslog="' + $log + '"')
@@ -87,10 +87,15 @@ function Wait-TrialCheckpoint {
 
 Write-Host "LAN trial logs: $logDir"
 try {
-    $hostRun = Start-TrialProcess -Name Host -Url "${map}?listen" -ExtraArguments @("-port=$Port", '-multihome=127.0.0.1')
+    $hostRun = Start-TrialProcess -Name Host -ExtraArguments @(
+        '-ExecCmds="LanTrialHost"', "-port=$Port", '-multihome=127.0.0.1'
+    )
     Wait-TrialCheckpoint $hostRun 'LAN trial role=Host\b'
+    Wait-TrialCheckpoint $hostRun "LogNet: Created socket for bind address: 127\.0\.0\.1:$Port\b"
+    Wait-TrialCheckpoint $hostRun "IpNetDriver listening on port $Port\b"
 
-    $guestRun = Start-TrialProcess -Name Guest -Url "127.0.0.1:$Port"
+    $joinCommand = '-ExecCmds="LanTrialJoin 127.0.0.1:' + $Port + '"'
+    $guestRun = Start-TrialProcess -Name Guest -ExtraArguments $joinCommand
     Wait-TrialCheckpoint $guestRun 'LAN trial role=Guest\b'
     Wait-TrialCheckpoint $hostRun 'LAN trial connected=2\b'
     Wait-TrialCheckpoint $guestRun 'LAN trial connected=2\b'
@@ -98,7 +103,7 @@ try {
         throw "A room participant exited before the room check completed. Logs: $logDir"
     }
 
-    $thirdRun = Start-TrialProcess -Name Third -Url "127.0.0.1:$Port"
+    $thirdRun = Start-TrialProcess -Name Third -ExtraArguments $joinCommand
     Wait-TrialCheckpoint $hostRun 'LAN trial rejected: Room full\b'
     Wait-TrialCheckpoint $thirdRun 'LAN trial failure=[^\r\n]*Room full\b'
     if ((Read-TrialLog $thirdRun) -cmatch 'LAN trial role=Guest\b') {
@@ -111,14 +116,18 @@ try {
     Wait-TrialCheckpoint $hostRun 'LAN trial connected=1\b' -AfterOffset $beforeDisconnect
 
     $beforeRejoin = (Read-TrialLog $hostRun).Length
-    $rejoinRun = Start-TrialProcess -Name Rejoin -Url "127.0.0.1:$Port"
+    $rejoinRun = Start-TrialProcess -Name Rejoin -ExtraArguments $joinCommand
     Wait-TrialCheckpoint $rejoinRun 'LAN trial role=Guest\b'
     Wait-TrialCheckpoint $hostRun 'LAN trial connected=2\b' -AfterOffset $beforeRejoin
     Wait-TrialCheckpoint $rejoinRun 'LAN trial connected=2\b'
-    Stop-TrialProcess $rejoinRun
-    Stop-TrialProcess $hostRun
 
-    $soloRun = Start-TrialProcess -Name Standalone -Url $map -ExtraArguments @('-RegimentMissionSmoke')
+    $beforeHostLoss = (Read-TrialLog $rejoinRun).Length
+    Stop-TrialProcess $hostRun
+    Wait-TrialCheckpoint $rejoinRun 'LAN trial failure=(ConnectionTimeout|ConnectionLost)\b' -AfterOffset $beforeHostLoss
+    Wait-TrialCheckpoint $rejoinRun 'LAN trial returned to standalone\b' -AfterOffset $beforeHostLoss
+    Stop-TrialProcess $rejoinRun
+
+    $soloRun = Start-TrialProcess -Name Standalone -ExtraArguments '-RegimentMissionSmoke'
     if (!$soloRun.Process.WaitForExit($TimeoutSeconds * 1000)) {
         throw "Standalone mission timed out. Log: $($soloRun.Log)"
     }
@@ -128,7 +137,7 @@ try {
         $soloLog -cmatch 'LAN trial role=(?:Host|Guest)\b') {
         throw "Standalone mission did not advance in local mode. Exit: $($soloRun.Process.ExitCode). Log: $($soloRun.Log)"
     }
-    Write-Host "Verified loopback roles, capacity rejection, disconnect and rejoin, and standalone mission progress. Logs: $logDir"
+    Write-Host "Verified LAN menu actions, loopback roles, capacity rejection, rejoin, return to standalone on host loss, and local mission progress. Logs: $logDir"
 } finally {
     for ($index = $runs.Count - 1; $index -ge 0; $index--) {
         try {
