@@ -4,6 +4,8 @@
 #include "RegimentFigureEquipment.h"
 #include "RegimentGameModules.h"
 #include "RegimentHistoricalCampaign.h"
+#include "RegimentLanGame.h"
+#include "Engine/World.h"
 #include "RegimentMissionScenario.h"
 #include "RegimentMissionTutorial.h"
 #include "SRegimentHistoricalIllustrations.h"
@@ -2820,6 +2822,16 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                     {
                         if (OnShowStatistics)
                             OnShowStatistics();
+                        return FReply::Handled();
+                    }))
+                ]
+                + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
+                [
+                    Action(LOCTEXT("LanRoomEntrance", "Сетевая игра"), FOnClicked::CreateLambda([this]
+                    {
+                        if (auto* ActiveWorld = World.Get())
+                            if (auto* Game = ActiveWorld->GetGameInstance<URegimentLanGameInstance>())
+                                Game->OpenLanMenu();
                         return FReply::Handled();
                     }))
                 ]

@@ -8612,6 +8612,11 @@ ARegimentBattleField::~ARegimentBattleField() = default;
 void ARegimentBattleField::BeginPlay()
 {
     Super::BeginPlay();
+    if (GetNetMode() != NM_Standalone)
+    {
+        SetActorTickEnabled(false);
+        return;
+    }
     if (TimberMaterial)
     {
         auto* Timber = UMaterialInstanceDynamic::Create(TimberMaterial, this);
