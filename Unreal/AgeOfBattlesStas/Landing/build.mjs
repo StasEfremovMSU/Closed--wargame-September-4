@@ -20,14 +20,16 @@ if (commit) {
 }
 
 const template = await readFile("public/index.html", "utf8");
+const date = new Date(release.publishedAt);
+const dateFormat = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" };
 const fields = {
   DOWNLOAD_PATH: windows.url,
+  RELEASE_PRODUCT: release.product.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"),
   SIZE_MB: Math.round(windows.size / 1_000_000),
   RELEASE_VERSION: release.version,
   RELEASE_DATE: release.publishedAt,
-  DATE_LABEL: new Intl.DateTimeFormat("ru-RU", {
-    day: "numeric", month: "long", year: "numeric", timeZone: "UTC"
-  }).format(new Date(release.publishedAt)).replace(/\sг\.$/u, ""),
+  DATE_LABEL: new Intl.DateTimeFormat("ru-RU", dateFormat).format(date).replace(/\sг\.$/u, ""),
+  DATE_LABEL_EN: new Intl.DateTimeFormat("en-GB", dateFormat).format(date),
   SHA256: windows.sha256
 };
 const page = template.replace(/\{\{([A-Z_0-9]+)\}\}/g, (_, name) => {
@@ -38,12 +40,13 @@ await mkdir("dist/channels/alpha", { recursive: true });
 await Promise.all([
   writeFile("dist/index.html", page),
   copyFile("public/site.css", "dist/site.css"),
+  copyFile("public/language.js", "dist/language.js"),
   copyFile("public/battlefront.webp", "dist/battlefront.webp"),
   copyFile("public/waterloo-hougoumont-1280.webp", "dist/waterloo-hougoumont-1280.webp"),
   copyFile("public/waterloo-hougoumont.webp", "dist/waterloo-hougoumont.webp"),
   copyFile("public/sekigahara-1280.webp", "dist/sekigahara-1280.webp"),
   copyFile("public/sekigahara.webp", "dist/sekigahara.webp"),
-  copyFile("public/eastern-daykan-1280.webp", "dist/eastern-daykan-1280.webp"),
-  copyFile("public/eastern-daykan.webp", "dist/eastern-daykan.webp"),
+  copyFile("public/stonewatch-1280.webp", "dist/stonewatch-1280.webp"),
+  copyFile("public/stonewatch.webp", "dist/stonewatch.webp"),
   writeFile("dist/channels/alpha/latest.json", JSON.stringify(release, null, 2) + "\n")
 ]);

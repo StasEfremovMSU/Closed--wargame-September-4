@@ -4,21 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#141b1d">
-  <meta name="description" content="Banners of Realms (БОР) — тактическая игра об исторических и фэнтезийных сражениях. Тестовая сборка для Windows.">
-  <title>BANNERS OF REALMS — Знамёна миров</title>
-  <link rel="stylesheet" href="site.css?v=bor-1">
+  <meta name="description" content="Banners of Realms (БОР) — тактическая игра об исторических и фэнтезийных сражениях. Тестовая сборка для Windows." data-en-content="Banners of Realms (BOR) is a tactical game of historical and fantasy battles. Alpha build for Windows.">
+  <title data-en="BANNERS OF REALMS">BANNERS OF REALMS — Знамёна миров</title>
+  <link rel="stylesheet" href="site.css?v=bor-2">
+  <script src="language.js" defer></script>
 </head>
 <body>
   <header class="masthead">
     <div class="wrap mast-inner">
-      <a class="brand" href="#top" aria-label="БОР — к началу">
+      <a class="brand" href="#top" aria-label="БОР — к началу" data-en-aria-label="BOR — back to top">
         <svg viewBox="0 0 42 46" width="36" height="40" fill="none" aria-hidden="true">
           <path d="M3 5h36M7 8v22l8 6V12m4-4v30l4 4 4-4V12m4-4v26l5-5V8" stroke="currentColor" stroke-width="2.1"/>
           <path d="m18 4 3-3 3 3-3 3zM9 10h5v17l-5-4zm11 0h5v22l-2.5 4-2.5-4zm12 0h3v14l-3 3z" fill="currentColor"/>
         </svg><span>BOR</span>
       </a>
-      <nav aria-label="Навигация"><a href="#realms">Миры</a><a href="#gallery">Галерея</a><a href="#announcements">Новости</a></nav>
+      <nav aria-label="Навигация" data-en-aria-label="Navigation"><a href="#realms" data-en="Realms">Миры</a><a href="#gallery" data-en="Gallery">Галерея</a><a href="#announcements" data-en="News">Новости</a></nav>
       <a class="platform" href="https://wargamesrealms.ru/">Wargames Realms <span aria-hidden="true">↗</span></a>
+      <div class="language-switch" role="group" aria-label="Язык сайта" data-en-aria-label="Site language" hidden>
+        <button type="button" lang="ru" data-language="ru" aria-label="Русский" data-en-aria-label="Russian" aria-pressed="true">RU</button>
+        <button type="button" lang="en" data-language="en" aria-label="English" aria-pressed="false">EN</button>
+      </div>
     </div>
   </header>
   <main id="top">
@@ -27,36 +32,36 @@
       <div class="wrap hero-content">
         <p class="eyebrow"><i aria-hidden="true"></i> Wargames Realms: BOR</p>
         <h1 id="title" aria-label="BANNERS OF REALMS"><span>BANNERS</span> <span><em>OF</em> REALMS</span></h1>
-        <p class="russian-name">Знамёна миров</p>
-        <p class="intro">Командуй армией. Возглавь свой полк. Измени ход истории.</p>
+        <p class="russian-name" data-ru-only>Знамёна миров</p>
+        <p class="intro" data-en="Command an army. Lead your regiment. Change the course of history.">Командуй армией. Возглавь свой полк. Измени ход истории.</p>
         <div class="hero-actions">
           <a class="download" href="{{DOWNLOAD_PATH}}" download>
-            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M1 3.8 8.6 2.7v6.6H1zm8.8-1.3L19 1v8.3H9.8zM1 10.5h7.6v6.7L1 16.1zm8.8 0H19V19l-9.2-1.6z"/></svg> Скачать для Windows
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M1 3.8 8.6 2.7v6.6H1zm8.8-1.3L19 1v8.3H9.8zM1 10.5h7.6v6.7L1 16.1zm8.8 0H19V19l-9.2-1.6z"/></svg> <span data-en="Download for Windows">Скачать для Windows</span>
           </a>
-          <a class="explore" href="#realms">Исследовать миры <span aria-hidden="true">↓</span></a>
+          <a class="explore" href="#realms"><span class="explore-label" data-en="Explore the realms">Исследовать миры</span> <span aria-hidden="true">↓</span></a>
         </div>
-        <p class="release">Предыдущая альфа · {{RELEASE_VERSION}} · x64 · {{SIZE_MB}} МБ</p>
+        <p class="release" data-en="Previous alpha · {{RELEASE_PRODUCT}} · {{RELEASE_VERSION}} · x64 · {{SIZE_MB}} MB">Предыдущая альфа · {{RELEASE_PRODUCT}} · {{RELEASE_VERSION}} · x64 · {{SIZE_MB}} МБ</p>
       </div>
     </section>
     <section class="realms" id="realms" aria-labelledby="realm-title">
       <div class="wrap">
-        <div class="section-head"><div><p class="section-label">Атлас БОР</p><h2 id="realm-title">Миры сражений</h2></div>
-        <p>Исторические и фэнтезийные сражения в реальном времени. Управляйте армией с высоты или ведите полк в бой за офицера.</p></div>
+        <div class="section-head"><div><p class="section-label" data-en="BOR Atlas">Атлас БОР</p><h2 id="realm-title" data-en="Battle Realms">Миры сражений</h2></div>
+        <p data-en="Fight historical and fantasy battles in real time. Command an army from above or lead a regiment into battle as an officer.">Исторические и фэнтезийные сражения в реальном времени. Управляйте армией с высоты или ведите полк в бой за офицера.</p></div>
         <div class="atlas">
-          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M4 23h24M6 20h20M6 10l10-6 10 6zM9 12v7m5-7v7m5-7v7m5-7v7"/></svg><span lang="en">Antiquity</span><small>Античность</small></summary><p>Сомкните ряды пехоты и сохраните строй при сближении армий.</p></details>
-          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M7 25h18l-2-12H9zm1-12V7h4v3h3V6h3v4h3V7h4v6M13 25v-6a3 3 0 016 0v6"/></svg><span lang="en">Medieval</span><small>Средневековье</small></summary><p>Укройте фланги пехотой и выберите момент для удара конницы.</p></details>
-          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M4 17l20-10 3 5-18 8zM8 16l2 4m13-12 3 5M17 21l8 4M16 21a4 4 0 11-8 0 4 4 0 018 0z"/></svg><span lang="en">Gunpowder</span><small>Эпоха пороха</small></summary><p>Согласуйте движение полков и огонь по наступающему противнику.</p></details>
-          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M4 17c3 0 5-4 8-7 2-2 6-2 8 0 3 3 5 7 8 7l-4 4H8zM7 18h18m-9-5v3"/></svg><span lang="en">Napoleonic</span><small>Наполеоновские войны</small></summary><p>Разверните полки на поле Ватерлоо и вступите в бой за Угумон.</p></details>
-          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M16 3l2.5 8.5L26 15l-7.5 3.5L16 28l-2.5-9.5L6 15l7.5-3.5zM25 4v5m-2.5-2.5h5"/></svg><span lang="en">Arcane</span><small>Фэнтезийные сражения</small></summary><p>Возглавьте одну из армий, поднимите в небо дракона и обрушьте на врага метель или стену огня.</p></details>
+          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M4 23h24M6 20h20M6 10l10-6 10 6zM9 12v7m5-7v7m5-7v7m5-7v7"/></svg><span data-en="Antiquity">Античность</span></summary><p data-en="Close your infantry ranks and hold formation as the armies draw together.">Сомкните ряды пехоты и сохраните строй при сближении армий.</p></details>
+          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M7 25h18l-2-12H9zm1-12V7h4v3h3V6h3v4h3V7h4v6M13 25v-6a3 3 0 016 0v6"/></svg><span data-en="Middle Ages">Средневековье</span></summary><p data-en="Cover your flanks with infantry and time your cavalry charge.">Укройте фланги пехотой и выберите момент для удара конницы.</p></details>
+          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M4 17l20-10 3 5-18 8zM8 16l2 4m13-12 3 5M17 21l8 4M16 21a4 4 0 11-8 0 4 4 0 018 0z"/></svg><span data-en="Age of Gunpowder">Эпоха пороха</span></summary><p data-en="Coordinate your regiments’ movements and fire on the advancing enemy.">Согласуйте движение полков и огонь по наступающему противнику.</p></details>
+          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M4 17c3 0 5-4 8-7 2-2 6-2 8 0 3 3 5 7 8 7l-4 4H8zM7 18h18m-9-5v3"/></svg><span data-en="Napoleonic Wars">Наполеоновские войны</span></summary><p data-en="Deploy your regiments at Waterloo and join the fight for Hougoumont.">Разверните полки на поле Ватерлоо и вступите в бой за Угумон.</p></details>
+          <details name="realms"><summary><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.25"><path d="M16 3l2.5 8.5L26 15l-7.5 3.5L16 28l-2.5-9.5L6 15l7.5-3.5zM25 4v5m-2.5-2.5h5"/></svg><span data-en="Fantasy Battles">Фэнтезийные сражения</span></summary><p data-en="Lead an army, take to the skies on a dragon, and unleash a blizzard or a wall of fire on the enemy.">Возглавьте одну из армий, поднимите в небо дракона и обрушьте на врага метель или стену огня.</p></details>
         </div>
       </div>
     </section>
-    <div class="wrap section-head journal-head"><div><p class="section-label">Вести из миров</p><h2>Новости игры</h2></div></div>
+    <div class="wrap section-head journal-head"><div><p class="section-label" data-en="News from the Realms">Вести из миров</p><h2 data-en="Game News">Новости игры</h2></div></div>
     <div class="wrap announcements" id="announcements">
       <section class="notice notice-magic" aria-labelledby="magic-mode">
         <header class="notice-header">
-          <p class="notice-kicker">Новый режим</p>
-          <h2 id="magic-mode">Arcane — фэнтезийные сражения</h2>
+          <p class="notice-kicker" data-en="New Mode">Новый режим</p>
+          <h2 id="magic-mode" data-en="Fantasy Battles">Фэнтезийные сражения</h2>
           <svg class="notice-emblem" viewBox="0 0 124 124" width="124" height="124" aria-hidden="true" focusable="false">
             <path d="M62 4 113 20v38c0 28-17 49-51 62C28 107 11 86 11 58V20Z"
                   fill="currentColor" fill-opacity=".09" stroke="currentColor" stroke-opacity=".62"/>
@@ -76,15 +81,15 @@
                   fill="none" stroke="var(--notice-ground)" stroke-width="1.7" stroke-linecap="round"/>
           </svg>
         </header>
-        <p class="notice-copy">Режим вдохновлён настольной игрой «Кольцо власти» компании «Звезда». Возглавьте одну из армий, поднимите в небо дракона и обрушьте на врага метель или стену огня.</p>
+        <p class="notice-copy" data-en="Lead an army, take to the skies on a dragon, and unleash a blizzard or a wall of fire on the enemy.">Возглавьте одну из армий, поднимите в небо дракона и обрушьте на врага метель или стену огня.</p>
         <div class="notice-links">
-          <a class="notice-action" href="#eastern-daykan">Смотреть штурм Восточного Дайкана</a>
+          <a class="notice-action" href="#stonewatch" data-en="See the Assault on Stonewatch">Смотреть штурм Каменного Рубежа</a>
         </div>
       </section>
       <section class="notice notice-account" aria-labelledby="shared-account">
         <header class="notice-header">
           <p class="notice-kicker">Wargames Realms</p>
-          <h2 id="shared-account">Единый аккаунт</h2>
+          <h2 id="shared-account" data-en="One Account">Единый аккаунт</h2>
           <svg class="notice-emblem" viewBox="0 0 124 124" width="124" height="124" aria-hidden="true" focusable="false">
             <path d="M62 4 103 21 120 62 103 103 62 120 21 103 4 62 21 21Z"
                   fill="currentColor" fill-opacity=".09" stroke="currentColor" stroke-opacity=".62"/>
@@ -105,41 +110,41 @@
                   stroke-opacity=".62" stroke-linecap="round"/>
           </svg>
         </header>
-        <p class="notice-copy">В игру можно войти с тем же аккаунтом, что и на сайте Wargames Realms. Подпишитесь, чтобы получать доступ к новым интерфейсам и приложениям по мере их выхода.</p>
+        <p class="notice-copy" data-en="Sign in to the game with the same account you use on the Wargames Realms website. Subscribe to access new interfaces and applications as they are released.">В игру можно войти с тем же аккаунтом, что и на сайте Wargames Realms. Подпишитесь, чтобы получать доступ к новым интерфейсам и приложениям по мере их выхода.</p>
         <div class="notice-links">
-          <a class="notice-action" href="https://wargamesrealms.ru/app/#/account/access">Подписки и коды доступа</a>
-          <a class="notice-secondary" href="https://wargamesrealms.ru/">На главную Wargames Realms</a>
+          <a class="notice-action" href="https://wargamesrealms.ru/app/#/account/access" data-en="Subscriptions and access codes">Подписки и коды доступа</a>
+          <a class="notice-secondary" href="https://wargamesrealms.ru/" data-en="Wargames Realms home">На главную Wargames Realms</a>
         </div>
       </section>
     </div>
     <div class="wrap field-notes">
       <section aria-labelledby="battles">
-        <h2 id="battles">От Античности до Ватерлоо</h2>
-        <p>Семь эпох, исторические сценарии и три кампании. Выберите битву и отдавайте приказы пехоте, кавалерии и артиллерии.</p>
+        <h2 id="battles" data-en="From Antiquity to Waterloo">От Античности до Ватерлоо</h2>
+        <p data-en="Seven eras, historical scenarios, and three campaigns. Choose a battle and command your infantry, cavalry, and artillery.">Семь эпох, исторические сценарии и три кампании. Выберите битву и отдавайте приказы пехоте, кавалерии и артиллерии.</p>
       </section>
       <section aria-labelledby="changes">
-        <h2 id="changes">В доступной альфе</h2>
-        <p>В редакторе карт теперь можно выбрать фракцию и состав полков. В обучении появились уроки за мага и дракона.</p>
+        <h2 id="changes" data-en="In the Available Alpha">В доступной альфе</h2>
+        <p data-en="The map editor lets you choose a faction and set up its regiments. New tutorials let you play as a mage or a dragon.">В редакторе карт теперь можно выбрать фракцию и состав полков. В обучении появились уроки за мага и дракона.</p>
       </section>
       <section aria-labelledby="install">
-        <h2 id="install">Как запустить</h2>
+        <h2 id="install" data-en="Getting Started">Как запустить</h2>
         <ol>
-          <li>Запустите скачанный установщик. В нём пока отображается прежнее название игры.</li>
-          <li>Выберите папку и завершите установку. При необходимости установщик добавит Microsoft Visual C++.</li>
-          <li>Запустите игру и войдите в аккаунт Wargames Realms.</li>
+          <li data-en="Run the downloaded installer. It displays the former game title, Age of Battles.">Запустите скачанный установщик. В нём пока отображается прежнее название игры.</li>
+          <li data-en="Choose a destination folder and complete setup. The installer will add Microsoft Visual C++ if required.">Выберите папку и завершите установку. При необходимости установщик добавит Microsoft Visual C++.</li>
+          <li data-en="Launch the game and sign in to your Wargames Realms account.">Запустите игру и войдите в аккаунт Wargames Realms.</li>
         </ol>
-        <p>Установщик доступен без аккаунта. Для входа в игру можно <a href="https://wargamesrealms.ru/app/#/register" style="color: var(--gold)">создать аккаунт</a> или <a href="https://wargamesrealms.ru/reset-password" style="color: var(--gold)">сбросить пароль</a>.</p>
+        <p><span data-en="You can download the installer without an account. To sign in to the game, you can">Установщик доступен без аккаунта. Для входа в игру можно</span> <a href="https://wargamesrealms.ru/app/#/register" style="color: var(--gold)" data-en="create an account">создать аккаунт</a> <span data-en="or">или</span> <a href="https://wargamesrealms.ru/reset-password" style="color: var(--gold)" data-en="reset your password">сбросить пароль</a>.</p>
       </section>
     </div>
-    <section class="wrap gallery" id="gallery" aria-labelledby="gallery-title"><div class="section-head"><div><p class="section-label">Галерея</p><h2 id="gallery-title">На поле боя</h2></div></div><div class="gallery-grid"><figure class="battlefield-shot" id="waterloo">
+    <section class="wrap gallery" id="gallery" aria-labelledby="gallery-title"><div class="section-head"><div><p class="section-label" data-en="Gallery">Галерея</p><h2 id="gallery-title" data-en="On the Battlefield">На поле боя</h2></div></div><div class="gallery-grid"><figure class="battlefield-shot" id="waterloo">
       <img src="waterloo-hougoumont-1280.webp"
            srcset="waterloo-hougoumont-1280.webp 1280w, waterloo-hougoumont.webp 2560w"
            sizes="(min-width: 90rem) 73rem, 89vw" width="2560" height="1440"
            loading="lazy" decoding="async"
-           alt="Британские и французские полки у дома и рощи на поле Ватерлоо">
+           alt="Британские и французские полки у дома и рощи на поле Ватерлоо" data-en-alt="British and French regiments by a house and grove on the Waterloo battlefield">
       <figcaption>
-        <span>Ватерлоо, 1815 · Угумон</span>
-        <a href="waterloo-hougoumont.webp">Открыть в полном размере</a>
+        <span data-en="Waterloo, 1815 · Hougoumont">Ватерлоо, 1815 · Угумон</span>
+        <a href="waterloo-hougoumont.webp" data-en="Open full-size image">Открыть в полном размере</a>
       </figcaption>
     </figure>
     <figure class="battlefield-shot" id="sekigahara">
@@ -147,29 +152,29 @@
            srcset="sekigahara-1280.webp 1280w, sekigahara.webp 1920w"
            sizes="(min-width: 90rem) 73rem, 89vw" width="1920" height="1080"
            loading="lazy" decoding="async"
-           alt="Синие и зелёные отряды с копьями и знамёнами сходятся в долине">
+           alt="Синие и зелёные отряды с копьями и знамёнами сходятся в долине" data-en-alt="Blue and green units carrying spears and banners converge in a valley">
       <figcaption>
-        <span>Сэкигахара, 1600 · Бой в долине</span>
-        <a href="sekigahara.webp">Открыть в полном размере</a>
+        <span data-en="Sekigahara, 1600 · Battle in the Valley">Сэкигахара, 1600 · Бой в долине</span>
+        <a href="sekigahara.webp" data-en="Open full-size image">Открыть в полном размере</a>
       </figcaption>
     </figure>
-    <figure class="battlefield-shot" id="eastern-daykan">
-      <img src="eastern-daykan-1280.webp"
-           srcset="eastern-daykan-1280.webp 1280w, eastern-daykan.webp 1920w"
+    <figure class="battlefield-shot" id="stonewatch">
+      <img src="stonewatch-1280.webp"
+           srcset="stonewatch-1280.webp 1280w, stonewatch.webp 1920w"
            sizes="(min-width: 90rem) 73rem, 89vw" width="1920" height="1080"
            loading="lazy" decoding="async"
-           alt="Осадные башни, лестницы и ряды пехоты у каменных стен крепости">
+           alt="Осадные башни, лестницы и ряды пехоты у каменных стен крепости" data-en-alt="Siege towers, ladders, and ranks of infantry beside the fortress walls">
       <figcaption>
-        <span>Штурм Восточного Дайкана</span>
-        <a href="eastern-daykan.webp">Открыть в полном размере</a>
+        <span data-en="Assault on Stonewatch">Штурм Каменного Рубежа</span>
+        <a href="stonewatch.webp" data-en="Open full-size image">Открыть в полном размере</a>
       </figcaption>
     </figure>
     </div></section>
   </main>
   <footer class="wrap footer">
-    <p>Сборка от <time datetime="{{RELEASE_DATE}}">{{DATE_LABEL}}</time></p>
+    <p><span data-en="Build dated">Сборка от</span> <time datetime="{{RELEASE_DATE}}" data-en="{{DATE_LABEL_EN}}">{{DATE_LABEL}}</time></p>
     <details>
-      <summary>Контрольная сумма SHA‑256</summary>
+      <summary data-en="SHA‑256 checksum">Контрольная сумма SHA‑256</summary>
       <code class="checksum">{{SHA256}}</code>
     </details>
   </footer>
