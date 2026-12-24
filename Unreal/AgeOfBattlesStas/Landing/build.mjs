@@ -24,6 +24,9 @@ if (commit) {
 
 const archivePath = process.env.BOR_LOCAL_ZIP;
 const archiveNamePattern = /^BOR-Windows-x64-([0-9a-f]{7,40})\.zip$/;
+const borProduct = "Banners of Realms";
+const isBorRelease = release.product === borProduct;
+const isCurrentAlpha = Boolean(archivePath) || isBorRelease;
 const downloadInfo = {
   url: windows.url,
   size: windows.size,
@@ -33,8 +36,8 @@ const downloadInfo = {
   date: release.publishedAt,
   buttonRu: "Скачать для Windows",
   buttonEn: "Download for Windows",
-  labelRu: "Предыдущая альфа",
-  labelEn: "Previous alpha"
+  labelRu: isCurrentAlpha ? "Альфа-версия" : "Предыдущая альфа",
+  labelEn: isCurrentAlpha ? "Alpha version" : "Previous alpha"
 };
 
 let archiveName;
@@ -56,19 +59,19 @@ if (archivePath) {
     url: archiveName,
     size: archive.size,
     sha256: hash.digest("hex"),
-    product: "Banners of Realms",
+    product: borProduct,
     version: match[1],
     date: "2026-12-24",
     buttonRu: "Скачать ZIP для Windows",
-    buttonEn: "Download ZIP for Windows",
-    labelRu: "Альфа-версия",
-    labelEn: "Alpha version"
+    buttonEn: "Download ZIP for Windows"
   });
 }
 
+const instructionSections = archivePath ? ["archive"] : ["installer"];
+if (!archivePath && isBorRelease) instructionSections.push("bor-installer");
 const template = (await readFile("public/index.html", "utf8")).replace(
-  /^ *<!-- (installer|archive)-only -->\r?\n([\s\S]*?)^ *<!-- end-download-instructions -->\r?\n/gm,
-  (_, kind, content) => kind === (archivePath ? "archive" : "installer") ? content : ""
+  /^ *<!-- (installer|bor-installer|archive)-only -->\r?\n([\s\S]*?)^ *<!-- end-download-instructions -->\r?\n/gm,
+  (_, kind, content) => instructionSections.includes(kind) ? content : ""
 );
 const date = new Date(downloadInfo.date);
 const dateFormat = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" };
@@ -76,6 +79,12 @@ const fields = {
   DOWNLOAD_PATH: downloadInfo.url,
   DOWNLOAD_BUTTON_RU: downloadInfo.buttonRu,
   DOWNLOAD_BUTTON_EN: downloadInfo.buttonEn,
+  INSTALL_INTRO_RU: isBorRelease
+    ? "Запустите скачанный установщик Banners of Realms и выберите язык установки."
+    : "Запустите скачанный установщик. В нём пока отображается прежнее название игры.",
+  INSTALL_INTRO_EN: isBorRelease
+    ? "Run the downloaded Banners of Realms installer and choose a setup language."
+    : "Run the downloaded installer. It displays the former game title, Age of Battles.",
   RELEASE_LABEL_RU: downloadInfo.labelRu,
   RELEASE_LABEL_EN: downloadInfo.labelEn,
   RELEASE_PRODUCT: downloadInfo.product.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"),
