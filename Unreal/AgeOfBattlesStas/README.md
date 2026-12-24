@@ -1,6 +1,6 @@
-# Эпоха битв · Unreal Engine
+# BANNERS OF REALMS · Знамёна миров
 
-Игровой проект находится в этой папке. Исходники симуляции лежат в [BattleCore](../../BattleCore). Тестовая Windows-сборка доступна на [WargamesRealms](https://wargamesrealms.ru/ageofbattles/).
+В этой папке находится проект **Wargames Realms: BOR** (БОР) на Unreal Engine. Исходники симуляции лежат в [BattleCore](../../BattleCore). Тестовая Windows-сборка доступна на [WargamesRealms](https://wargamesrealms.ru/ageofbattles/).
 
 Правила подсчёта личного вклада описаны в [справке об итогах боя](docs/officer-results.md).
 
@@ -17,7 +17,7 @@ cmake --build BattleCore/out/build/ue-msvc --config Release --target battle_core
 
 ## Экспериментальный ИИ командиров групп
 
-Ярлык «Эпоха битв — тест ИИ командиров» в меню «Пуск» запускает игру с `-RegimentCandidateGroupAI`. Этот режим выбирает дообученные на RTX 3070 веса командира группы: для Наполеоновских войн используется цикл 110, для остальных исторических эпох — цикл 120. Запуск через основной ярлык использует обычные настройки эпохи.
+Ярлык «BANNERS OF REALMS — тест ИИ командиров» в меню «Пуск» запускает игру с `-RegimentCandidateGroupAI`. Этот режим выбирает дообученные на RTX 3070 веса командира группы: для Наполеоновских войн используется цикл 110, для остальных исторических эпох — цикл 120. Запуск через основной ярлык использует обычные настройки эпохи.
 
 Флаг запуска `-RegimentExperimentalGroupAI` включает модель V3 из `Content/Battle/GroupPolicies/ExperimentalV3.bmlp` в тактических миссиях. Для выбора другого файла используйте `-RegimentGroupPolicy="C:\path\to\policy.bmlp"`. При обычном запуске действуют штатные правила. Флаг `-RegimentTrace` сохраняет запись боя с точной версией модели и настройкой удержания приказов.
 

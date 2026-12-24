@@ -42,7 +42,10 @@ try {
     }
 
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp)
-    $game = Join-Path $temp 'AgeOfBattles-Windows-x64'
+    $game = Join-Path $temp 'BOR-Windows-x64'
+    if (!(Test-Path -LiteralPath $game -PathType Container)) {
+        $game = Join-Path $temp 'AgeOfBattles-Windows-x64'
+    }
     foreach ($required in @(
         'AgeOfBattlesStas.exe',
         'AgeOfBattlesStas/Binaries/Win64/AgeOfBattlesStas-Win64-Shipping.exe',

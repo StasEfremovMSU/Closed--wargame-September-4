@@ -1,15 +1,16 @@
 ﻿[Setup]
 AppId=AgeOfBattles.Win64
-AppName=Эпоха битв
+AppName=BANNERS OF REALMS
 AppVersion={#ReleaseVersion}
-AppPublisher=Эпоха битв
+AppPublisher=Wargames Realms
 DefaultDirName={localappdata}\Programs\AgeOfBattles
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\AgeOfBattlesStas.exe
 OutputDir={#SetupOutput}
 OutputBaseFilename={#SetupName}
 VersionInfoVersion={#ReleaseVersion}
-VersionInfoDescription=Установщик «Эпоха битв»
+VersionInfoProductName=BANNERS OF REALMS
+VersionInfoDescription=Установщик «Знамёна миров»
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -24,11 +25,11 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-russian.Play=Запустить «Эпоху битв»
+russian.Play=Запустить «Знамёна миров»
 russian.RuntimeStartError=Не удалось запустить установку Microsoft Visual C++ x64. Подтвердите запрос Windows для установки компонента.%n%n%1
 russian.RuntimeInstallError=Microsoft Visual C++ x64 не установился. Код ошибки %1.
 russian.RuntimeRestart=Windows нужно перезагрузить для завершения установки Microsoft Visual C++ x64. После перезагрузки запустите этот установщик ещё раз.
-english.Play=Launch Age of Battles
+english.Play=Launch BANNERS OF REALMS
 english.RuntimeStartError=Microsoft Visual C++ x64 setup could not start. Approve the Windows elevation prompt.%n%n%1
 english.RuntimeInstallError=Microsoft Visual C++ x64 setup did not complete. Error code %1.
 english.RuntimeRestart=Windows must restart to finish installing Microsoft Visual C++ x64. Run this setup again after restarting.
@@ -37,9 +38,13 @@ english.RuntimeRestart=Windows must restart to finish installing Microsoft Visua
 Source: "{#VcRuntime}"; DestName: "vc_redist.x64.exe"; Flags: dontcopy
 Source: "{#GamePayload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak
 
+[InstallDelete]
+Type: files; Name: "{userprograms}\Эпоха битв.lnk"
+Type: files; Name: "{userprograms}\Эпоха битв — тест ИИ командиров.lnk"
+
 [Icons]
-Name: "{userprograms}\Эпоха битв"; Filename: "{app}\AgeOfBattlesStas.exe"; WorkingDir: "{app}"
-Name: "{userprograms}\Эпоха битв — тест ИИ командиров"; Filename: "{app}\AgeOfBattlesStas.exe"; Parameters: "-RegimentCandidateGroupAI"; WorkingDir: "{app}"
+Name: "{userprograms}\BANNERS OF REALMS"; Filename: "{app}\AgeOfBattlesStas.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\BANNERS OF REALMS — тест ИИ командиров"; Filename: "{app}\AgeOfBattlesStas.exe"; Parameters: "-RegimentCandidateGroupAI"; WorkingDir: "{app}"
 
 [Run]
 Filename: "{app}\AgeOfBattlesStas.exe"; WorkingDir: "{app}"; Description: "{cm:Play}"; Flags: nowait postinstall skipifsilent; Check: CanLaunchGame
