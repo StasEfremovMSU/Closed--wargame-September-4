@@ -242,9 +242,13 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
             Hud->SetModuleContext(Id, Starter);
     };
     Hud->SlatePrepass(1.f);
-    const auto FantasyButton = FindVisibleButton(Hud, TEXT("Arcane — фэнтезийные сражения"));
+    const auto FantasyButton = FindVisibleButton(Hud, TEXT("Arcane"));
     if (TestNotNull(TEXT("The main menu offers a dedicated fantasy entry"), FantasyButton.Get()))
+    {
+        TestTrue(TEXT("The compact Arcane entry identifies fantasy battles"),
+            HasCaption(FantasyButton.ToSharedRef(), TEXT("Фэнтезийные сражения"), true));
         FantasyButton->SimulateClick();
+    }
     TestTrue(TEXT("The fantasy entry opens its own scenario catalogue"),
         Hud->ModuleId == MagicalMedievalEraId && Hud->SetupStep == EStep::Scenario);
     Hud->ShowModuleMenu();

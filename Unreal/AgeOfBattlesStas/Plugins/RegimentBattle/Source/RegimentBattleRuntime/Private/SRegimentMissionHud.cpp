@@ -2771,8 +2771,8 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                         ]
                         + SVerticalBox::Slot().FillHeight(1.f).Padding(0, 0, 0, 8)
                         [
-                            Entry(RegimentGameModules::Name(MagicalMedievalEraId),
-                                LOCTEXT("FantasyEntranceHint", "Заклинания, походы и сражения фэнтези"),
+                            Entry(LOCTEXT("ArcaneEntrance", "Arcane"),
+                                LOCTEXT("ArcaneEntranceHint", "Фэнтезийные сражения"),
                                 Violet, FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectModule, FString(MagicalMedievalEraId)))
                         ]
                         + SVerticalBox::Slot().FillHeight(1.f)
