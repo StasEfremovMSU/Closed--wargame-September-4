@@ -9,6 +9,7 @@
 #include "RegimentGameModules.h"
 #include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionTutorial.h"
+#include "RegimentUiText.h"
 #include "SRegimentMissionHud.h"
 #include "SRegimentSignIn.h"
 #include "Widgets/Input/SButton.h"
@@ -65,6 +66,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentScenarioFlowTest, "RegimentBattle.Pres
 
 bool FRegimentScenarioFlowTest::RunTest(const FString&)
 {
+    TestFalse(TEXT("Packaged games use Russian with no language options"), RegimentUiText::IsEnglishRequested(TEXT("")));
+    TestTrue(TEXT("Packaged games accept an explicit English language"),
+        RegimentUiText::IsEnglishRequested(TEXT("-language=en")));
+    TestTrue(TEXT("Packaged games accept a regional English culture"),
+        RegimentUiText::IsEnglishRequested(TEXT("-culture=en-GB")));
+    TestFalse(TEXT("An explicit Russian language overrides the English culture"),
+        RegimentUiText::IsEnglishRequested(TEXT("-culture=en -language=ru")));
+
     auto& Internationalization = FInternationalization::Get();
     const FString OriginalLanguage = Internationalization.GetCurrentLanguage()->GetName();
     ON_SCOPE_EXIT { Internationalization.SetCurrentLanguage(OriginalLanguage); };
