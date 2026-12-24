@@ -115,6 +115,16 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
         for (const TCHAR* Section : {TEXT("Antiquity"), TEXT("Medieval"), TEXT("Gunpowder"),
             TEXT("Napoleonic"), TEXT("Arcane")})
             TestTrue(Section, HasCaption(EnglishHud, Section, true));
+        EnglishHud->ShowTutorialMenu();
+        EnglishHud->SlatePrepass(1.f);
+        TestTrue(TEXT("English training displays an English heading and directions"),
+            HasCaption(EnglishHud, TEXT("Training"), true) &&
+            HasCaption(EnglishHud, TEXT("Choose a lesson to see which skills it covers."), true));
+        EnglishHud->ShowCampaignMenu();
+        EnglishHud->SlatePrepass(1.f);
+        TestTrue(TEXT("English campaigns display an English heading and progression rules"),
+            HasCaption(EnglishHud, TEXT("Campaigns"), true) &&
+            HasCaption(EnglishHud, TEXT("Win to unlock the next battle. You can replay completed stages."), true));
     }
     Internationalization.SetCurrentLanguage(TEXT("ru"));
     Hud->BackToMainMenu();

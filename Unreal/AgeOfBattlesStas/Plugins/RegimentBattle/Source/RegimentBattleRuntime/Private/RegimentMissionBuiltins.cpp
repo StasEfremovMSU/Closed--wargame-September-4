@@ -1,9 +1,9 @@
 #include "RegimentMissionPreset.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentMergon.h"
+#include "RegimentUiText.h"
 
 #include "Algo/Find.h"
-#include "Internationalization/Internationalization.h"
 #include "Misc/Paths.h"
 
 #define LOCTEXT_NAMESPACE "RegimentMissionBuiltins"
@@ -299,6 +299,13 @@ struct FHistoricalPreset
     FMissionPreset Preset;
 };
 
+FString StonewatchSiegeName()
+{
+    return RegimentUiText::ForLanguage(
+        LOCTEXT("DaykanTestSiege", "Тестовая осада · Штурм Каменного Рубежа"),
+        LOCTEXT("DaykanTestSiegeEnglish", "Test siege · Assault on Stonewatch")).ToString();
+}
+
 TConstArrayView<FHistoricalPreset> HistoricalPresets()
 {
     static const auto Presets = []
@@ -333,11 +340,7 @@ TConstArrayView<FHistoricalPreset> HistoricalPresets()
             if (Item.bHistorical)
                 Preset.HistoricalIdentity = Item.Id;
             if (Item.Id == MissionDaykanId)
-            {
-                Item.Name = LOCTEXT("DaykanTestSiege", "Тестовая осада · Штурм Каменного Рубежа").ToString();
-                Preset.Name = Item.Name;
                 Preset.Id = Item.Id;
-            }
             Loaded.Add({MoveTemp(Item), MoveTemp(Preset)});
         }
         return Loaded;
@@ -626,7 +629,11 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
             Presets.Add({Episode.Id, Episode.MenuName(), true, MagicalMedievalEraId, false, true, false, true});
         if (const auto* Siege = Algo::FindByPredicate(HistoricalPresets(), [](const auto& Historical)
             { return Historical.Item.Id == MissionDaykanId; }))
-            Presets.Add(Siege->Item);
+        {
+            auto Item = Siege->Item;
+            Item.Name = StonewatchSiegeName();
+            Presets.Add(MoveTemp(Item));
+        }
         Presets.Add({MissionRandomEncounterId, LOCTEXT("RandomEncounter", "Случайная встреча").ToString(),
             true, MagicalMedievalEraId, false, false, true});
         Presets.Add({MissionElvenTimeScoutId, ElvenTimeScoutName().ToString(),
@@ -741,6 +748,8 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
             if (Id == Historical.Item.Id)
             {
                 OutPreset = Historical.Preset;
+                if (Id == MissionDaykanId)
+                    OutPreset.Name = StonewatchSiegeName();
                 if (Id == MissionSinenaBridgeId)
                 {
                     OutPreset.Id = Id;

@@ -3056,8 +3056,10 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeTutorialPanel()
             ]
         ];
 
-    return Page(LOCTEXT("TutorialMenu", "Обучение"),
-        LOCTEXT("TutorialSubtitle", "Выберите урок и посмотрите, какие действия в нём отрабатываются."),
+    return Page(RegimentUiText::ForLanguage(LOCTEXT("TutorialMenu", "Обучение"), LOCTEXT("TutorialMenuEnglish", "Training")),
+        RegimentUiText::ForLanguage(
+            LOCTEXT("TutorialSubtitle", "Выберите урок и посмотрите, какие действия в нём отрабатываются."),
+            LOCTEXT("TutorialSubtitleEnglish", "Choose a lesson to see which skills it covers.")),
         Content, FOnClicked::CreateSP(this, &SRegimentMissionHud::BackToMainMenu), FSlateColor(TrainingAccent));
 }
 
@@ -3225,8 +3227,10 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignPanel()
     return SAssignNew(CampaignScreen, SWidgetSwitcher)
         + SWidgetSwitcher::Slot()
         [
-            Page(LOCTEXT("CampaignTitle", "Кампании"),
-                LOCTEXT("CampaignRule", "Победа открывает следующую битву. Пройденные этапы можно повторить."),
+            Page(RegimentUiText::ForLanguage(LOCTEXT("CampaignTitle", "Кампании"), LOCTEXT("CampaignTitleEnglish", "Campaigns")),
+                RegimentUiText::ForLanguage(
+                    LOCTEXT("CampaignRule", "Победа открывает следующую битву. Пройденные этапы можно повторить."),
+                    LOCTEXT("CampaignRuleEnglish", "Win to unlock the next battle. You can replay completed stages.")),
                 Content, FOnClicked::CreateSP(this, &SRegimentMissionHud::BackToMainMenu), FSlateColor(Gold))
         ]
         + SWidgetSwitcher::Slot()[MakeCampaignBriefing()];

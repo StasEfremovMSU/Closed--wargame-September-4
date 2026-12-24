@@ -9,7 +9,10 @@
 #include "RegimentMissionScenario.h"
 
 #include "Algo/Count.h"
+#include "Internationalization/Culture.h"
+#include "Internationalization/Internationalization.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 
 #include <algorithm>
 
@@ -111,6 +114,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonCatalogTest, "RegimentBattle.Mer
 
 bool FRegimentMergonCatalogTest::RunTest(const FString&)
 {
+    auto& Internationalization = FInternationalization::Get();
+    const FString OriginalLanguage = Internationalization.GetCurrentLanguage()->GetName();
+    ON_SCOPE_EXIT { Internationalization.SetCurrentLanguage(OriginalLanguage); };
+    if (!TestTrue(TEXT("Russian is available"), Internationalization.SetCurrentLanguage(TEXT("ru"))))
+        return false;
+
     const FString Directory = FPaths::ProjectSavedDir() / TEXT("MergonChapterCatalogTest");
     const auto Game = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, Directory);
     const auto Editor = RegimentGameModules::Catalog().FilterByPredicate([](const auto& Item)
@@ -162,6 +171,23 @@ bool FRegimentMergonCatalogTest::RunTest(const FString&)
             Daykan.Id == MissionDaykanId && Daykan.HistoricalIdentity == MissionDaykanId && Daykan.IsReadOnly() &&
             Daykan.Terrain == battle::MarchTerrain::EasternDaykan && Daykan.Name == Item->Name);
     }
+
+    if (TestTrue(TEXT("English is available"), Internationalization.SetCurrentLanguage(TEXT("en"))))
+    {
+        const auto EnglishCatalog = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, Directory);
+        const auto* Siege = EnglishCatalog.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionDaykanId; });
+        if (TestNotNull(TEXT("Stonewatch is listed in the English catalog"), Siege))
+        {
+            const FString Title(TEXT("Test siege · Assault on Stonewatch"));
+            TestEqual(TEXT("Stonewatch uses the English catalog title"), Siege->Name, Title);
+            FMissionPreset Preset;
+            FText Error;
+            if (TestTrue(TEXT("The English catalog entry loads the siege"),
+                RegimentGameModules::LoadPlayable(MagicalMedievalEraId, Directory, *Siege, Preset, Error)))
+                TestEqual(TEXT("The loaded siege has the same English title"), Preset.Name, Title);
+        }
+    }
+    Internationalization.SetCurrentLanguage(TEXT("ru"));
 
     FMissionPreset Starter;
     TestTrue(TEXT("First Encounter is the magical module starter"),
