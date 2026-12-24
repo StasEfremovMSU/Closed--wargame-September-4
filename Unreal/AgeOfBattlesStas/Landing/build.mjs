@@ -61,8 +61,8 @@ if (archivePath) {
     date: "2026-12-24",
     buttonRu: "Скачать ZIP для Windows",
     buttonEn: "Download ZIP for Windows",
-    labelRu: "Локальная сборка",
-    labelEn: "Local preview"
+    labelRu: "Альфа-версия",
+    labelEn: "Alpha version"
   });
 }
 
