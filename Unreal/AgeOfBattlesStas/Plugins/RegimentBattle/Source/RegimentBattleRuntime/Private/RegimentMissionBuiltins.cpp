@@ -334,7 +334,7 @@ TConstArrayView<FHistoricalPreset> HistoricalPresets()
                 Preset.HistoricalIdentity = Item.Id;
             if (Item.Id == MissionDaykanId)
             {
-                Item.Name = LOCTEXT("DaykanTestSiege", "Тестовая осада · Штурм Восточного Дайкана").ToString();
+                Item.Name = LOCTEXT("DaykanTestSiege", "Тестовая осада · Штурм Каменного Рубежа").ToString();
                 Preset.Name = Item.Name;
                 Preset.Id = Item.Id;
             }

@@ -143,22 +143,21 @@ bool FRegimentMergonCatalogTest::RunTest(const FString&)
     for (const auto* Menu : {&Common, &Game, &Editor})
     {
         const auto LastChapter = Menu->IndexOfByPredicate([](const auto& Item) { return Item.Id == BloodScorpion; });
-        TestEqual(TEXT("Eastern Daykan has one common, playable, and editor entry"),
+        TestEqual(TEXT("Stonewatch has one common, playable, and editor entry"),
             int32(Algo::CountIf(*Menu, [](const auto& Item) { return Item.Id == MissionDaykanId; })), 1);
         if (TestTrue(TEXT("The test siege is listed immediately after Mergon"),
                 LastChapter != INDEX_NONE && Menu->IsValidIndex(LastChapter + 1)))
         {
             const auto& Item = (*Menu)[LastChapter + 1];
-            TestTrue(TEXT("The next entry is visibly labelled as the Eastern Daykan test siege"),
-                Item.Id == MissionDaykanId && Item.Name.Contains(TEXT("Тестовая осада")) &&
-                Item.Name.Contains(TEXT("Восточного Дайкана")));
+            TestTrue(TEXT("The next entry displays the Stonewatch test siege title"),
+                Item.Id == MissionDaykanId && Item.Name == TEXT("Тестовая осада · Штурм Каменного Рубежа"));
         }
     }
     if (const auto* Item = Game.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionDaykanId; }))
     {
         FMissionPreset Daykan;
         FText Error;
-        TestTrue(TEXT("The visible siege opens the original Eastern Daykan scenario"),
+        TestTrue(TEXT("The visible siege opens the original Stonewatch scenario"),
             RegimentGameModules::LoadPlayable(MagicalMedievalEraId, Directory, *Item, Daykan, Error) &&
             Daykan.Id == MissionDaykanId && Daykan.HistoricalIdentity == MissionDaykanId && Daykan.IsReadOnly() &&
             Daykan.Terrain == battle::MarchTerrain::EasternDaykan && Daykan.Name == Item->Name);

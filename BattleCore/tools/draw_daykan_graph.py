@@ -354,7 +354,7 @@ def render(data, output):
     }
     page = Image.new("RGB", (MAP_WIDTH, HEIGHT), PAGE)
     draw = ImageDraw.Draw(page)
-    draw.text((MARGIN, 26), "Восточный Дайкан", font=fonts["title"], fill=PAPER)
+    draw.text((MARGIN, 26), "Каменный Рубеж", font=fonts["title"], fill=PAPER)
     draw.text((MARGIN + 2, 103), "Граф проходов крепости", font=fonts["subtitle"], fill="#b9ceda")
     bounds = map_bounds(data)
     for x, title, caption, elevated in (
