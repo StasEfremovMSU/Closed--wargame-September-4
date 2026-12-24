@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "product": "Age of Battles",
+  "product": "Banners of Realms",
   "channel": "alpha",
   "available": true,
-  "version": "2026.12.14.1",
-  "publishedAt": "2026-12-14",
+  "version": "2026.12.24.1",
+  "publishedAt": "2026-12-24",
   "source": {
-    "commit_sha": "8d1888b3d7f493b6a47fd1bcf9908823b09d513e"
+    "commit_sha": "e962e05b5809be7d8addcfb1e5bd9bddbbf00c32"
   },
   "platforms": {
     "windows-x64": {
-      "fileName": "AgeOfBattles-Windows-x64-Setup-2026.12.14.1.exe",
-      "size": 582900009,
-      "sha256": "d8fb9a2eb2a1000c75e46b9b2fc9379949f2a54744a215c9335e5dcda41d74b1",
-      "url": "https://wargamesrealms.ru/ageofbattles/AgeOfBattles-Windows-x64-Setup-2026.12.14.1.exe"
+      "fileName": "BOR-Windows-x64-Setup-2026.12.24.1.exe",
+      "size": 587987496,
+      "sha256": "558e3e52380ce48a8e44c3c1e5f3a4b291947a232cea046aeee3d318b012445e",
+      "url": "https://wargamesrealms.ru/ageofbattles/BOR-Windows-x64-Setup-2026.12.24.1.exe"
     }
   }
 }
