@@ -7,6 +7,7 @@
 #include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionTutorial.h"
 #include "SRegimentMissionHud.h"
+#include "SRegimentSignIn.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSearchBox.h"
@@ -68,14 +69,24 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     auto Hud = SNew(SRegimentMissionHud);
     const auto TerrainSelector = Hud->MakeTerrainSelector();
     Hud->SlatePrepass(1.f);
+    const auto SignIn = SNew(SRegimentSignIn);
+    for (const TCHAR* Caption : {TEXT("BANNERS OF REALMS"), TEXT("Wargames Realms: BOR"), TEXT("БОР · Знамёна миров"),
+        TEXT("Командуй армией. Возглавь свой полк. Измени ход истории.")})
+    {
+        TestTrue(Caption, HasCaption(Hud, Caption, true) && HasCaption(SignIn, Caption, true));
+    }
     TestTrue(TEXT("The main menu offers an exit action"), HasCaption(Hud, TEXT("Выйти")));
     TestTrue(TEXT("Individual battles have their own entry on the home screen"),
-        HasCaption(Hud, TEXT("Исторические битвы"), true));
+        HasCaption(Hud, TEXT("Каталог сражений"), true));
     TestFalse(TEXT("The home screen leaves era selection to the battle library"),
-        HasCaption(Hud, TEXT("Античность"), true));
+        HasCaption(Hud, TEXT("Antiquity — Античность"), true));
     Hud->ShowBattleLibrary();
     Hud->SlatePrepass(1.f);
-    TestTrue(TEXT("The battle library exposes the historical eras"), HasCaption(Hud, TEXT("Античность"), true));
+    for (const TCHAR* Section : {TEXT("Antiquity — Античность"), TEXT("Medieval — Средневековье"),
+        TEXT("Gunpowder — эпоха пороха"), TEXT("Napoleonic — Наполеоновские войны"), TEXT("Arcane — фэнтезийные сражения")})
+        TestTrue(Section, HasCaption(Hud, Section, true));
+    for (const auto& Module : RegimentGameModules::List())
+        TestTrue(Module.Id, FindVisibleButton(Hud, Module.Name.ToString()).IsValid());
     Hud->BackToMainMenu();
     TArray<ERegimentTutorial> TutorialLaunches;
     Hud->OnStartTutorial = [&TutorialLaunches](ERegimentTutorial Id) { TutorialLaunches.Add(Id); };
@@ -231,7 +242,7 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
             Hud->SetModuleContext(Id, Starter);
     };
     Hud->SlatePrepass(1.f);
-    const auto FantasyButton = FindVisibleButton(Hud, TEXT("Магическое Средневековье"));
+    const auto FantasyButton = FindVisibleButton(Hud, TEXT("Arcane — фэнтезийные сражения"));
     if (TestNotNull(TEXT("The main menu offers a dedicated fantasy entry"), FantasyButton.Get()))
         FantasyButton->SimulateClick();
     TestTrue(TEXT("The fantasy entry opens its own scenario catalogue"),
@@ -281,7 +292,7 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
         FString(TEXT("orc_swords")));
     TestTrue(TEXT("The army step offers both historical and magical rules"),
         HasCaption(Hud->MakeStaffEraMenu(), TEXT("Япония эпохи Сэнгоку")) &&
-        HasCaption(Hud->MakeStaffEraMenu(), TEXT("Магическое Средневековье")));
+        HasCaption(Hud->MakeStaffEraMenu(), TEXT("Arcane — фэнтезийные сражения")));
     const auto BeforeEraChange = Hud->Draft.Roster[0];
     Hud->ChooseStaffEra(TEXT("sengoku"));
     TestTrue(TEXT("Changing the army era keeps the map and returns to a usable army editor"),

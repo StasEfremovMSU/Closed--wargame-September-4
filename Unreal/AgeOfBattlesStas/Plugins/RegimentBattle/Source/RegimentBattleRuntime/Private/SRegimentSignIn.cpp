@@ -1,4 +1,5 @@
 #include "SRegimentSignIn.h"
+#include "RegimentBrand.h"
 
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformMisc.h"
@@ -48,8 +49,23 @@ void SRegimentSignIn::Construct(const FArguments&)
                     SNew(SVerticalBox)
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
                     [
-                        SNew(STextBlock).Text(LOCTEXT("Game", "Эпоха битв"))
-                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 32)).ColorAndOpacity(Paper)
+                        SNew(STextBlock).Text(RegimentBrand::Subtitle())
+                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 13)).ColorAndOpacity(Gold)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(STextBlock).Text(RegimentBrand::Title()).AutoWrapText(true)
+                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 28)).ColorAndOpacity(Paper)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
+                    [
+                        SNew(STextBlock).Text(RegimentBrand::RussianTitle())
+                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), 18)).ColorAndOpacity(Gold)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 17)
+                    [
+                        SNew(STextBlock).Text(RegimentBrand::Motto()).AutoWrapText(true)
+                        .Font(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), 14)).ColorAndOpacity(Secondary)
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)
                     [

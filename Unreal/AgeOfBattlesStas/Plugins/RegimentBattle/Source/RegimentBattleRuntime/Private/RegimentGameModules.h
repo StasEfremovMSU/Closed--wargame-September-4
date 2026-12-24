@@ -9,6 +9,7 @@ struct FRegimentGameModule
     FText Name;
     bool bAvailable = false;
     int32 FactionCount = 0;
+    FText Section;
 };
 
 namespace RegimentGameModules

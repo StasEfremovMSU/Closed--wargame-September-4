@@ -1,4 +1,5 @@
 #include "SRegimentMissionHud.h"
+#include "RegimentBrand.h"
 #include "RegimentAudioSettings.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentFigureEquipment.h"
@@ -2733,9 +2734,19 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
         SNew(SBorder).BorderImage(&Shell).Padding(FMargin(27.f, 19.f))
         [
             SNew(SVerticalBox)
-            + SVerticalBox::Slot().AutoHeight().Padding(2, 0, 0, 12)
-            [Heading(LOCTEXT("GameTitle", "Эпоха битв"), 67.f, FSlateColor(Paper))]
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 19)
+            + SVerticalBox::Slot().AutoHeight().Padding(2, 0, 0, 1)
+            [Body(RegimentBrand::Subtitle(), 14, FSlateColor(Gold))]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().AutoWidth()
+                [Heading(RegimentBrand::Title(), 44.f)]
+                + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Right).VAlign(VAlign_Center)
+                [Heading(RegimentBrand::RussianTitle(), 26.f, FSlateColor(Gold))]
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(2, 0, 0, 9)
+            [Body(RegimentBrand::Motto(), 16)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12)
             [Rule(GoldRule)]
             + SVerticalBox::Slot().FillHeight(1.f)
             [
@@ -2749,8 +2760,8 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                         [FirstModuleButton.ToSharedRef()]
                         + SVerticalBox::Slot().FillHeight(1.f).Padding(0, 0, 0, 8)
                         [
-                            Entry(LOCTEXT("HistoricalBattlesEntrance", "Исторические битвы"),
-                                LOCTEXT("HistoricalBattlesHint", "Отдельные сражения по эпохам"),
+                            Entry(LOCTEXT("HistoricalBattlesEntrance", "Каталог сражений"),
+                                LOCTEXT("HistoricalBattlesHint", "Сражения пяти направлений"),
                                 Steel, FOnClicked::CreateLambda([this]
                                 {
                                     RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
@@ -2760,7 +2771,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                         ]
                         + SVerticalBox::Slot().FillHeight(1.f).Padding(0, 0, 0, 8)
                         [
-                            Entry(LOCTEXT("FantasyEntrance", "Магическое Средневековье"),
+                            Entry(RegimentGameModules::Name(MagicalMedievalEraId),
                                 LOCTEXT("FantasyEntranceHint", "Заклинания, походы и сражения фэнтези"),
                                 Violet, FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectModule, FString(MagicalMedievalEraId)))
                         ]
@@ -2858,10 +2869,15 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeBattleLibrary()
 {
     using namespace MainMenuSlate;
     const auto EraRows = SNew(SVerticalBox);
+    FText PreviousSection;
     for (const FRegimentGameModule& Module : RegimentGameModules::List())
     {
-        if (Module.Id == MagicalMedievalEraId)
-            continue;
+        if (!Module.Section.IsEmpty() && !Module.Section.EqualTo(PreviousSection))
+        {
+            EraRows->AddSlot().AutoHeight().Padding(2, 6, 0, 5)
+            [Heading(Module.Section, 21.f, FSlateColor(Gold))];
+        }
+        PreviousSection = Module.Section;
         const auto Button = SNew(SButton)
             .ButtonStyle(&RowStyle()).ButtonColorAndOpacity(Steel)
             .ContentPadding(FMargin(16.f, 10.f)).HAlign(HAlign_Fill)
@@ -2895,7 +2911,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeBattleLibrary()
         [
             FramedArt(WaterlooAtlasFilename, EWaterlooFrame::Library)
         ];
-    return Page(LOCTEXT("BattleLibraryTitle", "Исторические битвы"),
+    return Page(LOCTEXT("BattleLibraryTitle", "Каталог сражений"),
         LOCTEXT("BattleLibrarySubtitle", "Выберите эпоху, чтобы открыть её сражения и сохранённые сценарии."),
         Content, FOnClicked::CreateSP(this, &SRegimentMissionHud::BackToMainMenu), FSlateColor(Gold));
 }
