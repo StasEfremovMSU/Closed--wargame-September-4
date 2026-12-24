@@ -21,7 +21,7 @@ if (commit) {
 
 const template = await readFile("public/index.html", "utf8");
 const fields = {
-  DOWNLOAD_PATH: "./" + windows.fileName,
+  DOWNLOAD_PATH: windows.url,
   SIZE_MB: Math.round(windows.size / 1_000_000),
   RELEASE_VERSION: release.version,
   RELEASE_DATE: release.publishedAt,
