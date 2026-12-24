@@ -1,4 +1,7 @@
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, isAbsolute, resolve } from "node:path";
 
 const release = JSON.parse(await readFile("release.json", "utf8"));
 const windows = release.platforms["windows-x64"];
@@ -19,24 +22,86 @@ if (commit) {
   release.source = { commit_sha: commit };
 }
 
-const template = await readFile("public/index.html", "utf8");
-const date = new Date(release.publishedAt);
+const archivePath = process.env.BOR_LOCAL_ZIP;
+const archiveNamePattern = /^BOR-Windows-x64-([0-9a-f]{7,40})\.zip$/;
+const downloadInfo = {
+  url: windows.url,
+  size: windows.size,
+  sha256: windows.sha256,
+  product: release.product,
+  version: release.version,
+  date: release.publishedAt,
+  buttonRu: "Скачать для Windows",
+  buttonEn: "Download for Windows",
+  labelRu: "Предыдущая альфа",
+  labelEn: "Previous alpha"
+};
+
+let archiveName;
+if (archivePath) {
+  archiveName = basename(archivePath);
+  const match = archiveNamePattern.exec(archiveName);
+  if (!isAbsolute(archivePath) || !match) {
+    throw new Error("BOR_LOCAL_ZIP must be an absolute path to BOR-Windows-x64-<sha>.zip");
+  }
+  const archive = await stat(archivePath);
+  if (!archive.isFile() || archive.size === 0) {
+    throw new Error("BOR_LOCAL_ZIP must point to a nonempty file");
+  }
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(archivePath)) {
+    hash.update(chunk);
+  }
+  Object.assign(downloadInfo, {
+    url: archiveName,
+    size: archive.size,
+    sha256: hash.digest("hex"),
+    product: "Banners of Realms",
+    version: match[1],
+    date: "2026-12-24",
+    buttonRu: "Скачать ZIP для Windows",
+    buttonEn: "Download ZIP for Windows",
+    labelRu: "Локальная сборка",
+    labelEn: "Local preview"
+  });
+}
+
+const template = (await readFile("public/index.html", "utf8")).replace(
+  /^ *<!-- (installer|archive)-only -->\r?\n([\s\S]*?)^ *<!-- end-download-instructions -->\r?\n/gm,
+  (_, kind, content) => kind === (archivePath ? "archive" : "installer") ? content : ""
+);
+const date = new Date(downloadInfo.date);
 const dateFormat = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" };
 const fields = {
-  DOWNLOAD_PATH: windows.url,
-  RELEASE_PRODUCT: release.product.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"),
-  SIZE_MB: Math.round(windows.size / 1_000_000),
-  RELEASE_VERSION: release.version,
-  RELEASE_DATE: release.publishedAt,
+  DOWNLOAD_PATH: downloadInfo.url,
+  DOWNLOAD_BUTTON_RU: downloadInfo.buttonRu,
+  DOWNLOAD_BUTTON_EN: downloadInfo.buttonEn,
+  RELEASE_LABEL_RU: downloadInfo.labelRu,
+  RELEASE_LABEL_EN: downloadInfo.labelEn,
+  RELEASE_PRODUCT: downloadInfo.product.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"),
+  SIZE_MB: Math.round(downloadInfo.size / 1_000_000),
+  RELEASE_VERSION: downloadInfo.version,
+  RELEASE_DATE: downloadInfo.date,
   DATE_LABEL: new Intl.DateTimeFormat("ru-RU", dateFormat).format(date).replace(/\sг\.$/u, ""),
   DATE_LABEL_EN: new Intl.DateTimeFormat("en-GB", dateFormat).format(date),
-  SHA256: windows.sha256
+  SHA256: downloadInfo.sha256
 };
 const page = template.replace(/\{\{([A-Z_0-9]+)\}\}/g, (_, name) => {
   if (!(name in fields)) throw new Error("Unknown release field: " + name);
   return fields[name];
 });
 await mkdir("dist/channels/alpha", { recursive: true });
+if (archivePath) {
+  const destination = resolve("dist", archiveName);
+  if (resolve(archivePath) !== destination) await copyFile(archivePath, destination);
+} else {
+  // A standard build can reuse a directory previously built for local preview.
+  for (const entry of await readdir("dist", { withFileTypes: true })) {
+    if (entry.isFile() && archiveNamePattern.test(entry.name)) {
+      await unlink(resolve("dist", entry.name));
+    }
+  }
+}
 await Promise.all([
   writeFile("dist/index.html", page),
   copyFile("public/site.css", "dist/site.css"),

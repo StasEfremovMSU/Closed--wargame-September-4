@@ -36,11 +36,11 @@
         <p class="intro" data-en="Command an army. Lead your regiment. Change the course of history.">Командуй армией. Возглавь свой полк. Измени ход истории.</p>
         <div class="hero-actions">
           <a class="download" href="{{DOWNLOAD_PATH}}" download>
-            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M1 3.8 8.6 2.7v6.6H1zm8.8-1.3L19 1v8.3H9.8zM1 10.5h7.6v6.7L1 16.1zm8.8 0H19V19l-9.2-1.6z"/></svg> <span data-en="Download for Windows">Скачать для Windows</span>
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M1 3.8 8.6 2.7v6.6H1zm8.8-1.3L19 1v8.3H9.8zM1 10.5h7.6v6.7L1 16.1zm8.8 0H19V19l-9.2-1.6z"/></svg> <span data-en="{{DOWNLOAD_BUTTON_EN}}">{{DOWNLOAD_BUTTON_RU}}</span>
           </a>
           <a class="explore" href="#realms"><span class="explore-label" data-en="Explore the realms">Исследовать миры</span> <span aria-hidden="true">↓</span></a>
         </div>
-        <p class="release" data-en="Previous alpha · {{RELEASE_PRODUCT}} · {{RELEASE_VERSION}} · x64 · {{SIZE_MB}} MB">Предыдущая альфа · {{RELEASE_PRODUCT}} · {{RELEASE_VERSION}} · x64 · {{SIZE_MB}} МБ</p>
+        <p class="release" data-en="{{RELEASE_LABEL_EN}} · {{RELEASE_PRODUCT}} · {{RELEASE_VERSION}} · x64 · {{SIZE_MB}} MB">{{RELEASE_LABEL_RU}} · {{RELEASE_PRODUCT}} · {{RELEASE_VERSION}} · x64 · {{SIZE_MB}} МБ</p>
       </div>
     </section>
     <section class="realms" id="realms" aria-labelledby="realm-title">
@@ -128,12 +128,21 @@
       </section>
       <section aria-labelledby="install">
         <h2 id="install" data-en="Getting Started">Как запустить</h2>
+        <!-- installer-only -->
         <ol>
           <li data-en="Run the downloaded installer. It displays the former game title, Age of Battles.">Запустите скачанный установщик. В нём пока отображается прежнее название игры.</li>
           <li data-en="Choose a destination folder and complete setup. The installer will add Microsoft Visual C++ if required.">Выберите папку и завершите установку. При необходимости установщик добавит Microsoft Visual C++.</li>
           <li data-en="Launch the game and sign in to your Wargames Realms account.">Запустите игру и войдите в аккаунт Wargames Realms.</li>
         </ol>
         <p><span data-en="You can download the installer without an account. To sign in to the game, you can">Установщик доступен без аккаунта. Для входа в игру можно</span> <a href="https://wargamesrealms.ru/app/#/register" style="color: var(--gold)" data-en="create an account">создать аккаунт</a> <span data-en="or">или</span> <a href="https://wargamesrealms.ru/reset-password" style="color: var(--gold)" data-en="reset your password">сбросить пароль</a>.</p>
+        <!-- end-download-instructions -->
+        <!-- archive-only -->
+        <ol>
+          <li data-en="Extract the ZIP archive to a folder.">Распакуйте ZIP-архив в папку.</li>
+          <li data-en="Run &quot;BOR - English.cmd&quot; for the English menu preview or &quot;БОР — Русский.cmd&quot; for Russian.">Запустите «БОР — Русский.cmd» для русской версии или «BOR - English.cmd» для предварительной версии английского меню.</li>
+        </ol>
+        <p data-en="In this preview, only the menus have been translated into English.">В этой сборке на английский переведены только меню.</p>
+        <!-- end-download-instructions -->
       </section>
     </div>
     <section class="wrap gallery" id="gallery" aria-labelledby="gallery-title"><div class="section-head"><div><p class="section-label" data-en="Gallery">Галерея</p><h2 id="gallery-title" data-en="On the Battlefield">На поле боя</h2></div></div><div class="gallery-grid"><figure class="battlefield-shot" id="waterloo">
