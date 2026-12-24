@@ -324,7 +324,9 @@ FText TerrainName(battle::MarchTerrain Terrain)
         case MarchTerrain::StoneWalls: return LOCTEXT("StoneWalls", "Каменные стены");
         case MarchTerrain::AntiqueFortress: return LOCTEXT("AntiqueFortressTerrain", "Античная крепость");
         case MarchTerrain::Palaepaphos: return LOCTEXT("PalaepaphosTerrain", "Палайпафос · Марчелло");
-        case MarchTerrain::EasternDaykan: return LOCTEXT("EasternDaykanTerrain", "Восточный Дайкан");
+        case MarchTerrain::EasternDaykan: return RegimentUiText::ForLanguage(
+            LOCTEXT("EasternDaykanTerrain", "Каменный Рубеж"),
+            LOCTEXT("EasternDaykanTerrainEnglish", "Stonewatch"));
         case MarchTerrain::ThirdOutpost: return LOCTEXT("ThirdOutpostTerrain", "Третья застава");
         case MarchTerrain::StirlingBridge: return LOCTEXT("StirlingBridge", "Стерлингский мост");
         case MarchTerrain::Cannae: return LOCTEXT("CannaeBanks", "Берег Ауфида");
@@ -943,7 +945,9 @@ TSharedRef<SWidget> Page(const FText& Title, const FText& Subtitle,
                 + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
                 [Heading(Title, 46.f, Accent)]
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-                [Action(LOCTEXT("BackHome", "Главное меню"), Back)]
+                [Action(RegimentUiText::ForLanguage(
+                    LOCTEXT("BackHome", "Главное меню"),
+                    LOCTEXT("BackHomeEnglish", "Main Menu")), Back)]
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 16)
             [Body(Subtitle)]
@@ -2720,8 +2724,12 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterTable(int32 FirstIndex)
 TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
 {
     using namespace MainMenuSlate;
-    FirstModuleButton = Entry(LOCTEXT("CampaignEntrance", "Кампании"),
-        LOCTEXT("CampaignModeHint", "Связанные битвы с сохранением"),
+    FirstModuleButton = Entry(RegimentUiText::ForLanguage(
+        LOCTEXT("CampaignEntrance", "Кампании"),
+        LOCTEXT("CampaignEntranceEnglish", "Campaigns")),
+        RegimentUiText::ForLanguage(
+            LOCTEXT("CampaignModeHint", "Связанные битвы с сохранением"),
+            LOCTEXT("CampaignModeHintEnglish", "Linked battles with saved progress")),
         Steel, FOnClicked::CreateLambda([this]
         {
             RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
@@ -2742,7 +2750,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                 + SHorizontalBox::Slot().AutoWidth()
                 [Heading(RegimentBrand::Title(), 44.f)]
                 + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Right).VAlign(VAlign_Center)
-                [Heading(RegimentBrand::RussianTitle(), 26.f, FSlateColor(Gold))]
+                [Heading(RegimentBrand::LocalTitle(), 26.f, FSlateColor(Gold))]
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(2, 0, 0, 9)
             [Body(RegimentBrand::Motto(), 16)]
@@ -2760,8 +2768,12 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                         [FirstModuleButton.ToSharedRef()]
                         + SVerticalBox::Slot().FillHeight(1.f).Padding(0, 0, 0, 8)
                         [
-                            Entry(LOCTEXT("HistoricalBattlesEntrance", "Каталог сражений"),
-                                LOCTEXT("HistoricalBattlesHint", "Сражения пяти направлений"),
+                            Entry(RegimentUiText::ForLanguage(
+                                LOCTEXT("HistoricalBattlesEntrance", "Каталог сражений"),
+                                LOCTEXT("HistoricalBattlesEntranceEnglish", "Battle Library")),
+                                RegimentUiText::ForLanguage(
+                                    LOCTEXT("HistoricalBattlesHint", "Сражения пяти направлений"),
+                                    LOCTEXT("HistoricalBattlesHintEnglish", "Battles across five eras")),
                                 Steel, FOnClicked::CreateLambda([this]
                                 {
                                     RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
@@ -2771,14 +2783,22 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                         ]
                         + SVerticalBox::Slot().FillHeight(1.f).Padding(0, 0, 0, 8)
                         [
-                            Entry(LOCTEXT("ArcaneEntrance", "Arcane"),
-                                LOCTEXT("ArcaneEntranceHint", "Фэнтезийные сражения"),
+                            Entry(RegimentUiText::ForLanguage(
+                                LOCTEXT("ArcaneEntrance", "Фэнтези"),
+                                LOCTEXT("ArcaneEntranceEnglish", "Arcane")),
+                                RegimentUiText::ForLanguage(
+                                    LOCTEXT("ArcaneEntranceHint", "Сражения с магией"),
+                                    LOCTEXT("ArcaneEntranceHintEnglish", "Battles with magic")),
                                 Violet, FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectModule, FString(MagicalMedievalEraId)))
                         ]
                         + SVerticalBox::Slot().FillHeight(1.f)
                         [
-                            Entry(LOCTEXT("TutorialEntrance", "Обучение"),
-                                LOCTEXT("TrainingModeHint", "Четыре урока командования"),
+                            Entry(RegimentUiText::ForLanguage(
+                                LOCTEXT("TutorialEntrance", "Обучение"),
+                                LOCTEXT("TutorialEntranceEnglish", "Training")),
+                                RegimentUiText::ForLanguage(
+                                    LOCTEXT("TrainingModeHint", "Уроки командования"),
+                                    LOCTEXT("TrainingModeHintEnglish", "Command lessons")),
                                 Teal, FOnClicked::CreateLambda([this]
                                 {
                                     RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
@@ -2802,12 +2822,18 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                             [
                                 SNew(SVerticalBox)
                                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
-                                [Heading(LOCTEXT("StaffEditorTitle", "Своя битва"), 39.f)]
+                                [Heading(RegimentUiText::ForLanguage(
+                                    LOCTEXT("StaffEditorTitle", "Своя битва"),
+                                    LOCTEXT("StaffEditorTitleEnglish", "Custom Battle")), 39.f)]
                                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 13)
-                                [Body(LOCTEXT("StaffEditorHint", "Выберите эпоху и армии, расставьте полки и нарисуйте местность."), 16)]
+                                [Body(RegimentUiText::ForLanguage(
+                                    LOCTEXT("StaffEditorHint", "Выберите эпоху и армии, расставьте полки и нарисуйте местность."),
+                                    LOCTEXT("StaffEditorHintEnglish", "Choose an era and armies, deploy your regiments, and design the terrain.")), 16)]
                                 + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
                                 [
-                                    Action(LOCTEXT("StaffEditorEntrance", "Открыть редактор"),
+                                    Action(RegimentUiText::ForLanguage(
+                                        LOCTEXT("StaffEditorEntrance", "Открыть редактор"),
+                                        LOCTEXT("StaffEditorEntranceEnglish", "Open Editor")),
                                         FOnClicked::CreateSP(this, &SRegimentMissionHud::OpenStaffEditor), true)
                                 ]
                             ]
@@ -2827,7 +2853,9 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                 SNew(SHorizontalBox)
                 + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
                 [
-                    Action(LOCTEXT("GameStatistics", "Статистика"), FOnClicked::CreateLambda([this]
+                    Action(RegimentUiText::ForLanguage(
+                        LOCTEXT("GameStatistics", "Статистика"),
+                        LOCTEXT("GameStatisticsEnglish", "Statistics")), FOnClicked::CreateLambda([this]
                     {
                         if (OnShowStatistics)
                             OnShowStatistics();
@@ -2843,7 +2871,9 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                     SNew(SBox).Padding(0, 0, 8, 0)
                     .Visibility_Lambda([this] { return OnSignOut ? EVisibility::Visible : EVisibility::Collapsed; })
                     [
-                        Action(LOCTEXT("SignOut", "Выйти из аккаунта"), FOnClicked::CreateLambda([this]
+                        Action(RegimentUiText::ForLanguage(
+                            LOCTEXT("SignOut", "Выйти из аккаунта"),
+                            LOCTEXT("SignOutEnglish", "Sign Out")), FOnClicked::CreateLambda([this]
                         {
                             if (OnSignOut)
                                 OnSignOut();
@@ -2853,7 +2883,9 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
                 ]
                 + SHorizontalBox::Slot().AutoWidth()
                 [
-                    Action(LOCTEXT("QuitGame", "Выйти"), FOnClicked::CreateLambda([this]
+                    Action(RegimentUiText::ForLanguage(
+                        LOCTEXT("QuitGame", "Выйти"),
+                        LOCTEXT("QuitGameEnglish", "Quit")), FOnClicked::CreateLambda([this]
                     {
                         if (OnQuit)
                             OnQuit();
@@ -2892,8 +2924,12 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeBattleLibrary()
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                 [
                     Body(Module.bAvailable
-                        ? FText::Format(LOCTEXT("ModuleFactions", "Фракций: {0}"), Module.FactionCount)
-                        : LOCTEXT("ModuleInDevelopment", "В разработке"), 15)
+                        ? FText::Format(RegimentUiText::ForLanguage(
+                            LOCTEXT("ModuleFactions", "Фракций: {0}"),
+                            LOCTEXT("ModuleFactionsEnglish", "Factions: {0}")), Module.FactionCount)
+                        : RegimentUiText::ForLanguage(
+                            LOCTEXT("ModuleInDevelopment", "В разработке"),
+                            LOCTEXT("ModuleInDevelopmentEnglish", "In Development")), 15)
                 ]
             ];
         EraRows->AddSlot().AutoHeight().Padding(0, 0, 0, 7)[Button];
@@ -2911,8 +2947,12 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeBattleLibrary()
         [
             FramedArt(WaterlooAtlasFilename, EWaterlooFrame::Library)
         ];
-    return Page(LOCTEXT("BattleLibraryTitle", "Каталог сражений"),
-        LOCTEXT("BattleLibrarySubtitle", "Выберите эпоху, чтобы открыть её сражения и сохранённые сценарии."),
+    return Page(RegimentUiText::ForLanguage(
+        LOCTEXT("BattleLibraryTitle", "Каталог сражений"),
+        LOCTEXT("BattleLibraryTitleEnglish", "Battle Library")),
+        RegimentUiText::ForLanguage(
+            LOCTEXT("BattleLibrarySubtitle", "Выберите эпоху, чтобы открыть её сражения и сохранённые сценарии."),
+            LOCTEXT("BattleLibrarySubtitleEnglish", "Choose an era to view its battles and saved scenarios.")),
         Content, FOnClicked::CreateSP(this, &SRegimentMissionHud::BackToMainMenu), FSlateColor(Gold));
 }
 
@@ -3418,7 +3458,9 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                         Action(TAttribute<FText>::CreateLambda([this]
                         {
                             return ModuleId.IsEmpty() || ModuleId == MagicalMedievalEraId
-                                ? LOCTEXT("BackHome", "Главное меню") : LOCTEXT("ReturnToModules", "К эпохам");
+                                ? RegimentUiText::ForLanguage(
+                                    LOCTEXT("BackHome", "Главное меню"),
+                                    LOCTEXT("BackHomeEnglish", "Main Menu")) : LOCTEXT("ReturnToModules", "К эпохам");
                         }), FOnClicked::CreateSP(this, &SRegimentMissionHud::ReturnToModules))
                     ]
                 ]

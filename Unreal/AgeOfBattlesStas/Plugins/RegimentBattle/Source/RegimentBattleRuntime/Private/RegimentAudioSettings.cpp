@@ -1,4 +1,5 @@
 #include "RegimentAudioSettings.h"
+#include "RegimentUiText.h"
 #include "RegimentFigureLod.h"
 #include "RegimentBattleField.h"
 #include "RegimentOfficerSettings.h"
@@ -387,7 +388,9 @@ TSharedRef<SWidget> MakeSettingsButton(TWeakObjectPtr<UWorld> World, const FButt
         .OnGetMenuContent_Lambda([World, Style, Tint, Field] { return Private::MakeVolumeMenu(World, Style, Tint, Field); })
         .ButtonContent()
         [
-            SNew(STextBlock).Text(LOCTEXT("SettingsButton", "Настройки"))
+            SNew(STextBlock).Text(RegimentUiText::ForLanguage(
+                LOCTEXT("SettingsButton", "Настройки"),
+                LOCTEXT("SettingsButtonEnglish", "Settings")))
             .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14)).ColorAndOpacity(Private::Ink)
         ];
 }

@@ -2,7 +2,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "HAL/FileManager.h"
+#include "Internationalization/Culture.h"
+#include "Internationalization/Internationalization.h"
 #include "Layout/Children.h"
+#include "Misc/ScopeExit.h"
 #include "RegimentGameModules.h"
 #include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionTutorial.h"
@@ -62,6 +65,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentScenarioFlowTest, "RegimentBattle.Pres
 
 bool FRegimentScenarioFlowTest::RunTest(const FString&)
 {
+    auto& Internationalization = FInternationalization::Get();
+    const FString OriginalLanguage = Internationalization.GetCurrentLanguage()->GetName();
+    ON_SCOPE_EXIT { Internationalization.SetCurrentLanguage(OriginalLanguage); };
+    if (!TestTrue(TEXT("Russian is available"), Internationalization.SetCurrentLanguage(TEXT("ru"))))
+        return false;
+
     FMissionPreset Draft;
     if (!TestTrue(TEXT("Sengoku opens a historical scenario"), RegimentGameModules::OpenPlayable(TEXT("sengoku"), Draft)))
         return false;
@@ -75,18 +84,39 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     {
         TestTrue(Caption, HasCaption(Hud, Caption, true) && HasCaption(SignIn, Caption, true));
     }
+    TestTrue(TEXT("Russian sign-in uses a Russian account heading"), HasCaption(SignIn, TEXT("Вход в аккаунт"), true));
+    TestFalse(TEXT("The Russian home screen no longer shows Arcane"), HasCaption(Hud, TEXT("Arcane"), true));
     TestTrue(TEXT("The main menu offers an exit action"), HasCaption(Hud, TEXT("Выйти")));
     TestTrue(TEXT("Individual battles have their own entry on the home screen"),
         HasCaption(Hud, TEXT("Каталог сражений"), true));
     TestFalse(TEXT("The home screen leaves era selection to the battle library"),
-        HasCaption(Hud, TEXT("Antiquity — Античность"), true));
+        HasCaption(Hud, TEXT("Античность"), true));
     Hud->ShowBattleLibrary();
     Hud->SlatePrepass(1.f);
-    for (const TCHAR* Section : {TEXT("Antiquity — Античность"), TEXT("Medieval — Средневековье"),
-        TEXT("Gunpowder — эпоха пороха"), TEXT("Napoleonic — Наполеоновские войны"), TEXT("Arcane — фэнтезийные сражения")})
+    for (const TCHAR* Section : {TEXT("Античность"), TEXT("Средневековье"),
+        TEXT("Эпоха пороха"), TEXT("Наполеоновские войны"), TEXT("Фэнтезийные сражения")})
         TestTrue(Section, HasCaption(Hud, Section, true));
     for (const auto& Module : RegimentGameModules::List())
         TestTrue(Module.Id, FindVisibleButton(Hud, Module.Name.ToString()).IsValid());
+    if (TestTrue(TEXT("A regional English language is available"), Internationalization.SetCurrentLanguage(TEXT("en-GB"))))
+    {
+        const auto EnglishSignIn = SNew(SRegimentSignIn);
+        const auto EnglishHud = SNew(SRegimentMissionHud);
+        EnglishHud->SlatePrepass(1.f);
+        TestTrue(TEXT("English sign-in and menu show the English motto"),
+            HasCaption(EnglishSignIn, TEXT("Command an army. Lead your regiment. Change the course of history."), true) &&
+            HasCaption(EnglishHud, TEXT("Command an army. Lead your regiment. Change the course of history."), true));
+        TestTrue(TEXT("English sign-in has an English account heading"),
+            HasCaption(EnglishSignIn, TEXT("Sign in to your account"), true));
+        TestTrue(TEXT("The English home screen offers fantasy battles"),
+            FindVisibleButton(EnglishHud, TEXT("Arcane")).IsValid());
+        EnglishHud->ShowBattleLibrary();
+        EnglishHud->SlatePrepass(1.f);
+        for (const TCHAR* Section : {TEXT("Antiquity"), TEXT("Medieval"), TEXT("Gunpowder"),
+            TEXT("Napoleonic"), TEXT("Arcane")})
+            TestTrue(Section, HasCaption(EnglishHud, Section, true));
+    }
+    Internationalization.SetCurrentLanguage(TEXT("ru"));
     Hud->BackToMainMenu();
     TArray<ERegimentTutorial> TutorialLaunches;
     Hud->OnStartTutorial = [&TutorialLaunches](ERegimentTutorial Id) { TutorialLaunches.Add(Id); };
@@ -242,11 +272,11 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
             Hud->SetModuleContext(Id, Starter);
     };
     Hud->SlatePrepass(1.f);
-    const auto FantasyButton = FindVisibleButton(Hud, TEXT("Arcane"));
+    const auto FantasyButton = FindVisibleButton(Hud, TEXT("Фэнтези"));
     if (TestNotNull(TEXT("The main menu offers a dedicated fantasy entry"), FantasyButton.Get()))
     {
-        TestTrue(TEXT("The compact Arcane entry identifies fantasy battles"),
-            HasCaption(FantasyButton.ToSharedRef(), TEXT("Фэнтезийные сражения"), true));
+        TestTrue(TEXT("The fantasy entry describes battles with magic"),
+            HasCaption(FantasyButton.ToSharedRef(), TEXT("Сражения с магией"), true));
         FantasyButton->SimulateClick();
     }
     TestTrue(TEXT("The fantasy entry opens its own scenario catalogue"),
@@ -296,7 +326,7 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
         FString(TEXT("orc_swords")));
     TestTrue(TEXT("The army step offers both historical and magical rules"),
         HasCaption(Hud->MakeStaffEraMenu(), TEXT("Япония эпохи Сэнгоку")) &&
-        HasCaption(Hud->MakeStaffEraMenu(), TEXT("Arcane — фэнтезийные сражения")));
+        HasCaption(Hud->MakeStaffEraMenu(), TEXT("Фэнтезийные сражения")));
     const auto BeforeEraChange = Hud->Draft.Roster[0];
     Hud->ChooseStaffEra(TEXT("sengoku"));
     TestTrue(TEXT("Changing the army era keeps the map and returns to a usable army editor"),

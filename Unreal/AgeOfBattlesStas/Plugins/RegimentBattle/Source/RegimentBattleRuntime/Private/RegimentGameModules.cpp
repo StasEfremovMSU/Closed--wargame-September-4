@@ -1,5 +1,6 @@
 #include "RegimentGameModules.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentUiText.h"
 
 #include "Algo/Find.h"
 
@@ -16,36 +17,42 @@ struct FModuleDefinition
     FText Section;
 };
 
-TConstArrayView<FModuleDefinition> ModuleDefinitions()
+template<bool bEnglish>
+TConstArrayView<FModuleDefinition> ModuleDefinitionsForLanguage()
 {
-    static const FText Medieval = LOCTEXT("MedievalSection", "Medieval — Средневековье");
-    static const FText Gunpowder = LOCTEXT("GunpowderSection", "Gunpowder — эпоха пороха");
+    static const FText Medieval = bEnglish ? LOCTEXT("MedievalSectionEnglish", "Medieval") : LOCTEXT("MedievalSection", "Средневековье");
+    static const FText Gunpowder = bEnglish ? LOCTEXT("GunpowderSectionEnglish", "Gunpowder") : LOCTEXT("GunpowderSection", "Эпоха пороха");
     static const FModuleDefinition Definitions[] = {
-        {TEXT("ancient"), LOCTEXT("Ancient", "Antiquity — Античность"),
+        {TEXT("ancient"), bEnglish ? LOCTEXT("AncientEnglish", "Antiquity") : LOCTEXT("Ancient", "Античность"),
             FGuid(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547),
             FGuid(0x03BAE43F, 0x906A4969, 0xAD2D5FE8, 0x5C976925), {}}, // Zama
-        {TEXT("high_medieval"), LOCTEXT("HighMedieval", "Классическое средневековье"),
+        {TEXT("high_medieval"), bEnglish ? LOCTEXT("HighMedievalEnglish", "High Middle Ages") : LOCTEXT("HighMedieval", "Классическое средневековье"),
             FGuid(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8),
             FGuid(0xE9487555, 0x480B53DD, 0xB55F05CE, 0xE1885F45), Medieval}, // Hastings: Norman attack
-        {TEXT("late_medieval"), LOCTEXT("LateMedieval", "Позднее средневековье"),
+        {TEXT("late_medieval"), bEnglish ? LOCTEXT("LateMedievalEnglish", "Late Middle Ages") : LOCTEXT("LateMedieval", "Позднее средневековье"),
             FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9),
             FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859), Medieval}, // Bosworth
-        {TEXT("renaissance"), LOCTEXT("Renaissance", "Возрождение и раннее Новое время"),
+        {TEXT("renaissance"), bEnglish ? LOCTEXT("RenaissanceEnglish", "Renaissance and Early Modern Era") : LOCTEXT("Renaissance", "Возрождение и раннее Новое время"),
             FGuid(0x704AA980, 0xC0865695, 0x80FC7766, 0xDE9388EC), // Breitenfeld
             FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B), Gunpowder}, // Lutzen
-        {TEXT("sengoku"), LOCTEXT("Sengoku", "Япония эпохи Сэнгоку"),
+        {TEXT("sengoku"), bEnglish ? LOCTEXT("SengokuEnglish", "Sengoku Japan") : LOCTEXT("Sengoku", "Япония эпохи Сэнгоку"),
             FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD),
             FGuid(0x6D7EE258, 0x07D4514B, 0x8F6C6E69, 0xA2C87431), Gunpowder}, // Mikatagahara
-        {TEXT("great_northern_war"), LOCTEXT("GreatNorthernWar", "Северная война"),
+        {TEXT("great_northern_war"), bEnglish ? LOCTEXT("GreatNorthernWarEnglish", "Great Northern War") : LOCTEXT("GreatNorthernWar", "Северная война"),
             FGuid(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84),
             FGuid(0x2DB8DD75, 0x30105076, 0x9300FF90, 0x6C1C84DE), Gunpowder}, // Kliszow
-        {TEXT("napoleonic"), LOCTEXT("Napoleonic", "Napoleonic — Наполеоновские войны"),
+        {TEXT("napoleonic"), bEnglish ? LOCTEXT("NapoleonicEnglish", "Napoleonic") : LOCTEXT("Napoleonic", "Наполеоновские войны"),
             FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33),
             FGuid(0x33BC0C6F, 0x226A5081, 0x95759648, 0xC085EA58), {}}, // Jena
-        {MagicalMedievalEraId, LOCTEXT("Arcane", "Arcane — фэнтезийные сражения"),
+        {MagicalMedievalEraId, bEnglish ? LOCTEXT("ArcaneEnglish", "Arcane") : LOCTEXT("Arcane", "Фэнтезийные сражения"),
             MissionFirstEncounterId, {}, {}},
     };
     return Definitions;
+}
+
+TConstArrayView<FModuleDefinition> ModuleDefinitions()
+{
+    return RegimentUiText::IsEnglish() ? ModuleDefinitionsForLanguage<true>() : ModuleDefinitionsForLanguage<false>();
 }
 
 const FModuleDefinition* FindModule(FStringView Id)
