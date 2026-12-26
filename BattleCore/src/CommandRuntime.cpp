@@ -1845,9 +1845,10 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task, std::optional<Issu
                 if (!input_revision || !task.front_assignments.empty() || task.action != action ||
                     task.intent.target_command || task.intent.target_regiment)
                     return {StubStatus::InvalidInput, std::nullopt, "Invalid player front order."};
-                auto front = detail::BuildFrontPlan(world, *scope, *task.front);
+                std::string_view rejection;
+                auto front = detail::BuildFrontPlan(world, *scope, *task.front, &rejection);
                 if (!front.accepted)
-                    return {StubStatus::InvalidInput, std::nullopt, "The front has no available assignments."};
+                    return {StubStatus::InvalidInput, std::nullopt, rejection};
                 task.front_assignments = std::move(front.assignments);
                 task.intent.objective_position = task.front->vertices.front();
                 task.intent.objective_radius_m = std::clamp(task.front->tolerance_m, 1.f, 3.f);

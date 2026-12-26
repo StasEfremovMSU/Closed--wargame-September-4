@@ -16,15 +16,45 @@ bool Available(const RegimentState *regiment) {
         !HasPersonalOrder(*regiment) && !regiment->following_officer && !regiment->fortress_transit;
 }
 
-bool ReliefOrder(const World &world, const CommandTask &task, RegimentId threatened) {
-    if (task.status == TaskStatus::Failed || task.status == TaskStatus::Cancelled)
-        return false;
-    return std::ranges::any_of(task.front_assignments, [&](const auto &slot) {
-        return slot.relieves == threatened && Available(FindRegiment(world, slot.regiment));
-    });
+bool Overrides(const CommandTask &proposed, const CommandTask &accepted) {
+    return accepted.priority > proposed.priority ||
+        (accepted.priority == proposed.priority && NewerAssignment(accepted, proposed));
 }
 
-bool AlreadyCovered(const World &world, const BrainContext &context, RegimentId threatened) {
+bool MayAssignReserve(const World &world, const CommandTask &source, const RegimentState *regiment) {
+    if (!Available(regiment))
+        return false;
+    const auto &nodes = world.command_state->hierarchy.nodes;
+    const auto leaf = std::ranges::find(nodes, regiment->id, &CommandNode::regiment);
+    if (leaf == nodes.end() || !leaf->commander)
+        return false;
+    for (auto *node = &*leaf; node && node->id != source.recipient; node = FindNode(world.command_state->hierarchy, node->parent)) {
+        const auto *active = EffectiveFrontTask(world, node->id);
+        if (active && (active->priority > source.priority || active->player_revision > source.player_revision))
+            return false;
+    }
+    return true;
+}
+
+bool EffectiveRelief(const World &world, const CommandTask &task, const FrontAssignment &slot, Pose seam) {
+    const auto *regiment = FindRegiment(world, slot.regiment);
+    if (!Available(regiment))
+        return false;
+    // Once the reserve reaches the actual seam, its physical frontage counts.
+    // A completed or overtaken order at another location contributes nothing.
+    const float tolerance = std::max(3.f, task.intent.objective_radius_m);
+    if (Distance(regiment->pose.position, seam.position) <= tolerance)
+        return true;
+    if (task.status != TaskStatus::Accepted && task.status != TaskStatus::Active)
+        return false;
+    const auto *active = EffectiveFrontTask(world, task.recipient);
+    if (active && active->id == task.id)
+        return MayAssignReserve(world, task, regiment);
+    return (!active || !Overrides(task, *active)) && FrontDeliveryPending(world, task.id) &&
+        MayAssignReserve(world, task, regiment);
+}
+
+bool AlreadyCovered(const World &world, const BrainContext &context, const FrontAssignment &threatened) {
     const auto &state = *world.command_state;
     for (const auto &runtime : state.nodes) {
         if (runtime.node == context.node->id)
@@ -32,17 +62,20 @@ bool AlreadyCovered(const World &world, const BrainContext &context, RegimentId 
         const auto *node = FindNode(state.hierarchy, runtime.node);
         if (node && node->team == context.node->team &&
             std::ranges::any_of(runtime.sent_tasks, [&](const auto &task) {
-                return ReliefOrder(world, task, threatened);
+                return std::ranges::any_of(task.front_assignments, [&](const auto &slot) {
+                    return slot.relieves == threatened.regiment &&
+                        EffectiveRelief(world, task, slot, threatened.post);
+                });
             }))
             return true;
     }
-    return std::ranges::any_of(state.communications.messages, [&](const auto &message) {
-        if (message.status != DeliveryStatus::Queued && message.status != DeliveryStatus::InTransit)
-            return false;
-        const auto *node = FindNode(state.hierarchy, message.sender);
-        const auto *task = std::get_if<CommandTask>(&message.payload);
-        return node && node->team == context.node->team && task && ReliefOrder(world, *task, threatened);
-    });
+    return false;
+}
+
+bool Vacated(const RegimentState *owner, Vec3 post) {
+    return !owner || owner->units.empty() || owner->panic ||
+        ((HasPersonalOrder(*owner) || owner->following_officer) &&
+         Distance(owner->pose.position, post) > 5.f);
 }
 
 bool ObservedThreat(const BrainContext &context, Vec3 point) {
@@ -66,20 +99,31 @@ FrontReinforcement ReinforceFront(const World &world, const NavigationService &n
         return std::ranges::find(task.front_assignments, regiment, &FrontAssignment::regiment);
     };
     for (const auto &old : context.previous_subordinate_tasks) {
-        if (old.parent_task != task.id || old.status == TaskStatus::Failed || old.status == TaskStatus::Cancelled)
+        if (old.parent_task != task.id)
             continue;
         for (const auto &assigned : old.front_assignments) {
-            if (!assigned.relieves || !Available(FindRegiment(world, assigned.regiment)))
+            if (!assigned.relieves)
                 continue;
             const auto planned = std::ranges::find(result.assignments, assigned.regiment, &FrontAssignment::regiment);
             if (planned == result.assignments.end() || !planned->reserve)
                 continue;
             const auto need = originally(assigned.relieves);
+            if (need == task.front_assignments.end() || !ObservedThreat(context, need->post.position) ||
+                !EffectiveRelief(world, old, assigned, need->post))
+                continue;
             const auto *relief = FindRegiment(world, assigned.regiment);
             const auto *previous = FindRegiment(world, assigned.relieves);
+            const bool retired = std::ranges::any_of(context.previous_subordinate_tasks, [&](const auto &issued) {
+                return issued.parent_task == task.id &&
+                    std::ranges::any_of(issued.front_assignments, [&](const auto &slot) {
+                        return slot.regiment == need->regiment && slot.reserve;
+                    });
+            });
+            if (!Vacated(previous, need->post.position) && !retired && previous->fatigue < .65f)
+                continue;
             const auto spare_post = planned->post;
             *planned = assigned;
-            if (need == task.front_assignments.end() || !Available(previous))
+            if (!Available(previous))
                 continue;
             const float near = std::max(3.f, task.intent.objective_radius_m);
             const bool relief_has_arrived = Distance(relief->pose.position, assigned.post.position) <= near;
@@ -108,13 +152,12 @@ FrontReinforcement ReinforceFront(const World &world, const NavigationService &n
         if (line.reserve || line.relieves || !ObservedThreat(context, line.post.position))
             continue;
         const auto *owner = FindRegiment(world, line.regiment);
-        const bool gap = !owner || owner->units.empty() || owner->panic ||
-            (HasPersonalOrder(*owner) && Distance(owner->pose.position, line.post.position) > 5.f);
+        const bool gap = Vacated(owner, line.post.position);
         const float fatigue = owner ? owner->fatigue : 0.f;
         if (!gap && (fatigue < FatigueReliefThreshold || owner->melee_engaged || HasPersonalOrder(*owner)))
             continue;
         if (std::ranges::any_of(result.assignments, [&](const auto &slot) { return slot.relieves == line.regiment; }) ||
-            AlreadyCovered(world, context, line.regiment))
+            AlreadyCovered(world, context, line))
             continue;
         needs.push_back({i, gap, fatigue});
     }
@@ -135,7 +178,7 @@ FrontReinforcement ReinforceFront(const World &world, const NavigationService &n
         for (size_t i = 0; i < result.assignments.size(); ++i) {
             const auto &reserve = result.assignments[i];
             const auto *regiment = FindRegiment(world, reserve.regiment);
-            if (!reserve.reserve || reserve.relieves || !Available(regiment) || regiment->melee_engaged ||
+            if (!reserve.reserve || reserve.relieves || !MayAssignReserve(world, task, regiment) || regiment->melee_engaged ||
                 regiment->fatigue >= .55f || regiment->speed <= .1f)
                 continue;
             Pose post = line.post;

@@ -4,7 +4,11 @@
 
 namespace battle::command::detail {
 bool ValidFrontOrder(const FrontOrder &);
-FrontPlan BuildFrontPlan(const World &, const CommandNode &, const FrontOrder &);
+const NodeRuntime *FrontRuntime(const World &, NodeId);
+const CommandTask *EffectiveFrontTask(const World &, NodeId);
+bool FrontDeliveryPending(const World &, TaskId);
+FrontPlan BuildFrontPlan(const World &, const CommandNode &, const FrontOrder &,
+                         std::string_view *rejection = nullptr);
 void ShapeAutonomousFront(const World &, const BrainContext &, DecisionProposal &);
 struct FrontReinforcement {
     std::vector<FrontAssignment> assignments;

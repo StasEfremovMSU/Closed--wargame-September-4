@@ -9,6 +9,7 @@ namespace {
 Scenario ReserveFront() {
     auto scenario = test::Duel(4);
     scenario.rules.tactical_command = true;
+    scenario.rules.calm_ticks = 1000;
     scenario.regiments[0].pose.position = {-11, -7, 0};
     scenario.regiments[1].pose.position = {45, 0, 0};
     scenario.regiments[1].speed = 0.f;
@@ -114,4 +115,23 @@ TEST_CASE("group_fsm.reserve_seam") {
     const auto *relief = FindRegiment(world, committed.front());
     REQUIRE(relief);
     CHECK(Distance(relief->pose.position, gap->post.position) < 4.f);
+    SUBCASE("a covered seam keeps the original reserve") {}
+    SUBCASE("a secured front recalls relief after contact is gone") {
+        enemy->pose.position = {120.f, 0.f, 0.f};
+        for (auto id : enemy->units)
+            FindUnit(world, id)->pose.position = enemy->pose.position;
+        wait(125);
+        CHECK(called().empty());
+    }
+    SUBCASE("a newer staff assignment vacates the relief post") {
+        issue(3, Command{.kind=CommandKind::AcquireControl, .unit={3}});
+        c::FrontOrder withdraw{.vertices={{-30,4,0},{-30,14,0}}, .enemy_side=c::FrontSide::Right};
+        withdraw.placements.push_back({{5}, 0, .5f});
+        withdraw.withdraw = true;
+        const auto replacement = c::MakeFrontOrder(world, {3}, withdraw);
+        REQUIRE(replacement);
+        issue(4, *replacement);
+        wait(290);
+        CHECK(called() == std::vector<RegimentId>{{4}});
+    }
 }

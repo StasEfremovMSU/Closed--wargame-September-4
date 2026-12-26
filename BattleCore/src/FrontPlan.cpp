@@ -63,6 +63,43 @@ bool StaticFit(const World &world, Pose pose, FormationFootprint footprint) {
         FormationTerrainFits(world, pose, footprint);
 }
 
+// Preview and submission use a bounded static navigation query. Friendly traffic
+// and unseen enemies are left to the regiment's execution route.
+std::optional<GridNavigationService> FrontNavigation(const World &world, const FrontOrder &order,
+                                                     std::span<const Vec3> vertices,
+                                                     std::span<const Member> members) {
+    if (std::ranges::none_of(world.scenario.obstacles, TerrainBlocksMovement))
+        return {};
+    Vec3 lower = vertices.front(), upper = lower;
+    const auto include = [&](Vec3 point) {
+        lower.x = std::min(lower.x, point.x);
+        lower.y = std::min(lower.y, point.y);
+        upper.x = std::max(upper.x, point.x);
+        upper.y = std::max(upper.y, point.y);
+    };
+    for (auto point : vertices)
+        include(point);
+    for (const auto &member : members)
+        include(member.regiment->pose.position);
+    for (const auto &arrow : order.arrows)
+        include(arrow.target);
+    if (order.reserve_area)
+        include(*order.reserve_area);
+    if (const auto &bounds = world.scenario.field_bounds) {
+        lower = {-bounds->half_width_m, -bounds->half_height_m, 0.f};
+        upper = {bounds->half_width_m, bounds->half_height_m, 0.f};
+    } else {
+        const Vec3 margin{32.f, 32.f, 0.f};
+        lower = lower - margin;
+        upper = upper + margin;
+    }
+    const auto span = upper - lower;
+    const float cell = std::max(2.f, std::max(span.x, span.y) / 260.f);
+    lower.z = 0.f;
+    return GridNavigationService{world.scenario.obstacles, cell,
+        uint32_t(std::ceil(span.x / cell)) + 1, uint32_t(std::ceil(span.y / cell)) + 1, lower};
+}
+
 std::pair<float, float> Project(const Segment &segment, Vec3 point) {
     const Vec3 offset = point - segment.begin;
     const Vec3 delta = segment.end - segment.begin;
@@ -92,6 +129,38 @@ const CommandTask *PreviousFront(const CommandState &state, NodeId scope) {
     return previous;
 }
 } // namespace
+
+const NodeRuntime *FrontRuntime(const World &world, NodeId node) {
+    const auto &nodes = world.command_state->nodes;
+    const auto found = std::ranges::find(nodes, node, &NodeRuntime::node);
+    return found == nodes.end() ? nullptr : &*found;
+}
+
+const CommandTask *EffectiveFrontTask(const World &world, NodeId node) {
+    const auto *runtime = FrontRuntime(world, node);
+    const CommandTask *selected = nullptr;
+    if (!runtime)
+        return selected;
+    for (const auto &task : runtime->orders) {
+        const auto expiry = TaskExpiry(task, world.tick);
+        if (task.status == TaskStatus::Completed || task.status == TaskStatus::Failed ||
+            task.status == TaskStatus::Cancelled || (expiry && *expiry <= world.tick) ||
+            (task.not_before_tick && *task.not_before_tick > world.tick))
+            continue;
+        if (!selected || task.priority > selected->priority ||
+            (task.priority == selected->priority && NewerAssignment(task, *selected)))
+            selected = &task;
+    }
+    return selected;
+}
+
+bool FrontDeliveryPending(const World &world, TaskId id) {
+    return std::ranges::any_of(world.command_state->communications.messages, [&](const auto &message) {
+        const auto *order = std::get_if<CommandTask>(&message.payload);
+        return (message.status == DeliveryStatus::Queued || message.status == DeliveryStatus::InTransit) &&
+            order && order->id == id;
+    });
+}
 
 bool ValidFrontOrder(const FrontOrder &order) {
     const auto &points = order.vertices;
@@ -153,12 +222,17 @@ bool ValidFrontOrder(const FrontOrder &order) {
     return length <= MaxFrontLengthM;
 }
 
-FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const FrontOrder &order) {
+FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const FrontOrder &order,
+                         std::string_view *rejection) {
     FrontPlan result;
-    if (!ValidFrontOrder(order)) {
-        result.reason = "Front geometry has an invalid point, interval, crossing or length.";
-        return result;
-    }
+    const auto reject = [&](std::string_view reason) {
+        if (rejection)
+            *rejection = reason;
+        result.reason = reason;
+        return std::move(result);
+    };
+    if (!ValidFrontOrder(order))
+        return reject("Front geometry has an invalid point, interval, crossing or length.");
     const auto &state = *world.command_state;
     const auto &hierarchy = state.hierarchy;
     std::vector<Member> members;
@@ -166,10 +240,8 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
     for (const auto id : order.reserve_regiments) {
         const auto node = std::ranges::find(hierarchy.nodes, id, &CommandNode::regiment);
         bool reserve = false;
-        if (node == hierarchy.nodes.end() || !Under(hierarchy, *node, scope.id, reserve)) {
-            result.reason = "A designated reserve is outside this command.";
-            return result;
-        }
+        if (node == hierarchy.nodes.end() || !Under(hierarchy, *node, scope.id, reserve))
+            return reject("A designated reserve is outside this command.");
     }
     for (const auto &node : hierarchy.nodes) {
         if (node.level != Level::Regiment || !node.commander)
@@ -187,19 +259,15 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         if (placement)
             reserve = false;
         auto footprint = Footprint(*regiment);
-        if (members.size() == MaxFrontRegiments || footprint.width_m <= 0.f || footprint.depth_m <= 0.f) {
-            result.reason = "Front exceeds the supported command capacity or formation dimensions.";
-            return result;
-        }
+        if (members.size() == MaxFrontRegiments || footprint.width_m <= 0.f || footprint.depth_m <= 0.f)
+            return reject("Front exceeds the supported command capacity or formation dimensions.");
         if (!reserve)
             breadth += footprint.width_m + FrontClearanceM;
         members.push_back({regiment, footprint, 0.f, reserve, placement});
     }
     const auto explicit_count = std::ranges::count_if(members, [](const auto &member) { return member.placement; });
-    if (members.empty() || size_t(explicit_count) != order.placements.size()) {
-        result.reason = "A designated regiment is unavailable or outside this command.";
-        return result;
-    }
+    if (members.empty() || size_t(explicit_count) != order.placements.size())
+        return reject("A designated regiment is unavailable or outside this command.");
 
     auto points = order.vertices;
     const float normal_sign = order.enemy_side == FrontSide::Left ? 1.f : -1.f;
@@ -208,10 +276,36 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         const auto *unit = officer == world.officers.end() ? nullptr : FindUnit(world, officer->unit);
         const float yaw = unit ? unit->pose.yaw : members.front().regiment->pose.yaw;
         const auto half = Right(yaw) * (-normal_sign * .5f * std::clamp(breadth, 4.f, MaxFrontLengthM));
-        const auto center = points.front();
+        auto center = points.front();
+        FormationFootprint space{1.f, 1.f};
+        for (const auto &member : members) {
+            space.width_m = std::max(space.width_m, member.footprint.width_m);
+            space.depth_m = std::max(space.depth_m, member.footprint.depth_m);
+        }
+        for (float setback : {0.f, order.tolerance_m * .5f, order.tolerance_m}) {
+            const auto candidate = points.front() - Forward(yaw) * setback;
+            if (StaticFit(world, {candidate, yaw}, space)) {
+                center = candidate;
+                break;
+            }
+        }
         points = {center - half, center + half};
     }
 
+    const auto navigation = FrontNavigation(world, order, points, members);
+    const auto reachable = [&](Pose from, Pose goal, FormationFootprint footprint, bool detour = true) {
+        if (!navigation || navigation->CanTraverse(from, goal, footprint))
+            return true;
+        if (!detour)
+            return false;
+        PathRequest route{.start=from, .goal=goal.position, .footprint=footprint,
+                          .arrival_yaw=goal.yaw, .prefer_direct=true, .face_travel=true};
+        if (const auto &bounds = world.scenario.field_bounds)
+            route.segment_clear = [&, footprint](Pose start, Pose end) {
+                return StationInBounds(*bounds, start, footprint) && StationInBounds(*bounds, end, footprint);
+            };
+        return navigation->FindPath(route).status == Status::Ok;
+    };
     std::vector<Segment> segments;
     float length = 0.f;
     for (size_t i = 1; i < points.size(); ++i) {
@@ -251,17 +345,35 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         }
     }
 
-    for (const auto &run : runs) {
+    for (auto &run : runs) {
         const auto &segment = segments[run.segment];
+        if (!run.reason && navigation) {
+            const Pose middle{segment.At(.5f * (run.begin + run.end)), segment.yaw};
+            const FormationFootprint probe{std::min(1.f, run.end - run.begin), .75f};
+            if (std::ranges::none_of(members, [&](const auto &member) {
+                    return reachable(member.regiment->pose, middle, probe, false);
+                })) {
+                std::vector<const Member *> nearest;
+                for (const auto &member : members)
+                    nearest.push_back(&member);
+                std::ranges::sort(nearest, {}, [&](const Member *member) {
+                    return std::pair(Distance(member->regiment->pose.position, middle.position),
+                                     member->regiment->id);
+                });
+                const auto candidates = std::span{nearest}.first(std::min<size_t>(4, nearest.size()));
+                if (std::ranges::none_of(candidates, [&](const auto *member) {
+                        return reachable(member->regiment->pose, middle, probe);
+                    }))
+                    run.reason = "No approach from this command";
+            }
+        }
         result.intervals.push_back({run.segment, segment.At(run.begin), segment.At(run.end),
                                     !run.reason, run.reason ? run.reason : ""});
         if (!run.reason)
             result.uncovered_m += run.end - run.begin;
     }
-    if (result.uncovered_m == 0.f) {
-        result.reason = "No passable frontage.";
-        return result;
-    }
+    if (result.uncovered_m == 0.f)
+        return reject("No passable frontage with an approach from this command.");
 
     for (auto &member : members) {
         if (member.placement) {
@@ -304,6 +416,7 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
             std::min(member.projection, cursor + half + spare);
         float best_cost = std::numeric_limits<float>::max(), best_end = 0.f;
         std::optional<FrontAssignment> assignment;
+        size_t detours = 0;
         for (const auto &run : runs) {
             if (run.reason || (member.placement && member.placement->segment != run.segment))
                 continue;
@@ -342,6 +455,9 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
                 const float cost = retain ? -1.f : std::abs(along - preferred) + offset;
                 if (cost >= best_cost)
                     return;
+                if (!reachable(member.regiment->pose, post, member.footprint, false) &&
+                    (++detours > 4 || !reachable(member.regiment->pose, post, member.footprint)))
+                    return;
                 assignment = FrontAssignment{member.regiment->id, run.segment, post, false, {}, {},
                                              member.placement != nullptr};
                 if (const auto arrow = std::ranges::find(order.arrows, run.segment, &FrontArrow::segment);
@@ -349,7 +465,8 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
                     const auto goal = arrow->target + (segment.At(distance) -
                         segment.At(segment.length_m * .5f));
                     if (Dot(goal - post.position, Forward(post.yaw)) > 1.f &&
-                        StaticFit(world, {goal, post.yaw}, member.footprint))
+                        StaticFit(world, {goal, post.yaw}, member.footprint) &&
+                        reachable(post, {goal, post.yaw}, member.footprint))
                         assignment->advance_goal = goal;
                 }
                 best_cost = cost;
@@ -360,10 +477,8 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
                     try_post(candidate, offset);
         }
         if (!assignment) {
-            if (member.placement) {
-                result.reason = "The designated regiment cannot fit on its requested interval.";
-                return result;
-            }
+            if (member.placement)
+                return reject("The designated regiment cannot reach and fit on its requested interval.");
             second_line.push_back(&member);
             continue;
         }
@@ -373,6 +488,9 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         result.assignments.push_back(*assignment);
     }
 
+    if (result.assignments.empty() && navigation &&
+        std::ranges::any_of(members, [](const auto &member) { return !member.reserve; }))
+        return reject("No regiment-sized approach reaches the available frontage.");
     for (const auto *member : second_line) {
         const auto segment = std::ranges::find_if(segments, [&](const auto &part) {
             return member->projection <= part.start_m + part.length_m;
@@ -386,7 +504,7 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
             const float depth = order.reserve_area ? echelon : echelon + 1.f;
             const auto center = order.reserve_area.value_or(point);
             const Pose rear{center - Forward(segment->yaw) * (depth * spacing), segment->yaw};
-            if (fits(*member, rear)) {
+            if (fits(*member, rear) && reachable(member->regiment->pose, rear, member->footprint)) {
                 post = rear;
                 break;
             }
@@ -394,7 +512,9 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         occupied.push_back({post, member->footprint});
         result.assignments.push_back({member->regiment->id, uint32_t(segment - segments.begin()), post, true, {}});
     }
-    result.accepted = !result.assignments.empty();
+    if (result.assignments.empty())
+        return reject("The front has no available assignments.");
+    result.accepted = true;
     return result;
 }
 
@@ -467,6 +587,101 @@ void ShapeAutonomousFront(const World &world, const BrainContext &context, Decis
     }
 }
 
+namespace {
+const CommandNode *FrontLeaf(const World &world, RegimentId regiment) {
+    const auto &nodes = world.command_state->hierarchy.nodes;
+    const auto found = std::ranges::find(nodes, regiment, &CommandNode::regiment);
+    return found == nodes.end() ? nullptr : &*found;
+}
+
+bool EffectiveLineSlot(const World &world, const CommandTask &front, const FrontAssignment &slot) {
+    const auto *regiment = FindRegiment(world, slot.regiment);
+    const auto *leaf = FrontLeaf(world, slot.regiment);
+    if (!regiment || !leaf || !leaf->commander || regiment->units.empty() || regiment->panic ||
+        HasPersonalOrder(*regiment) || regiment->following_officer || regiment->fortress_transit)
+        return false;
+    const auto *assigned = EffectiveFrontTask(world, leaf->id);
+    return !assigned || (assigned->priority <= front.priority &&
+        (!assigned->player_revision || assigned->player_revision <= front.player_revision));
+}
+
+const CommandTask *FrontRoot(const World &world, const CommandTask &task) {
+    auto *current = &task;
+    while (current->parent_task) {
+        const auto *issuer = FrontRuntime(world, current->issuer);
+        if (!issuer)
+            return nullptr;
+        const auto parent = std::ranges::find(issuer->orders, current->parent_task, &CommandTask::id);
+        if (parent == issuer->orders.end() || parent->player_revision != task.player_revision)
+            return nullptr;
+        current = &*parent;
+    }
+    return current->front && EffectiveFrontTask(world, current->recipient) == current ? current : nullptr;
+}
+
+std::vector<FrontAssignment> AdvanceLine(const World &world, const CommandTask &task) {
+    const auto *root = FrontRoot(world, task);
+    if (!root)
+        return {};
+    std::vector<FrontAssignment> line;
+    const auto *staff = FrontRuntime(world, root->recipient);
+    for (const auto &slot : root->front_assignments) {
+        if (slot.reserve)
+            continue;
+        const FrontAssignment *effective = &slot;
+        for (const auto &child : staff->sent_tasks) {
+            if (child.parent_task != root->id)
+                continue;
+            const auto *current = EffectiveFrontTask(world, child.recipient);
+            if ((!current || current->id != child.id) &&
+                !FrontDeliveryPending(world, child.id))
+                continue;
+            const auto relief = std::ranges::find(child.front_assignments, slot.regiment, &FrontAssignment::relieves);
+            if (relief != child.front_assignments.end() && relief->post == slot.post &&
+                EffectiveLineSlot(world, *root, *relief)) {
+                effective = &*relief;
+                break;
+            }
+        }
+        if (EffectiveLineSlot(world, *root, *effective))
+            line.push_back(*effective);
+    }
+    return line;
+}
+
+bool FrontSlotReady(const World &world, const CommandTask &front, const FrontAssignment &slot) {
+    const auto *leaf = FrontLeaf(world, slot.regiment);
+    const auto *accepted = EffectiveFrontTask(world, leaf->id);
+    const auto matches = [&](const CommandTask &task) {
+        return task.player_revision == front.player_revision && task.front_assignments.size() == 1 &&
+            task.front_assignments.front() == slot;
+    };
+    if (accepted && matches(*accepted) &&
+        (Distance(FindRegiment(world, slot.regiment)->pose.position, slot.post.position) <=
+             front.intent.objective_radius_m ||
+         (slot.advance_goal && accepted->intent.objective_position == *slot.advance_goal)))
+        return true;
+    // Once a neighbor has been released, its same-revision signal is enough to
+    // let the other neighbors go, even if it leaves on an earlier think tick.
+    const auto *group = FrontRuntime(world, leaf->parent);
+    return slot.advance_goal && group && std::ranges::any_of(group->sent_tasks, [&](const auto &issued) {
+        return matches(issued) && issued.intent.objective_position == *slot.advance_goal &&
+            FrontDeliveryPending(world, issued.id);
+    });
+}
+
+bool AdjacentFrontReady(const World &world, const CommandTask &front, std::span<const FrontAssignment> line,
+                        const FrontAssignment &slot) {
+    const auto own = std::ranges::find(line, slot.regiment, &FrontAssignment::regiment);
+    if (own == line.end() || !FrontSlotReady(world, front, slot))
+        return false;
+    const auto ready = [&](const FrontAssignment &neighbor) {
+        return neighbor.segment != slot.segment || FrontSlotReady(world, front, neighbor);
+    };
+    return (own == line.begin() || ready(*(own - 1))) && (own + 1 == line.end() || ready(*(own + 1)));
+}
+} // namespace
+
 std::optional<DecisionProposal> ThinkFront(const World &world, const NavigationService &navigation,
                                            const BrainContext &context) {
     if (!world.scenario.rules.tactical_command || context.node->level == Level::Regiment ||
@@ -486,11 +701,11 @@ std::optional<DecisionProposal> ThinkFront(const World &world, const NavigationS
     const auto &slots = relief.assignments;
     const auto at_post = [&](const FrontAssignment &slot) {
         const auto *regiment = FindRegiment(world, slot.regiment);
-        return regiment && !regiment->panic &&
+        return regiment &&
             Distance(regiment->pose.position, slot.post.position) <= task.intent.objective_radius_m;
     };
     const bool formed = std::ranges::all_of(slots, [&](const auto &slot) {
-        return slot.reserve || at_post(slot);
+        return slot.reserve || !EffectiveLineSlot(world, task, slot) || at_post(slot);
     });
     const bool supporting = std::ranges::any_of(slots, [&](const auto &slot) {
         return slot.relieves && !at_post(slot);
@@ -512,6 +727,9 @@ std::optional<DecisionProposal> ThinkFront(const World &world, const NavigationS
         report.explanation = "Observed pressure needs a reserve with a clear approach.";
         result.reports.push_back(std::move(report));
     }
+    const auto line = context.node->level == Level::Group &&
+        std::ranges::any_of(slots, [](const auto &slot) { return bool(slot.advance_goal); }) ?
+        AdvanceLine(world, task) : std::vector<FrontAssignment>{};
     for (const auto &child : context.subordinates) {
         std::vector<FrontAssignment> assigned;
         for (const auto &slot : slots) {
@@ -540,9 +758,7 @@ std::optional<DecisionProposal> ThinkFront(const World &world, const NavigationS
         if (leaf && first.advance_goal) {
             const auto old = LiveAssignment(context, task.id, child.id);
             const bool underway = old && old->intent.objective_position == *first.advance_goal;
-            const bool adjacent_ready = at_post(first) && std::ranges::all_of(slots, [&](const auto &slot) {
-                return slot.segment != first.segment || slot.reserve || at_post(slot);
-            });
+            const bool adjacent_ready = AdjacentFrontReady(world, task, line, first);
             if (underway || adjacent_ready) {
                 next.intent.objective_position = *first.advance_goal;
                 next.intent.purpose = "Main effort advances from its assigned frontage.";

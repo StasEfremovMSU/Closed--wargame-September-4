@@ -269,3 +269,111 @@ TEST_CASE("front_plan.reserves_can_wait_at_an_authored_area") {
     order.reserve_regiments.push_back({2});
     CHECK_FALSE(c::MakeFrontOrder(world, {2}, order));
 }
+
+TEST_CASE("front_plan.a_shared_segment_waits_for_the_adjacent_group") {
+    auto scenario = FrontScenario();
+    auto &nodes = scenario.command_setup->hierarchy.nodes;
+    nodes[0].children.push_back({15});
+    nodes[1].children.pop_back();
+    nodes[3].parent = {15};
+    nodes.push_back({.id={15}, .parent={10}, .level=c::Level::Group, .commander={3}, .children={{14}}});
+    scenario.command_setup->hierarchy.officers.push_back({.officer={3}, .command_radius_m=80.f});
+    scenario.regiments.back().pose.position.x = -43.f;
+    scenario.units.back().pose.position.x = -43.f;
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    const FlatNavigationService nav;
+    FrontStep(world, nav, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    c::FrontOrder order{.vertices={{-18,-14,0}, {-18,14,0}}, .enemy_side=c::FrontSide::Right};
+    order.arrows.push_back({0, {-7,0,0}});
+    const auto plan = c::PreviewFrontOrder(world, {1}, order);
+    REQUIRE(plan.accepted);
+    REQUIRE(plan.assignments.size() == 2);
+    const auto packet = c::MakeFrontOrder(world, {1}, order);
+    REQUIRE(packet);
+    FrontStep(world, nav, 2, *packet);
+    const auto &first = plan.assignments.front();
+    REQUIRE(first.advance_goal);
+    bool released_early = false;
+    for (unsigned i = 0; i < 500; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        if (Distance(FindRegiment(world, {3})->pose.position, plan.assignments.back().post.position) <= 3.f)
+            break;
+        const auto group = std::ranges::find(world.command_state->nodes, c::NodeId{12}, &c::NodeRuntime::node);
+        REQUIRE(group != world.command_state->nodes.end());
+        released_early |= std::ranges::any_of(group->sent_tasks, [&](const auto &task) {
+            return task.intent.objective_position == *first.advance_goal;
+        });
+    }
+    CHECK_FALSE(released_early);
+    for (unsigned i = 0; i < 255; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    for (const auto &slot : plan.assignments) {
+        REQUIRE(slot.advance_goal);
+        CHECK(Distance(FindRegiment(world, slot.regiment)->pose.position, *slot.advance_goal) < 3.2f);
+    }
+}
+
+TEST_CASE("front_plan.a_departed_regiment_releases_its_adjacent_dependency") {
+    auto scenario = FrontScenario();
+    scenario.rules.calm_ticks = 1000;
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    const FlatNavigationService nav;
+    FrontStep(world, nav, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    c::FrontOrder order{.vertices={{-18,-14,0}, {-18,14,0}}, .enemy_side=c::FrontSide::Right};
+    order.arrows.push_back({0, {-7,0,0}});
+    const auto packet = c::MakeFrontOrder(world, {1}, order);
+    REQUIRE(packet);
+    FrontStep(world, nav, 2, *packet);
+    bool routed = false;
+    SUBCASE("routed neighbor") { routed = true; }
+    SUBCASE("new personal hold away from the segment") {}
+    if (routed) {
+        auto *own = FindRegiment(world, {3});
+        own->panic = true;
+        own->pose.position.x = -38.f;
+        for (auto id : own->units)
+            FindUnit(world, id)->pose.position.x = -38.f;
+    } else {
+        FrontStep(world, nav, 3, Command{.kind=CommandKind::AcquireControl, .unit={9}});
+        Command hold{.kind=CommandKind::IssueOrder, .unit={9}};
+        hold.order = {.id={80}, .issuer={9}, .recipient={3}, .type=OrderType::HoldLine,
+                      .priority=PlayerOrderPriority, .point=FindRegiment(world, {3})->pose.position};
+        FrontStep(world, nav, 4, hold);
+        REQUIRE(HasPersonalOrder(*FindRegiment(world, {3})));
+    }
+    for (unsigned i = 0; i < 285; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindRegiment(world, {1})->pose.position.x > -11.f);
+}
+
+TEST_CASE("front_plan.a_disconnected_bank_cannot_receive_a_line_or_push") {
+    auto scenario = FrontScenario();
+    scenario.field_bounds = TerrainFieldBounds{60.f, 24.f};
+    scenario.obstacles.push_back({-16.f, -26.f, -12.f, 26.f, true, TerrainFeature::River});
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    FrontStep(world, FlatNavigationService{}, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    c::FrontOrder order{.vertices={{-7,-14,0}, {-7,14,0}}, .enemy_side=c::FrontSide::Right};
+    const auto plan = c::PreviewFrontOrder(world, {1}, order);
+    CHECK_FALSE(plan.accepted);
+    REQUIRE_FALSE(plan.intervals.empty());
+    CHECK(std::ranges::none_of(plan.intervals, &c::FrontInterval::available));
+    CHECK_FALSE(c::MakeFrontOrder(world, {1}, order));
+    order.vertices = {{-21,-14,0}, {-21,14,0}};
+    order.arrows.push_back({0, {-7,0,0}});
+    const auto near_bank = c::PreviewFrontOrder(world, {1}, order);
+    REQUIRE(near_bank.accepted);
+    CHECK(std::ranges::none_of(near_bank.assignments, [](const auto &slot) { return bool(slot.advance_goal); }));
+    auto packet = c::MakeFrontOrder(world, {1}, order);
+    REQUIRE(packet);
+    packet->command_task.front->vertices = {{-7,-14,0}, {-7,14,0}};
+    packet->command_task.front->arrows.clear();
+    const auto rejected = c::SubmitTask(world, packet->command_task, c::IssueRevision{world.tick, 2});
+    CHECK(rejected.status == c::StubStatus::InvalidInput);
+    CHECK(rejected.reason == plan.reason);
+}
