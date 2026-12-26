@@ -6808,8 +6808,9 @@ struct FRegimentCrisisAutomationFixture
         Session().Opening.Reset();
         Field->OfficerHudState = {};
         Field->OfficerHudState.bActive = true;
-        Field->OfficerHudState.bCanCommand = true;
         Field->SelectedOfficerRegiment = 1;
+        const auto& World = Session().Simulation;
+        Field->OfficerHudState.bCanCommand = battle::CanCommandRegiment(World, World.controlled, {1});
     }
 
     void SampleInput(const FKey& Key, EInputEvent Edge) const
@@ -7298,10 +7299,11 @@ bool FRegimentMovingDraftTest::RunTest(const FString&)
                 Unit.pose = Regiment.pose;
             }
         }
-        Scenario.officers.push_back({.id = {1}, .unit = {1}, .role = 3});
+        Scenario.officers.push_back({.id = {1}, .unit = {1}});
         auto Created = battle::CreateWorld(Scenario, 42);
         if (!TestTrue(TEXT("The two regiments spawn"), bool(Created)) ||
-            !TestTrue(TEXT("The officer takes command"), battle::AcquireControl(Created.value, {1}) == battle::Status::Ok))
+            !TestTrue(TEXT("The officer enters direct control"), battle::AcquireControl(Created.value, {1}) == battle::Status::Ok) ||
+            !TestTrue(TEXT("The captain has authority over the regiment"), battle::CanCommandRegiment(Created.value, {1}, {1})))
             return false;
         Fixture.PrepareRegimentDraft(MoveTemp(Created.value));
         auto& Session = Fixture.Session();
@@ -7328,8 +7330,14 @@ bool FRegimentMovingDraftTest::RunTest(const FString&)
         const auto Type = bWithdraw ? battle::OrderType::FallBack : battle::OrderType::MoveTo;
         const auto ReleasedRoutes = RegimentOfficerOrders::PreviewManeuver(World, *Session.Navigation, {1},
             Begin, End, false, bWithdraw, Session.PendingCommands, !bWithdraw);
-        if (!TestTrue(TEXT("The plotted frontage is initially reachable"),
-            ReleasedRoutes.size() == 1 && ReleasedRoutes.front().bReachable))
+        const TCHAR* Action = bWithdraw ? TEXT("Fallback") : TEXT("March");
+        if (!TestEqual(FString::Printf(TEXT("%s plots exactly one local route"), Action), ReleasedRoutes.size(), size_t(1)))
+            return false;
+        const auto& ReleasedRoute = ReleasedRoutes.front();
+        if (!TestTrue(FString::Printf(TEXT("%s frontage is initially reachable from x=%.3f to x=%.3f (%s)"),
+            Action, ReleasedRoute.Start.position.x, ReleasedRoute.Goal.position.x,
+            *RegimentOfficerOrders::DescribeManeuver(World, *battle::FindRegiment(World, {1}), ReleasedRoute).ToString()),
+            ReleasedRoute.bReachable))
             return false;
         // The release handler receives an already projected line from the game viewport.
         Session.StageLocalManeuver({Begin, End});
@@ -7353,7 +7361,8 @@ bool FRegimentMovingDraftTest::RunTest(const FString&)
 
         Fixture.SampleInput(EKeys::Enter, IE_Pressed);
         Fixture.SampleInput(EKeys::Enter, IE_Released);
-        if (!TestTrue(TEXT("Enter queues the replacement once, even though its starting pose changed"),
+        if (!TestTrue(FString::Printf(TEXT("Enter queues %s after the starting pose changes (%s)"),
+            Action, *Fixture.Field->GetOfficerControlState().Notice.ToString()),
             !Fixture.Field->HasTacticalDraft() && Session.PendingCommands.size() == 1))
             return false;
         const auto& Command = Session.PendingCommands.front().command;
