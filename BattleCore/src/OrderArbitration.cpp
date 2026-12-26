@@ -15,13 +15,18 @@ bool SameCommandAuthority(const CommandTask &a, const CommandTask &b) {
 }
 
 bool SameDelegation(const CommandTask &a, const CommandTask &b) {
+    const auto same_front_role = [](FrontAssignment first, const FrontAssignment &second) {
+        // A generated post stores its station in both the front slot and the task objective.
+        first.post.position = second.post.position;
+        return first == second;
+    };
     return SameCommandAuthority(a, b) && a.action == b.action &&
         a.intent.target_command == b.intent.target_command &&
         a.intent.target_regiment == b.intent.target_regiment &&
         a.intent.objective_radius_m == b.intent.objective_radius_m &&
         a.intent.flank_waypoint == b.intent.flank_waypoint &&
         a.formation_columns == b.formation_columns && a.formation_spacing_m == b.formation_spacing_m &&
-        a.front == b.front && a.front_assignments == b.front_assignments;
+        a.front == b.front && std::ranges::equal(a.front_assignments, b.front_assignments, same_front_role);
 }
 
 bool EquivalentObjective(const CommandTask &a, const CommandTask &b) {
@@ -29,10 +34,12 @@ bool EquivalentObjective(const CommandTask &a, const CommandTask &b) {
 }
 
 bool StartsPlannedAdvance(const CommandTask &active, const CommandTask &proposed) {
-    if (proposed.action != TaskKind::Defend || proposed.front_assignments.size() != 1)
+    if (proposed.action != TaskKind::Defend || active.front_assignments.size() != 1 ||
+        proposed.front_assignments.size() != 1)
         return false;
     const auto &slot = proposed.front_assignments.front();
-    return !slot.reserve && active.intent.objective_position == slot.post.position && slot.advance_goal &&
+    return !slot.reserve && active.intent.objective_position == active.front_assignments.front().post.position &&
+        slot.advance_goal &&
         proposed.intent.objective_position == *slot.advance_goal;
 }
 

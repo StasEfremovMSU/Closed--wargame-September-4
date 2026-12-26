@@ -410,6 +410,41 @@ TEST_CASE("regiment_fsm.front_assignment_honors_facing_and_relief_at_the_same_po
     CHECK(f.Think(20).source_task == c::TaskId{3});
 }
 
+TEST_CASE("regiment_fsm.generated_front_post_change_must_improve_twice") {
+    BrainFixture f;
+    f.world.scenario.rules.tactical_command = true;
+    const auto own = f.situation.own.pose.position;
+    auto &first = f.tasks.front();
+    first.parent_task = {20};
+    first.action = c::TaskKind::Defend;
+    first.intent.objective_position = own + Vec3{10.f, 0.f, 0.f};
+    first.front_assignments.push_back({.regiment = {1}, .segment = 2,
+                                       .post = {first.intent.objective_position, Pi / 4.f}});
+    auto candidate = first;
+    REQUIRE(f.Think().source_task == c::TaskId{1});
+
+    const auto issue_post = [&](c::TaskId id, Vec3 offset) {
+        candidate.id = id;
+        // Generated leaf tasks carry their station in both the intent and frontage slot.
+        candidate.intent.objective_position = candidate.front_assignments.front().post.position = own + offset;
+        f.tasks.push_back(candidate);
+    };
+    issue_post({2}, {10.f, 5.f, 0.f});
+    CHECK(f.Think(10).source_task == c::TaskId{1});
+    CHECK(f.Think(20).source_task == c::TaskId{1});
+
+    issue_post({3}, {9.5f, 1.3f, 0.f});
+    CHECK(f.Think(30).source_task == c::TaskId{1});
+    CHECK(f.Think(40).source_task == c::TaskId{1});
+
+    issue_post({4}, {6.f, 1.f, 0.f});
+    CHECK(f.Think(50).source_task == c::TaskId{1});
+    issue_post({5}, {6.f, 1.5f, 0.f});
+    const auto better = f.Think(60);
+    CHECK(better.source_task == c::TaskId{5});
+    CHECK(better.execution_order->point == (own + Vec3{6.f, 1.5f, 0.f}));
+}
+
 TEST_CASE("regiment_fsm.front_assignment_executes_the_authorized_advance") {
     BrainFixture f;
     f.world.scenario.rules.tactical_command = true;
@@ -425,6 +460,10 @@ TEST_CASE("regiment_fsm.front_assignment_executes_the_authorized_advance") {
     auto advance = first;
     advance.id = {2};
     advance.intent.objective_position = *advance.front_assignments.front().advance_goal;
+    SUBCASE("the same deployment post") {}
+    SUBCASE("the issuer updated the deployment post before releasing the push") {
+        advance.front_assignments.front().post.position = own + Vec3{0.f, .5f, 0.f};
+    }
     f.tasks.push_back(advance);
     const auto order = f.Think(10);
     CHECK(order.source_task == c::TaskId{2});
