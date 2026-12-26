@@ -2,9 +2,12 @@
 
 #include "RegimentOfficerOrders.h"
 
+namespace battle::command { struct FrontPlan; }
+
 namespace RegimentStaffOrders
 {
 const battle::command::CommandNode* PlayerArmy(const battle::World&);
+const battle::command::CommandNode* TacticalScope(const battle::World&);
 bool ArmyOwnsGroup(const battle::command::CommandHierarchy&, const battle::command::CommandNode& army,
     const battle::command::CommandNode& group);
 battle::RegimentId ArmyMember(const battle::World&, uint64 group, std::span<const battle::RegimentId> excluded);
@@ -18,6 +21,7 @@ struct FOrderLink
 };
 FOrderLink DescribeLink(const battle::World&, uint64 group);
 FText Action(battle::command::StaffDirective);
+FText TacticalFrontRejection(const battle::command::FrontPlan&);
 FBox2D OccupiedOrderTarget(const battle::World&, const battle::RegimentState&);
 struct FMainAttackTarget
 {

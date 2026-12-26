@@ -402,20 +402,33 @@ FText QueueScopedAttack(const battle::World& World, const battle::NavigationServ
     return FText::Format(LOCTEXT("ScopedAttackMixed", "Приказ атаковать подготовлен для групп: {0}, полков: {1}"), Groups, Regiments);
 }
 
-bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward)
+battle::RegimentId EnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward)
 {
     const auto* Record = OfficerRecord(World, Officer.id);
     if (!Record)
-        return false;
-    const auto Radius = SightRadius(World, Record->id);
-    return std::ranges::any_of(World.regiments, [&](const auto& Regiment)
+        return {};
+    const auto Team = battle::UnitTeam(World, Officer);
+    float BestDistance = SightRadius(World, Record->id);
+    battle::RegimentId Best;
+    for (const auto& Regiment : World.regiments)
     {
         const auto Offset = Regiment.pose.position - Officer.pose.position;
         const auto Distance = battle::Length(Offset);
-        return Regiment.team != battle::UnitTeam(World, Officer) && Distance <= Radius &&
+        if (Regiment.team != Team && Distance <= BestDistance &&
+            (!Best || Distance < BestDistance || Regiment.id < Best) &&
             battle::Dot(Offset, Forward) >= .65f * Distance && HasLivingUnit(World, Regiment) &&
-            HasSight(World, Officer.pose.position, Regiment.pose.position);
-    });
+            HasSight(World, Officer.pose.position, Regiment.pose.position))
+        {
+            Best = Regiment.id;
+            BestDistance = Distance;
+        }
+    }
+    return Best;
+}
+
+bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward)
+{
+    return bool(EnemyAhead(World, Officer, Forward));
 }
 
 static std::optional<FEnemyOrderPick> PointedEnemyOnGround(const battle::World& World, battle::Vec3 Cursor,
@@ -1202,7 +1215,9 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     const auto Follow = IntendedFollow(World, *Regiment, Officer->id, Pending);
     const auto RequestedFollow = Order == ERegimentPlayerOrder::FollowRearRank
         ? battle::RegimentFollowPosition::RearRank : battle::RegimentFollowPosition::BehindOfficer;
-    const bool bStopFollow = (Order == ERegimentPlayerOrder::Follow || Order == ERegimentPlayerOrder::FollowRearRank) &&
+    const bool bFrontLead = Order == ERegimentPlayerOrder::TacticalLeadFront;
+    const bool bStopFollow = (Order == ERegimentPlayerOrder::Follow || Order == ERegimentPlayerOrder::FollowRearRank ||
+        (bFrontLead && Regiment->follow_position == battle::RegimentFollowPosition::FrontRank)) &&
         Follow == RequestedFollow;
     if (World.scenario.rules.local_player_signals && !bStopFollow)
     {
@@ -1210,6 +1225,9 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
         if (!Blocker.IsEmpty())
             return Blocker;
     }
+
+    if (bFrontLead && !bStopFollow && !battle::CanEnterFrontRank(World, *Regiment, *Officer))
+        return LOCTEXT("TacticalFrontRankDistance", "Подойдите к передней шеренге своего полка.");
 
     if (Cursor && !battle::Finite(*Cursor))
         Cursor.reset();
@@ -1434,6 +1452,7 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     }
     case ERegimentPlayerOrder::Follow:
     case ERegimentPlayerOrder::FollowRearRank:
+    case ERegimentPlayerOrder::TacticalLeadFront:
         if (!bStopFollow && (Regiment->panic || Regiment->melee_engaged || bDeploying))
             return FormationOrderBlocker(World, *Regiment);
         SetFollow(!bStopFollow, RequestedFollow);

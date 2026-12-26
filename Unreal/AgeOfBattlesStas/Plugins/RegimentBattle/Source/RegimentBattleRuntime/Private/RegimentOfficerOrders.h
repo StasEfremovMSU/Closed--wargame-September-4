@@ -125,5 +125,6 @@ std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World&, const FVect
     const FVector& Direction, const TOptional<FVector>& GroundMetres, bool bFleeingOnly = false,
     bool bDetachedScreen = false, const FMergonFortress* Fortress = nullptr);
 battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly = false, bool bReadyOnly = false);
+battle::RegimentId EnemyAhead(const battle::World&, const battle::UnitState&, battle::Vec3 Forward);
 bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward);
 }

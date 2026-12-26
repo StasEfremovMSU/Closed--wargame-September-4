@@ -30,7 +30,7 @@ namespace RegimentSiegePotential { struct FView; }
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
 namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; struct RegimentStandardState; struct UnitState; }
 
-namespace battle { struct Obstacle; struct TerrainHill; struct PersonalContribution; }
+namespace battle { struct Obstacle; struct TerrainHill; struct PersonalContribution; struct World; }
 
 struct FRegimentOfficerMap
 {
@@ -86,7 +86,8 @@ enum class ERegimentPlayerOrder : uint8
     StaffRelease, StaffRetry, OpenOrder,
     NextWallPost, ReinforceWall, AscendFortress, DescendFortress,
     ClaimSiegeLadder, RaiseSiegeLadder, ClaimSiegeRam, StrikeSiegeGate, AttackSiegeSegment,
-    Avalanche, FlightGround, FlightLow, FlightHigh, NextArmyGroup, ArmyGroupHold, ArmyGroupAttackNearest
+    Avalanche, FlightGround, FlightLow, FlightHigh, NextArmyGroup, ArmyGroupHold, ArmyGroupAttackNearest,
+    TacticalPlan, TacticalHold, TacticalAttack, TacticalWithdraw, TacticalLeadFront, TacticalLeadRear
 };
 
 enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
@@ -592,6 +593,13 @@ public:
     void ChooseOfficer(uint64 NodeId);
     void SelectArmyGroup(uint64 Node);
     void IssueOfficerOrder(ERegimentPlayerOrder Order);
+    bool UsesTacticalCommand() const;
+    const battle::World* GetTacticalWorld() const;
+    bool HasTacticalDraft() const;
+    void ConfirmTacticalDraft();
+    void CancelTacticalDraft();
+    void FlipTacticalFront();
+    void SetTacticalReserveMode(bool bEnabled);
     bool IsOfficerOrderVisible(ERegimentPlayerOrder Order) const;
     FText GetStaffOrderPreview(ERegimentPlayerOrder Order) const;
     void RequestArmyAdjutant();
@@ -648,6 +656,7 @@ private:
     void ClearBattle();
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FRegimentCommandDeskTest;
+    friend class FRegimentTacticalControllerTest;
     friend class FRegimentFireWallLifecycleTest;
     friend class FRegimentFieldCardPresentationTest;
     friend class FRegimentVoiceOrdersInputContextTest;
@@ -694,6 +703,9 @@ private:
     void UpdateOfficerViewShield(ACameraActor& Camera, const battle::UnitState& Officer, const FVector& Deflection);
     bool UpdateOfficerCombatEvents();
     void UpdateManeuverInput(APlayerController& Controller);
+    void UpdateTacticalStaffInput(APlayerController& Controller);
+    void StartTacticalOrder(ERegimentPlayerOrder Order);
+    bool CanEditTacticalOrder() const;
     void RefreshRegimentCards();
     void RestoreOfficerCamera();
     void ObserveMissionOutcome(const battle::PersonalContribution* Contribution);

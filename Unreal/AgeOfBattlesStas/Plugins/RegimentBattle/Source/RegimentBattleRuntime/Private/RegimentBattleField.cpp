@@ -88,6 +88,7 @@
 #include "RegimentDirectPossession.h"
 #include "RegimentSiegePresentation.h"
 #include "RegimentStaffOrders.h"
+#include "RegimentTacticalOrders.h"
 #include "RegimentCommanderProfiles.h"
 #include "Engine/Texture2D.h"
 #include "RegimentTacticalKnowledge.h"
@@ -2766,6 +2767,7 @@ struct FRegimentBattleSession
     battle::Tick PendingMagicResultDeadline{};
     TOptional<uint64> OverviewRegiment;
     TOptional<ERegimentPlayerOrder> PlotOrder;
+    TOptional<RegimentTacticalOrders::FDraft> TacticalDraft;
     std::optional<battle::Command> SpellDestinationTarget;
     FRegimentSpellTargetCamera SpellTargetCamera;
     TOptional<EAspectRatioAxisConstraint> SpellTargetPersonalAspectConstraint;
@@ -7156,6 +7158,92 @@ bool FRegimentCrisisPossessionSafetyTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTacticalControllerTest, "RegimentBattle.Tactical.FrontDraft",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTacticalControllerTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Fixture;
+    if (!TestTrue(TEXT("Battlefield fixture"), Fixture.Start()))
+        return false;
+    auto* Field = Fixture.Field;
+    auto* Controller = Fixture.Controller;
+    Controller->PlayerInput = NewObject<UPlayerInput>(Controller);
+    auto& Session = Fixture.Session();
+    auto& World = Session.Simulation;
+    World.scenario.rules.tactical_command = true;
+    World.scenario.field_bounds = battle::TerrainFieldBounds{100.f, 100.f};
+    World.officers.front().role = 2;
+    World.controlled = {11};
+    World.units.front().control = battle::ControlMode::PlayerControlled;
+    auto& Nodes = World.command_state.emplace().hierarchy.nodes;
+    using Level = battle::command::Level;
+    Nodes = {{.id = {1}, .level = Level::Group, .commander = {1}, .children = {{2}}},
+        {.id = {2}, .parent = {1}, .level = Level::Regiment, .commander = {1}, .regiment = {1}}};
+    Field->OfficerHudState.CommandTier = 2;
+    Field->OfficerHudState.bActive = true;
+    Field->OfficerHudState.bCanCommand = true;
+    Field->SelectedOfficerRegiment = 1;
+    const auto Key = [&](const FKey& Button)
+    {
+        const FRegimentOfficerSettings Bindings;
+        for (const auto Edge : {IE_Pressed, IE_Released})
+        {
+            Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Button, Edge,
+                Edge == IE_Pressed ? 1.f : 0.f, 0, INPUTDEVICEID_NONE));
+            Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
+            Field->ProcessOfficerInput(Controller, Bindings, true);
+        }
+    };
+    Key(EKeys::F);
+    TestTrue(TEXT("A group commander cannot put a subordinate in personal rank follow via F"),
+        Session.PendingCommands.empty());
+    Key(EKeys::Tab);
+    TestTrue(TEXT("Tab opens the desk"), Field->OfficerCommandsOpen());
+    Key(EKeys::Three);
+    TestTrue(TEXT("Group 3 edits a defensible front on the tactical map"),
+        Field->HasTacticalDraft() && Field->IsGeneralOrderOverview() && Session.TacticalDraft->Front.defend);
+    Field->ConfirmTacticalDraft();
+    TestTrue(TEXT("An unfinished draft keeps editing and sends nothing"),
+        Field->HasTacticalDraft() && Session.PendingCommands.empty());
+    Key(EKeys::Escape);
+    TestTrue(TEXT("Escape discards the editable front and keeps the command map"),
+        !Field->HasTacticalDraft() && Field->OfficerCommandsOpen() && Session.PendingCommands.empty());
+    Key(EKeys::Escape);
+    TestFalse(TEXT("Next Escape closes the command map"), Field->OfficerCommandsOpen());
+
+    Key(EKeys::M);
+    if (!TestTrue(TEXT("Group M opens a line-placement draft"), Field->HasTacticalDraft()))
+        return false;
+    RegimentTacticalOrders::AddVertex(Session.TacticalDraft->Front, {5, -12, 0});
+    RegimentTacticalOrders::AddVertex(Session.TacticalDraft->Front, {5, 12, 0});
+    Session.TacticalDraft->Front.placements.push_back({{1}, 0, .5f});
+    TestTrue(TEXT("Editing the front and placing the regiment do not dispatch"), Session.PendingCommands.empty());
+    const auto Sequence = Session.NextCommandSequence;
+    Key(EKeys::Enter);
+    TestTrue(TEXT("Confirm queues one staff revision with the explicit own-regiment placement"),
+        !Field->HasTacticalDraft() && Session.PendingCommands.size() == 1 &&
+        Session.PendingCommands.front().sequence == Sequence &&
+        Session.PendingCommands.front().command.kind == battle::CommandKind::IssueCommandTask &&
+        Session.PendingCommands.front().command.command_task.front &&
+        Session.PendingCommands.front().command.command_task.front->placements.size() == 1 &&
+        Session.PendingCommands.front().command.command_task.front->placements.front().regiment == battle::RegimentId{1});
+    Key(EKeys::Enter);
+    TestEqual(TEXT("Repeated confirmation cannot duplicate the dispatch"), Session.NextCommandSequence, Sequence + 1);
+    Key(EKeys::Four);
+    TestTrue(TEXT("Group 4 opens an attack draft"), Field->HasTacticalDraft());
+    Field->ProcessOfficerInput(Controller, FRegimentOfficerSettings{}, false);
+    TestFalse(TEXT("Loss of viewport focus cancels an otherwise actionable draft"), Field->HasTacticalDraft());
+    Key(EKeys::Five);
+    TestTrue(TEXT("Group 5 previews a withdrawal"), Field->HasTacticalDraft() && Session.TacticalDraft->Front.withdraw);
+    World.units.front().alive = false;
+    Field->ProcessOfficerInput(Controller, FRegimentOfficerSettings{}, true);
+    TestFalse(TEXT("Death cancels the draft without an added input"), Field->HasTacticalDraft());
+    TestEqual(TEXT("Only the confirmed front was submitted"), Session.NextCommandSequence, Sequence + 1);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCommandDeskTest, "RegimentBattle.Presentation.CommandDesk",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -8670,7 +8758,8 @@ bool ARegimentBattleField::StartBattle()
     if (!bCampaign)
         Scenario.rules.close_ranged_casualty_gaps = Scenario.rules.regiment_tactics;
     const TCHAR* CommandLine = FCommandLine::Get();
-    Scenario.rules.tactical_command = RegimentSiegePotential::UseTacticalCommand(CommandLine);
+    Scenario.rules.tactical_command = !FParse::Param(CommandLine, TEXT("RegimentLegacyCommand")) &&
+        (Scenario.rules.tactical_command || RegimentSiegePotential::UseTacticalCommand(CommandLine));
     auto Created = battle::CreateWorld(Scenario, 42);
     if (!Created)
     {
@@ -9921,6 +10010,8 @@ void ARegimentBattleField::OpenOfficerPicker(uint64 FocusNode)
         { return Entry.Commander && CanPossessOfficer(Entry.Node); }))
         return;
     ClearPreparedMagic();
+    if (HasTacticalDraft())
+        CancelTacticalDraft();
     ++OfficerPickerRevision;
     PreferredOfficerNode = FocusNode;
     if (PreviousBattleView.IsValid() && Session->Simulation.controlled)
@@ -10092,7 +10183,7 @@ bool ARegimentBattleField::CanUseBattleCrisisAction() const
     const auto* Card = GetBattleCrisisCard();
     return Card && Card->Officer && HasBattleCrisisCursor() &&
         (!Session->Simulation.controlled || OfficerCommandsOpen()) && !PreparedSpell &&
-        !Session->PlotOrder && !Session->Ladder && OfficerHudState.MagicPicker == ERegimentMagicPicker::Closed &&
+        !Session->PlotOrder && !HasTacticalDraft() && !Session->Ladder && OfficerHudState.MagicPicker == ERegimentMagicPicker::Closed &&
         !std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit);
 }
 
@@ -10350,6 +10441,18 @@ bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) con
 {
     using O = ERegimentPlayerOrder;
     const auto& State = OfficerHudState;
+    if (RegimentTacticalOrders::IsTacticalOrder(Order))
+    {
+        if (!UsesTacticalCommand() || !State.bActive || State.DragonTorsoLimit || State.bTimeSkiff ||
+            State.bMagicCircle || Session->Station)
+            return false;
+        if (RegimentTacticalOrders::IsStaffDraft(State.CommandTier, Order))
+            return RegimentStaffOrders::TacticalScope(Session->Simulation) != nullptr;
+        return RegimentTacticalOrders::AllowsRankLead(State.CommandTier) && State.bCanCommand &&
+            !State.bTemporaryCommand &&
+            (Order == O::TacticalLeadFront ? IsOfficerOrderVisible(O::Follow) :
+                IsOfficerOrderVisible(RegimentTacticalOrders::LocalOrder(Order)));
+    }
     if (Order == O::NextArmyGroup)
         return State.CommandTier == 3 && NextAvailableArmyGroup(State) != 0;
     if (State.CommandTier == 3 && Order != O::Release && Order != O::AscendFortress &&
@@ -10415,7 +10518,8 @@ FText ARegimentBattleField::GetStaffOrderPreview(ERegimentPlayerOrder Order) con
 
 bool ARegimentBattleField::IsGeneralOrderOverview() const
 {
-    return Session && Session->PlotOrder && RegimentUsesOrderOverview(OfficerHudState.CommandTier, *Session->PlotOrder);
+    return Session && ((Session->TacticalDraft && Session->TacticalDraft->IsStaff()) ||
+        (Session->PlotOrder && RegimentUsesOrderOverview(OfficerHudState.CommandTier, *Session->PlotOrder)));
 }
 
 bool ARegimentBattleField::IsOfficerTacticalOverview() const
@@ -10426,12 +10530,228 @@ bool ARegimentBattleField::IsOfficerTacticalOverview() const
 void ARegimentBattleField::CancelOfficerTarget()
 {
     bOfficerPresentationDirty |= IsGeneralOrderOverview();
+    Session->TacticalDraft.Reset();
     Session->PlotOrder.Reset();
     Session->DragAnchor.Reset();
     Session->FieldLines.Reset();
     Session->NextFieldRefresh = 0.0;
     OfficerHudState.bPlanning = false;
     OfficerHudState.TargetInstruction = OfficerHudState.TargetPreview = FText::GetEmpty();
+}
+
+
+bool ARegimentBattleField::UsesTacticalCommand() const
+{
+    return Session && Session->Simulation.scenario.rules.tactical_command;
+}
+
+const battle::World* ARegimentBattleField::GetTacticalWorld() const
+{
+    return UsesTacticalCommand() ? &Session->Simulation : nullptr;
+}
+
+bool ARegimentBattleField::HasTacticalDraft() const
+{
+    return Session && Session->TacticalDraft.IsSet();
+}
+
+bool ARegimentBattleField::CanEditTacticalOrder() const
+{
+    if (!UsesTacticalCommand() || IsChoosingOfficer() || IsConfirmingDefeat() || Session->IsOpening() ||
+        Session->Station || Session->Ladder || PreparedSpell ||
+        OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed ||
+        (Mission && Mission->IsBattleReportOpen()))
+        return false;
+    const auto& World = Session->Simulation;
+    const auto* Officer = battle::FindUnit(World, World.controlled);
+    return Officer && Officer->alive && World.outcome == battle::BattleOutcome::Running &&
+        !std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit);
+}
+
+void ARegimentBattleField::StartTacticalOrder(ERegimentPlayerOrder Order)
+{
+    using O = ERegimentPlayerOrder;
+    if (!CanEditTacticalOrder() || IsSiegePotentialMapOpen())
+        return;
+    if (HasTacticalDraft() && Session->TacticalDraft->Order == Order)
+        return;
+
+    const bool bReturn = HasTacticalDraft() ? Session->TacticalDraft->bReturnToCommands : OfficerCommandsOpen();
+    CancelOfficerTarget();
+    const auto& World = Session->Simulation;
+    const int32 Tier = OfficerHudState.CommandTier;
+    const battle::RegimentId Recipient{SelectedOfficerRegiment};
+    if (Tier == 1 && (Order == O::TacticalLeadFront || Order == O::TacticalLeadRear))
+    {
+        const auto* Regiment = battle::FindRegiment(World, Recipient);
+        if (!Regiment || !battle::CanCommandRegiment(World, World.controlled, Recipient) ||
+            (Session->MissionProgress && Session->MissionProgress->AwaitsReserveRelease(Recipient)))
+            return;
+        ShowOfficerNotice(RegimentOfficerOrders::QueueOrder(World, *Session->Navigation, Recipient,
+            RegimentTacticalOrders::LocalOrder(Order), {}, Session->PendingCommands, Session->NextCommandSequence,
+            Session->FormationContext(Regiment->team)));
+        return;
+    }
+
+    if (!RegimentTacticalOrders::IsStaffDraft(Tier, Order))
+    {
+        IssueOfficerOrder(RegimentTacticalOrders::LocalOrder(Order));
+        if (!Session->PlotOrder)
+            return; // Hold and emergency withdrawal are momentary local commands.
+        OfficerHudState.TargetInstruction = Order == O::TacticalPlan
+            ? LOCTEXT("TacticalLocalPlan", "Растяните фронт полка · Enter — подтвердить · Esc — отменить")
+            : Order == O::TacticalAttack
+            ? LOCTEXT("TacticalLocalAttack", "Выберите противника или направьте взгляд на его полк · Enter — подтвердить · Esc — отменить")
+            : LOCTEXT("TacticalLocalWithdraw", "Выберите рубеж за полком · Enter — подтвердить · Esc — отменить");
+    }
+    else
+    {
+        ClearOfficerDirectInput();
+        OfficerInput.bCommandsOpen = false;
+        OfficerHudState.bPlanning = true;
+        bOfficerPresentationDirty = true;
+        SetOfficerMouseCapture(false);
+        OfficerHudState.TargetInstruction = Order == O::TacticalAttack
+            ? LOCTEXT("TacticalDrawAttack", "Отметьте рубеж и протяните стрелку от отрезка к цели · Enter — отправить · Esc — отменить")
+            : Order == O::TacticalWithdraw
+            ? LOCTEXT("TacticalDrawWithdraw", "Отметьте рубеж отхода · Enter — отправить · Esc — отменить")
+            : Tier == 2
+            ? LOCTEXT("TacticalDrawGroup", "Отметьте рубеж, затем перетащите свои полки на него · Enter — отправить · Esc — отменить")
+            : LOCTEXT("TacticalDrawArmy", "Отметьте точки фронта · Enter — отправить · Esc — отменить");
+        ShowOfficerNotice(FText::GetEmpty());
+    }
+
+    auto& Draft = Session->TacticalDraft.Emplace();
+    Draft.Order = Order;
+    Draft.Officer = World.controlled;
+    Draft.Regiment = Recipient;
+    Draft.Tier = Tier;
+    Draft.bReturnToCommands = bReturn;
+    Draft.Front.defend = Order == O::TacticalHold;
+    Draft.Front.withdraw = Order == O::TacticalWithdraw;
+}
+
+void ARegimentBattleField::ConfirmTacticalDraft()
+{
+    if (!HasTacticalDraft())
+        return;
+    if (!CanEditTacticalOrder() || IsSiegePotentialMapOpen() ||
+        Session->TacticalDraft->Officer != Session->Simulation.controlled ||
+        Session->TacticalDraft->Tier != OfficerHudState.CommandTier)
+    {
+        CancelTacticalDraft();
+        return;
+    }
+    const auto& Draft = *Session->TacticalDraft;
+    const auto& World = Session->Simulation;
+    if (Draft.MouseOrigin || Session->DragAnchor)
+        return;
+    const auto Before = Session->NextCommandSequence;
+    if (Draft.IsStaff())
+    {
+        if (Draft.Front.vertices.size() < 2)
+        {
+            ShowOfficerNotice(LOCTEXT("TacticalFrontNeedVertices", "Отметьте хотя бы две точки рубежа."));
+            return;
+        }
+        if (Draft.Order == ERegimentPlayerOrder::TacticalAttack && Draft.Front.arrows.empty())
+        {
+            ShowOfficerNotice(LOCTEXT("TacticalFrontNeedArrow", "Протяните стрелку от отрезка фронта к цели."));
+            return;
+        }
+        const auto Plan = battle::command::PreviewFrontOrder(World, Draft.Officer, Draft.Front);
+        if (!Plan.accepted)
+        {
+            ShowOfficerNotice(RegimentStaffOrders::TacticalFrontRejection(Plan));
+            return;
+        }
+        if (Session->MissionProgress && std::ranges::any_of(Plan.assignments, [&](const auto& Assignment)
+            { return Session->MissionProgress->AwaitsReserveRelease(Assignment.regiment); }))
+        {
+            ShowOfficerNotice(LOCTEXT("TacticalReserveProtected", "Полк остаётся в резерве до разрешения сценария."));
+            return;
+        }
+        if (const auto Command = battle::command::MakeFrontOrder(World, Draft.Officer, Draft.Front))
+            Session->QueueCommand(*Command);
+    }
+    else if (Draft.LocalRoute)
+    {
+        const auto Type = Draft.Order == ERegimentPlayerOrder::TacticalWithdraw
+            ? battle::OrderType::FallBack : battle::OrderType::MoveTo;
+        ShowOfficerNotice(RegimentOfficerOrders::QueueManeuver(World, std::span(&*Draft.LocalRoute, 1),
+            Type, Session->Pace, Session->PendingCommands, Session->NextCommandSequence, *Session->Navigation));
+    }
+    else if (Draft.Order == ERegimentPlayerOrder::TacticalAttack)
+    {
+        const auto* Regiment = battle::FindRegiment(World, Draft.Regiment);
+        if (!Regiment || !battle::CanCommandRegiment(World, Draft.Officer, Draft.Regiment))
+        {
+            CancelTacticalDraft();
+            return;
+        }
+        const auto* Officer = battle::FindUnit(World, Draft.Officer);
+        const auto Target = Draft.LocalAttack ? Draft.LocalAttack->Regiment
+            : RegimentOfficerOrders::EnemyAhead(World, *Officer,
+                battle::Forward(float(FMath::DegreesToRadians(OfficerCameraYaw))));
+        const auto* Enemy = battle::FindRegiment(World, Target);
+        if (!Enemy)
+        {
+            ShowOfficerNotice(LOCTEXT("TacticalAttackNoEnemy", "Укажите видимого противника или направьте взгляд на его полк."));
+            return;
+        }
+        const auto* PickedUnit = Draft.LocalAttack ? battle::FindUnit(World, Draft.LocalAttack->Unit) : nullptr;
+        const auto Position = PickedUnit ? PickedUnit->pose.position : Enemy->pose.position;
+        ShowOfficerNotice(RegimentOfficerOrders::QueueOrder(World, *Session->Navigation, Draft.Regiment,
+            ERegimentPlayerOrder::MeleeAssault, Position, Session->PendingCommands, Session->NextCommandSequence,
+            Session->FormationContext(Regiment->team), Target, false, PickedUnit ? PickedUnit->id : battle::UnitId{}));
+    }
+    else
+    {
+        ShowOfficerNotice(LOCTEXT("TacticalDraftNeedSelection", "Сначала укажите цель или место развёртывания."));
+        return;
+    }
+    if (Session->NextCommandSequence != Before)
+    {
+        const bool bStaff = Draft.IsStaff();
+        CancelTacticalDraft();
+        if (bStaff)
+        {
+            ShowOfficerNotice(IsBattlePaused() ? LOCTEXT("TacticalQueuedPaused", "Приказ поставлен в очередь до продолжения боя.")
+                : LOCTEXT("TacticalFrontPrepared", "План фронта поставлен в очередь на отправку."));
+            Session->LastStatusOfficer = {};
+        }
+    }
+}
+
+void ARegimentBattleField::CancelTacticalDraft()
+{
+    if (!HasTacticalDraft())
+        return;
+    const bool bReturn = Session->TacticalDraft->bReturnToCommands || Session->TacticalDraft->IsStaff();
+    CancelOfficerTarget();
+    OfficerInput.bCommandsOpen = bReturn && OfficerHudState.bActive && Session->Simulation.controlled;
+    UpdateVoiceOrderReadiness();
+    SetOfficerMouseCapture(CanDirectControlOfficer());
+}
+
+void ARegimentBattleField::FlipTacticalFront()
+{
+    if (!HasTacticalDraft() || !Session->TacticalDraft->IsStaff())
+        return;
+    using Side = battle::command::FrontSide;
+    auto& Front = Session->TacticalDraft->Front;
+    Front.enemy_side = Front.enemy_side == Side::Left ? Side::Right : Side::Left;
+    Session->NextFieldRefresh = 0.;
+}
+
+void ARegimentBattleField::SetTacticalReserveMode(bool bEnabled)
+{
+    if (!HasTacticalDraft() || !Session->TacticalDraft->IsStaff())
+        return;
+    Session->TacticalDraft->bReserveMode = bEnabled;
+    Session->TacticalDraft->MouseOrigin.Reset();
+    Session->TacticalDraft->DragRegiment = {};
+    Session->NextFieldRefresh = 0.;
 }
 
 void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
@@ -10470,6 +10790,13 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         return;
     }
     using O = ERegimentPlayerOrder;
+    if (RegimentTacticalOrders::IsTacticalOrder(Order))
+    {
+        StartTacticalOrder(Order);
+        return;
+    }
+    if (HasTacticalDraft())
+        return;
     if (Order == O::Follow)
     {
         const auto* Unit = battle::FindUnit(World, World.controlled);
@@ -11194,6 +11521,206 @@ void ARegimentBattleField::RefreshRegimentCards()
     }
 }
 
+
+void ARegimentBattleField::UpdateTacticalStaffInput(APlayerController& Controller)
+{
+    using namespace RegimentTacticalOrders;
+    using K = ERegimentFieldLineKind;
+    auto& Draft = *Session->TacticalDraft;
+    auto& Front = Draft.Front;
+    const auto& World = Session->Simulation;
+    const auto* Scope = RegimentStaffOrders::TacticalScope(World);
+    if (!Scope)
+    {
+        CancelTacticalDraft();
+        return;
+    }
+    const bool bPressed = Controller.WasInputKeyJustPressed(EKeys::LeftMouseButton);
+    const bool bReleased = Controller.WasInputKeyJustReleased(EKeys::LeftMouseButton);
+    if (!bReleased && !bPressed && !Controller.IsInputKeyDown(EKeys::LeftMouseButton))
+    {
+        Draft.MouseOrigin.Reset();
+        Draft.DragRegiment = {};
+    }
+
+    const double Now = FPlatformTime::Seconds();
+    if (!bPressed && !bReleased && Now < Session->NextFieldRefresh)
+        return;
+    Session->NextFieldRefresh = Now + .12;
+
+    FVector CameraLocation;
+    FRotator CameraRotation;
+    Controller.GetPlayerViewPoint(CameraLocation, CameraRotation);
+    if (!FMath::IsNearlyEqual(CameraRotation.Pitch, -90., 2.))
+        return;
+
+    const auto OwnRegiments = battle::command::OwnedRegiments(World.command_state->hierarchy, Scope->id);
+    const FVector Origin = GetBattleOrigin();
+    TOptional<battle::Vec3> Cursor;
+    FVector RayOrigin, Ray;
+    if (!IsPointerOverBattleCrisis() && Controller.DeprojectMousePositionToWorld(RayOrigin, Ray))
+        if (const auto Ground = Session->PickGround(RayOrigin, Ray, Origin))
+        {
+            int32 Width = 0, Height = 0;
+            Controller.GetViewportSize(Width, Height);
+            const auto GroundM = World.scenario.field_bounds
+                ? RegimentOrderOverviewCursor(*Ground, Origin, *World.scenario.field_bounds, CameraLocation.Z, Width)
+                : TOptional<FVector>((*Ground - Origin) / CentimetersPerMeter);
+            if (GroundM)
+                Cursor = battle::Vec3{float(GroundM->X), float(GroundM->Y), 0.f};
+        }
+
+    if (bPressed && Cursor && !Draft.MouseOrigin)
+    {
+        ShowOfficerNotice(FText::GetEmpty());
+        Draft.MouseOrigin = Cursor;
+        Draft.DragRegiment = {};
+        float Closest = TNumericLimits<float>::Max();
+        if (Draft.Tier == 2 || Draft.bReserveMode)
+            for (const auto Id : OwnRegiments)
+                if (const auto* Regiment = battle::FindRegiment(World, Id);
+                    Regiment && !Regiment->units.empty() && !Regiment->panic &&
+                    (!Session->MissionProgress || !Session->MissionProgress->AwaitsReserveRelease(Id)))
+                {
+                    const float Distance = battle::Distance(Regiment->pose.position, *Cursor);
+                    const auto Size = battle::Footprint(*Regiment);
+                    const float Radius = FMath::Max(2.f, .5f * FMath::Max(Size.width_m, Size.depth_m));
+                    if (Distance <= Radius && Distance < Closest)
+                    {
+                        Draft.DragRegiment = Id;
+                        Closest = Distance;
+                    }
+                }
+    }
+    if (bReleased && Draft.MouseOrigin)
+    {
+        if (Cursor)
+        {
+            const bool bDragged = battle::Distance(*Draft.MouseOrigin, *Cursor) >= 2.f;
+            const auto NearStart = ClosestSection(Front, *Draft.MouseOrigin);
+            const auto NearEnd = ClosestSection(Front, *Cursor);
+            if (Draft.bReserveMode)
+            {
+                if (Draft.DragRegiment)
+                {
+                    std::erase_if(Front.placements, [&](const auto& Item) { return Item.regiment == Draft.DragRegiment; });
+                    if (!std::erase(Front.reserve_regiments, Draft.DragRegiment))
+                        Front.reserve_regiments.push_back(Draft.DragRegiment);
+                    if (bDragged)
+                        Front.reserve_area = *Cursor;
+                }
+                else
+                    Front.reserve_area = *Cursor;
+            }
+            else if (Draft.DragRegiment && bDragged)
+            {
+                if (NearEnd && NearEnd->DistanceSquared <= FMath::Square(8.f))
+                {
+                    std::erase(Front.reserve_regiments, Draft.DragRegiment);
+                    std::erase_if(Front.placements, [&](const auto& Item) { return Item.regiment == Draft.DragRegiment; });
+                    Front.placements.push_back({Draft.DragRegiment, NearEnd->Segment, NearEnd->Fraction});
+                }
+                else
+                    ShowOfficerNotice(LOCTEXT("TacticalDropOnLine", "Перетащите полк на отрезок рубежа или включите назначение резерва."));
+            }
+            else if (bDragged && NearStart && NearStart->DistanceSquared <= FMath::Square(8.f) &&
+                !Front.defend && !Front.withdraw)
+            {
+                std::erase_if(Front.arrows, [&](const auto& Arrow) { return Arrow.segment == NearStart->Segment; });
+                Front.arrows.push_back({NearStart->Segment, *Cursor});
+                Front.enemy_side = SideToward(Front, NearStart->Segment, *Cursor);
+            }
+            else if (!bDragged)
+            {
+                if (AddVertex(Front, *Cursor) && Front.vertices.size() == 2)
+                    if (const auto* Officer = battle::FindUnit(World, Draft.Officer))
+                        Front.enemy_side = SideToward(Front, 0,
+                            Front.vertices.front() + battle::Forward(Officer->pose.yaw));
+            }
+        }
+        Draft.MouseOrigin.Reset();
+        Draft.DragRegiment = {};
+    }
+
+    Session->FieldLines.Reset();
+    const auto Line = [&](battle::Vec3 A, battle::Vec3 B, K Kind)
+    {
+        Session->AddGroundLine(A, B, Origin, Kind);
+    };
+    const auto Arrow = [&](battle::Vec3 A, battle::Vec3 B, K Kind)
+    {
+        Line(A, B, Kind);
+        const auto V = B - A;
+        const float Length = std::hypot(V.x, V.y);
+        if (Length < .2f)
+            return;
+        const auto Head = V * (FMath::Min(2.f, Length * .3f) / Length);
+        const battle::Vec3 Side{-Head.y * .45f, Head.x * .45f, 0.f};
+        Line(B, B - Head + Side, Kind);
+        Line(B, B - Head - Side, Kind);
+    };
+    if (Draft.Tier == 2 || Draft.bReserveMode)
+        for (const auto Id : OwnRegiments)
+            if (const auto* Regiment = battle::FindRegiment(World, Id); Regiment && !Regiment->units.empty())
+            {
+                const auto Foot = battle::Footprint(*Regiment);
+                const auto Side = battle::Right(Regiment->pose.yaw) * (.5f * Foot.width_m);
+                const auto Forward = battle::Forward(Regiment->pose.yaw) * (.5f * Foot.depth_m);
+                const auto Mid = Regiment->pose.position;
+                for (float Sign : {-1.f, 1.f})
+                {
+                    Line(Mid + Forward * Sign - Side, Mid + Forward * Sign + Side, K::OrderRecipient);
+                    Line(Mid + Side * Sign - Forward, Mid + Side * Sign + Forward, K::OrderRecipient);
+                }
+            }
+
+    for (size_t Index = 1; Index < Front.vertices.size(); ++Index)
+        Line(Front.vertices[Index - 1], Front.vertices[Index], K::Pending);
+    for (const auto& Mark : Front.arrows)
+        Arrow((Front.vertices[Mark.segment] + Front.vertices[Mark.segment + 1]) * .5f, Mark.target, K::Heading);
+    if (Draft.MouseOrigin && Cursor)
+        Arrow(*Draft.MouseOrigin, *Cursor, Draft.DragRegiment ? K::OrderRecipient : K::Pending);
+    else if (!Front.vertices.empty() && Cursor && !Draft.bReserveMode)
+        Line(Front.vertices.back(), *Cursor, K::Pending);
+    if (Front.reserve_area)
+    {
+        const auto Post = *Front.reserve_area;
+        Line(Post - battle::Vec3{2, 0, 0}, Post + battle::Vec3{2, 0, 0}, K::OrderTarget);
+        Line(Post - battle::Vec3{0, 2, 0}, Post + battle::Vec3{0, 2, 0}, K::OrderTarget);
+    }
+
+    if (Front.vertices.size() < 2)
+    {
+        OfficerHudState.TargetPreview = LOCTEXT("TacticalFrontFirstPoints", "Нужны две точки рубежа.");
+        return;
+    }
+    const auto Plan = battle::command::PreviewFrontOrder(World, Draft.Officer, Front);
+    float Width = 0.f;
+    for (const auto& Interval : Plan.intervals)
+    {
+        Line(Interval.begin, Interval.end, Interval.available ? K::Front : K::BlockedFront);
+        Width += battle::Distance(Interval.begin, Interval.end);
+    }
+    int32 Reserves = 0;
+    for (const auto& Slot : Plan.assignments)
+    {
+        Reserves += int32(Slot.reserve);
+        if (const auto* Regiment = battle::FindRegiment(World, Slot.regiment))
+        {
+            Line(Regiment->pose.position, Slot.post.position, Slot.reserve ? K::OrderTarget : K::Route);
+            Arrow(Slot.post.position, Slot.post.position + battle::Forward(Slot.post.yaw) * 3.f, K::Heading);
+        }
+    }
+    if (!Plan.accepted)
+        OfficerHudState.TargetPreview = RegimentStaffOrders::TacticalFrontRejection(Plan);
+    else if (Draft.bReserveMode)
+        OfficerHudState.TargetPreview = LOCTEXT("TacticalReservePicking", "Щёлкните по своему полку и укажите район сбора резерва.");
+    else
+        OfficerHudState.TargetPreview = FText::Format(LOCTEXT("TacticalFrontSummary",
+            "Рубеж · {0} м   Разрывы · {1} м   Полки · {2}   Резерв · {3}"),
+            FMath::RoundToInt(Width), FMath::RoundToInt(Plan.uncovered_m), int32(Plan.assignments.size()), Reserves);
+}
+
 void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
 {
     auto& World = Session->Simulation;
@@ -11215,6 +11742,9 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         Session->DragAnchor.Reset();
     const bool bStart = Session->PlotOrder && !Session->DragAnchor &&
         Controller.WasInputKeyJustPressed(EKeys::LeftMouseButton);
+    auto* Draft = HasTacticalDraft() && !Session->TacticalDraft->IsStaff() ? &*Session->TacticalDraft : nullptr;
+    if (Draft && (Draft->LocalRoute || Draft->LocalAttack) && !bStart && !bRelease && !Session->DragAnchor)
+        return;
     if ((bStart || bRelease) && IsPointerOverBattleCrisis())
     {
         Session->DragAnchor.Reset();
@@ -11435,12 +11965,20 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             if (bRelease)
             {
                 Session->DragAnchor.Reset();
+                if (Draft)
+                    Draft->LocalAttack.Reset();
                 if (!bCanAim)
                 {
                     ShowOfficerNotice(bAboveArtillery ? AirborneTarget :
                         !MainAttackPick.Blocker.IsEmpty() ? MainAttackPick.Blocker : bMainAttack
                         ? LOCTEXT("NoMainAttackTargetUnderCursor", "Укажите видимый командующему вражеский полк.")
                         : LOCTEXT("NoTargetUnderCursor", "Под указателем нет подходящей видимой цели."));
+                    return;
+                }
+                if (Draft && EnemyPick)
+                {
+                    Draft->LocalAttack = RegimentTacticalOrders::FLocalAttack{Enemy, EnemyPick->Unit};
+                    ShowOfficerNotice(FText::GetEmpty());
                     return;
                 }
                 const auto Before = Session->NextCommandSequence;
@@ -11554,6 +12092,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
 
         if (bStart)
         {
+            if (Draft)
+                Draft->LocalRoute.Reset();
             Session->DragAnchor = Point;
             ShowOfficerNotice(FText::GetEmpty());
         }
@@ -11613,6 +12153,13 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         }
         if (bRelease)
         {
+            if (Draft)
+            {
+                Session->DragAnchor.Reset();
+                if (Routes.size() == 1)
+                    Draft->LocalRoute = MoveTemp(Routes.front());
+                return;
+            }
             const auto Before = Session->NextCommandSequence;
             ShowOfficerNotice(RegimentOfficerOrders::QueueManeuver(World, Routes, Type, Session->Pace,
                 Session->PendingCommands, Session->NextCommandSequence, *Session->Navigation));
@@ -11700,7 +12247,9 @@ void ARegimentBattleField::ToggleOfficerCommands()
         return;
     CloseMagicPicker();
     ClearPreparedMagic();
-    if (Session->PlotOrder)
+    if (HasTacticalDraft())
+        CancelTacticalDraft();
+    else if (Session->PlotOrder)
     {
         CancelOfficerTarget();
         ShowOfficerNotice(FText::GetEmpty());
@@ -11722,7 +12271,7 @@ FText ARegimentBattleField::VoiceOrderInputBlocker() const
         return LOCTEXT("VoiceOrderInactive", "Нужен действующий офицер");
     if (IsBattlePaused() || IsChoosingOfficer())
         return LOCTEXT("VoiceOrderPaused", "Бой на паузе");
-    if (PreparedSpell || Session->PlotOrder || Session->Ladder || OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed ||
+    if (PreparedSpell || Session->PlotOrder || HasTacticalDraft() || Session->Ladder || OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed ||
         (FSlateApplication::IsInitialized() && (FSlateApplication::Get().AnyMenusVisible() ||
             FSlateApplication::Get().GetActiveModalWindow())))
         return LOCTEXT("VoiceOrderInputBusy", "Завершите действие");
@@ -11960,14 +12509,15 @@ bool ARegimentBattleField::CanDirectControlOfficer() const
 {
     return Session && Session->Simulation.outcome == battle::BattleOutcome::Running &&
         !OfficerCommandsOpen() && OfficerHudState.MagicPicker == ERegimentMagicPicker::Closed &&
-        !Session->PlotOrder && !PreparedSpell && !IsBattlePaused();
+        !Session->PlotOrder && !HasTacticalDraft() && !PreparedSpell && !IsBattlePaused() &&
+        (!UsesTacticalCommand() || !IsSiegePotentialMapOpen());
 }
 
 const battle::RegimentStandardState* ARegimentBattleField::StandardPickupTarget() const
 {
     if (!Session || !Session->Simulation.controlled || Session->IsOpening() || IsChoosingOfficer() ||
         IsBattlePaused() || Session->Simulation.outcome != battle::BattleOutcome::Running ||
-        OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed || Session->PlotOrder || PreparedSpell ||
+        OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed || Session->PlotOrder || HasTacticalDraft() || PreparedSpell ||
         Session->Ladder || Session->IsScriptedPerf() || bSmokeRun ||
         (Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
         return nullptr;
@@ -12298,7 +12848,7 @@ void ARegimentBattleField::SelectOfficerSpell(battle::SpellKind Spell)
     const auto* Profile = battle::FindSpellSpec(Spell);
     if (!Profile || !Session || Session->IsOpening() || !OfficerHudState.bActive ||
         Session->Simulation.outcome != battle::BattleOutcome::Running || !Session->Simulation.controlled ||
-        IsChoosingOfficer() || Session->PlotOrder ||
+        IsChoosingOfficer() || Session->PlotOrder || HasTacticalDraft() ||
         std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit))
         return;
 
@@ -12470,7 +13020,7 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
     bool bExplicitSelf)
 {
     if (!Session || Session->IsOpening() || !Mission || Mission->GetPreset().Era.Id != TEXT("magical_medieval") ||
-        IsChoosingOfficer() || Session->PlotOrder || OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed)
+        IsChoosingOfficer() || Session->PlotOrder || HasTacticalDraft() || OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed)
         return false;
     const auto& World = Session->Simulation;
     if (World.outcome != battle::BattleOutcome::Running || !World.controlled ||
@@ -12685,7 +13235,7 @@ void ARegimentBattleField::RefreshMagicPicker(ERegimentMagicPicker Mode, bool bS
 void ARegimentBattleField::ToggleMagicPicker(bool bRecent)
 {
     if (!Session || !OfficerHudState.bActive || !OfficerHudState.bMage ||
-        IsChoosingOfficer() || Session->PlotOrder || Session->Simulation.outcome != battle::BattleOutcome::Running)
+        IsChoosingOfficer() || Session->PlotOrder || HasTacticalDraft() || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return;
     const auto Current = OfficerHudState.MagicPicker;
     if ((bRecent && Current == ERegimentMagicPicker::Recent) ||
@@ -13249,6 +13799,21 @@ void ARegimentBattleField::UpdateSiegePotential()
             View.Patches.Add(Session->FieldPatch(Point.position, Origin, Point.kind == Kind::EmptyWall ? 3.8f : 3.2f,
                 Color.CopyWithNewOpacity(Point.kind == Kind::EmptyWall ? .61f : .75f)));
     }
+    View.Routes.Reset();
+    if (View.Mode == EMode::Attack && World.scenario.rules.tactical_command)
+        for (const auto& Assignment : battle::SiegePassageAssignmentsDebug(World))
+        {
+            auto& Lane = View.Routes.AddDefaulted_GetRef();
+            Lane.Add(Session->WorldLocation(Assignment.entry, Origin) + Lift);
+            Lane.Add(Session->WorldLocation(Assignment.exit, Origin) + Lift);
+            Lane.Add(Session->WorldLocation(Assignment.assembly.position, Origin) + Lift);
+            const auto* Regiment = battle::FindRegiment(World, Assignment.regiment);
+            const auto Name = Regiment ? RegimentName(*Regiment) : FText::AsNumber(Assignment.regiment.value);
+            const auto Caption = FText::Format(Assignment.pending
+                ? LOCTEXT("SiegePendingPassage", "{0} · ждёт прохода {1}")
+                : LOCTEXT("SiegeActivePassage", "{0} · проходит {1}"), Name, FText::AsNumber(Assignment.segment));
+            View.Points.Add({Lane.Last(), Caption.ToString(), 1.f, false});
+        }
     View.Points.StableSort([](const FPoint& A, const FPoint& B)
     {
         if (A.bCourt != B.bCourt)
@@ -13293,12 +13858,19 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         if (!bPersonalSampled)
             SuspendPersonalOfficerInput();
     };
+    if (HasTacticalDraft() && (!Controller || !bViewportFocused || !CanEditTacticalOrder() || IsSiegePotentialMapOpen() ||
+        Session->TacticalDraft->Officer != Session->Simulation.controlled ||
+        Session->TacticalDraft->Tier != OfficerHudState.CommandTier))
+    {
+        CancelTacticalDraft();
+        return;
+    }
     if (!Controller || Session->IsOpening() || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return;
 
     const bool bControlHeld = Controller->IsInputKeyDown(EKeys::LeftControl) ||
         Controller->IsInputKeyDown(EKeys::RightControl);
-    const bool bOrdersOpen = OfficerCommandsOpen() || Controller->WasInputKeyJustPressed(EKeys::Tab);
+    const bool bOrdersOpen = OfficerCommandsOpen() || HasTacticalDraft() || Controller->WasInputKeyJustPressed(EKeys::Tab);
     const bool bStationPressed = Controller->WasInputKeyJustPressed(EKeys::E);
     if (bStationPressed || !Controller->IsInputKeyDown(EKeys::E))
         Session->bStationKeyConsumed = false;
@@ -13389,6 +13961,23 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
                 RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
                 EnterRegimentCardOfficer(Selected);
         }
+        return;
+    }
+
+    if (HasTacticalDraft())
+    {
+        if (Controller->WasInputKeyJustPressed(EKeys::Escape) ||
+            Controller->WasInputKeyJustPressed(EKeys::RightMouseButton) ||
+            Controller->WasInputKeyJustPressed(EKeys::Tab))
+            CancelTacticalDraft();
+        else if (Controller->WasInputKeyJustPressed(EKeys::G))
+            IssueOfficerOrder(ERegimentPlayerOrder::Release);
+        else if (Controller->WasInputKeyJustPressed(EKeys::Enter))
+            ConfirmTacticalDraft();
+        else if (Session->TacticalDraft->IsStaff())
+            UpdateTacticalStaffInput(*Controller);
+        else
+            UpdateManeuverInput(*Controller);
         return;
     }
 
@@ -13514,6 +14103,33 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
             return;
         }
     }
+    const bool bDirectAtStart = CanDirectControlOfficer();
+    const auto IsPersonalBinding = [&](const FKey& Key)
+    {
+        if (bDirectAtStart)
+            for (int32 Action = 0; Action < FRegimentOfficerSettings::ActionCount; ++Action)
+                if (Key == Bindings.Key(InputAction(Action)))
+                    return true;
+        return false;
+    };
+    const bool bTacticalShortcuts = UsesTacticalCommand() && !Session->Station && !bFlightPilot &&
+        !OfficerHudState.bMagicCircle && !Session->Ladder && !IsSiegePotentialMapOpen() &&
+        (!Pilot || !battle::IsIndependentMeleeFigure(World, *Pilot));
+    if (bTacticalShortcuts && bViewportFocused && CanEditTacticalOrder() && !bControlHeld)
+        for (const auto& Entry : Keys)
+        {
+            const auto Order = RegimentTacticalOrders::Shortcut(Entry.Key, bShift);
+            if (!Order || !Controller->WasInputKeyJustPressed(Entry.Key) || ConsumedByVoice(Entry.Key) ||
+                IsPersonalBinding(Entry.Key))
+                continue;
+            if (IsOfficerOrderVisible(*Order))
+                IssueOfficerOrder(*Order);
+            else if (OfficerHudState.CommandTier >= 2 && Entry.Key == EKeys::F)
+                ShowOfficerNotice(LOCTEXT("StaffNoRankLead", "Ведение из шеренги доступно у полкового офицера."));
+            else
+                ShowOfficerNotice(LOCTEXT("TacticalActionUnavailable", "Выбранная должность или положение полка не допускает эту команду."));
+            return;
+        }
     const auto& CameraKey = Bindings.Key(InputAction::Camera);
     if (!Session->Station && Controller->WasInputKeyJustPressed(CameraKey) &&
         !ConsumedByVoice(CameraKey) && !Session->PlotOrder &&
@@ -13526,7 +14142,6 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         ToggleOfficerView();
         return;
     }
-    const bool bDirectAtStart = CanDirectControlOfficer();
     if (Controller->WasInputKeyJustPressed(EKeys::Escape))
     {
         if (Session->PlotOrder)
@@ -13574,11 +14189,10 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
     {
         if (!Controller->WasInputKeyJustPressed(Key.Key) || ConsumedByVoice(Key.Key))
             continue;
-        bool bPersonalKey = false;
-        if (bDirectAtStart)
-            for (int32 Action = 0; Action < FRegimentOfficerSettings::ActionCount; ++Action)
-                bPersonalKey |= Key.Key == Bindings.Key(InputAction(Action));
-        if (!bPersonalKey)
+        if (UsesTacticalCommand() && RegimentTacticalOrders::Shortcut(Key.Key, bShift) &&
+            (Session->Station || Session->Ladder || IsSiegePotentialMapOpen() || bTacticalShortcuts))
+            continue;
+        if (!IsPersonalBinding(Key.Key))
             IssueOfficerOrder(Key.Value);
     }
     if (!OfficerCommandsOpen())
@@ -15312,6 +15926,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     OfficerHudState.RankIcon = FText::FromString(Entry ? Entry->RankIcon : TEXT("◆"));
     OfficerHudState.Portrait = Entry ? Entry->Portrait : TWeakObjectPtr<UTexture2D>{};
     const bool bArmy = RegimentStaffOrders::PlayerArmy(World) != nullptr;
+    if (HasTacticalDraft() && Session->TacticalDraft->Officer != Unit->id)
+        CancelTacticalDraft();
     if (bNewOfficer || bArmy != (OfficerHudState.CommandTier == 3))
     {
         OfficerHudState.ArmyGroups.Reset();
@@ -15836,6 +16452,13 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             const auto& Hill = World.scenario.hill;
             const auto Overview = RegimentOrderOverviewView(Origin, Bounds, Hill, Aspect);
             auto TacticalView = Overview;
+            if (HasTacticalDraft() && Session->TacticalDraft->Tier == 2)
+            {
+                const auto Center = Session->WorldLocation(Unit->pose.position, Origin);
+                TacticalView = RegimentOrderOverviewView(Center,
+                    {FMath::Min(75.f, Bounds.half_width_m), FMath::Min(75.f, Bounds.half_height_m)},
+                    {}, Aspect);
+            }
             if (PreparedSpell)
             {
                 auto& SpellCamera = Session->SpellTargetCamera;

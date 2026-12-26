@@ -5,6 +5,7 @@
 #include "RegimentBattlePlayback.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/command/FrontPlan.h"
 #include "battle/command/Services.h"
 #include "battle/command/Runtime.h"
 #include "battle/Control.h"
@@ -351,6 +352,24 @@ FOrderLink DescribeLink(const battle::World& World, uint64 Group)
     return {Caption, FText::Join(FText::FromString(TEXT("\n")), Rows), Army ? !Ready : Ready < Rows.Num()};
 }
 
+const battle::command::CommandNode* TacticalScope(const battle::World& World)
+{
+    using namespace battle::command;
+    const auto* Unit = battle::FindUnit(World, World.controlled);
+    if (!World.command_state || !Unit || !Unit->alive || Unit->control != battle::ControlMode::PlayerControlled)
+        return nullptr;
+    const auto Officer = std::ranges::find(World.officers, Unit->id, &battle::OfficerSpec::unit);
+    if (Officer == World.officers.end() || (Officer->role != 1 && Officer->role != 2))
+        return nullptr;
+    const CommandNode* Scope = nullptr;
+    for (const auto& Node : World.command_state->hierarchy.nodes)
+        if (Node.commander == Officer->id && Node.level != Level::Regiment &&
+            Node.team == battle::UnitTeam(World, *Unit) &&
+            (!Scope || std::pair(Node.level, Node.id) < std::pair(Scope->level, Scope->id)))
+            Scope = &Node;
+    return Scope;
+}
+
 FText Action(D Directive)
 {
     switch (Directive)
@@ -367,6 +386,8 @@ FText Action(D Directive)
     case D::GroupAttackNearest: case D::AttackScope: return LOCTEXT("StaffAttackNearest", "Атаковать ближайшего");
     case D::GeneralAdvanceLine: case D::GeneralAllAdvance: case D::RegimentAdvanceLine:
         return LOCTEXT("StaffAdvanceLine", "Выдвинуться на рубеж");
+    case D::DrawnFront: return LOCTEXT("StaffDrawnFront", "План фронта");
+    case D::RegimentFront: return LOCTEXT("StaffRegimentFront", "Участок фронта");
     case D::GeneralDefend: return LOCTEXT("StaffDefend", "Защищать участок");
     case D::GeneralMainAttack: return LOCTEXT("StaffMainAttack", "Нанести главный удар");
     case D::GeneralReinforce: return LOCTEXT("StaffReinforce", "Усилить участок резервом");
@@ -375,6 +396,17 @@ FText Action(D Directive)
     case D::Release: case D::RegimentRelease: return LOCTEXT("StaffRelease", "Взять инициативу");
     default: return FText::GetEmpty();
     }
+}
+
+FText TacticalFrontRejection(const battle::command::FrontPlan& Plan)
+{
+    if (Plan.reason.find("placement") != std::string::npos)
+        return LOCTEXT("TacticalPlacementRejected", "Полк не помещается на назначенном отрезке. Перетащите его на свободную часть рубежа.");
+    if (Plan.reason.find("reserve") != std::string::npos)
+        return LOCTEXT("TacticalReserveRejected", "Проверьте состав резерва и доступность района сбора.");
+    if (Plan.reason.find("available") != std::string::npos)
+        return LOCTEXT("TacticalNoRegiments", "В этом подчинении нет доступных полков.");
+    return LOCTEXT("TacticalFrontRejected", "Рубеж недоступен. Проверьте длину отрезков, пересечения и препятствия.");
 }
 
 std::vector<battle::RegimentId> PreviewRecipients(const battle::World& World, O Order, battle::RegimentId Selected,
@@ -646,7 +678,8 @@ FText Latest(const battle::World& World, battle::RegimentId Selected,
         return FText::Format(LOCTEXT("ScopeReceipt", "{0}\n{1}"), Action(MostRecent.staff_directive),
             FText::Join(FText::FromString(TEXT("\n")), Receipts));
     }
-    if (LastSelected && !PlayerArmy(World) && MostRecent.staff_directive != D::GeneralReinforce)
+    if (LastSelected && !PlayerArmy(World) && MostRecent.staff_directive != D::GeneralReinforce &&
+        MostRecent.staff_directive != D::DrawnFront)
         Last = LastSelected;
     const auto& Dispatch = std::get<cmd::CommandTask>(Last->payload);
     return FText::Format(LOCTEXT("ScopeReceipt", "{0}\n{1}"), Action(Dispatch.staff_directive),
