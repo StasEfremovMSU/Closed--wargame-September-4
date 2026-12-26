@@ -337,7 +337,7 @@ class BattleTraceWriter::Detail final : public command::ExecutionObserver {
                     result["reachable_targets"] = entry.reachable;
                     Json probes = Json::array();
                     if (entry.probed_melee)
-                        probes.push_back("autonomous_local_melee");
+                        probes.push_back("autonomous_melee");
                     if (entry.probed_ranged)
                         probes.push_back("tactical_ranged");
                     result["reach_probes"] = std::move(probes);

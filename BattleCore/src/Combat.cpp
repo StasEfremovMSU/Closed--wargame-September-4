@@ -2349,54 +2349,17 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     std::vector<Shooter> shooters;
     std::optional<Shooter> manual_shooter;
     float closest_gun = FieldGunOfficerReachM;
-    if (auto *observer = command::CurrentExecutionObserver()) {
-        std::vector<Obstacle> reach_cover;
-        std::optional<LocalMelee> reach_contact;
-        std::optional<TacticalArchery> reach_archery;
-        for (const auto &regiment : w.regiments) {
-            if (!observer->Tracks(regiment.id))
-                continue;
-            for (const auto id : regiment.units) {
-                const auto *unit = FindUnit(w, id);
-                if (!unit || !ParticipatesInCombat(w, *unit, false) ||
-                    unit->control == ControlMode::PlayerControlled || IsSiegeEngine(unit->platform))
-                    continue;
-                const bool can_fight = !regiment.panic && !IsDeploying(w, regiment) &&
-                    unit->personal_combat.stagger_until <= w.tick;
-                if (contact && !unit->archer && !unit->ranged_attack) {
-                    const auto *target = can_fight && contact->CanAcquire(*unit)
-                        ? contact->StrikeTarget(*unit, regiment.team) : nullptr;
-                    if (target && IsTimeSuspended(w, target->regiment, target->id))
-                        target = nullptr;
-                    observer->CombatReach(regiment.id, target ? target->id : UnitId{}, false);
-                }
-                if ((!unit->archer && !unit->ranged_attack) || (!tactics && !w.scenario.fortress))
-                    continue;
-                const bool assault = regiment.order && regiment.order->status == OrderStatus::Active &&
-                    regiment.order->type == OrderType::MeleeAssault && !unit->skirmisher;
-                const bool holds_fire = UsesDirectedFire(*unit, &regiment) &&
-                    (regiment.fire_discipline == FireDiscipline::Cease ||
-                     ActiveFireDesignation(&regiment).mode == RegimentFireMode::TargetArea);
-                const UnitState *target = nullptr;
-                if (can_fight && !assault && !holds_fire && HasProjectileAmmunition(w, *unit) &&
-                    CanFireFromRank(w, *unit, &regiment)) {
-                    if (!reach_archery) {
-                        reach_cover = ProjectileCover(w);
-                        if (!contact)
-                            reach_contact.emplace(w, 0.f);
-                        reach_archery.emplace(w, contact ? *contact : *reach_contact, reach_cover);
-                    }
-                    target = reach_archery->Pick(*unit, &regiment, regiment.team, nullptr).target;
-                }
-                observer->CombatReach(regiment.id, target ? target->id : UnitId{}, true);
-            }
-        }
-    }
-    for (size_t i = 0; i < w.units.size(); ++i) {
-        const auto &u = w.units[i];
+    struct ShooterAvailability {
+        const RegimentState *regiment;
+        bool projectile, alternate_ready, releasing_volley;
+        Tick ready;
+    };
+    // Both paths apply the same participation gates. The diagnostic query
+    // checks target eligibility while disregarding weapon cooldown and its cohort.
+    const auto classify_shooter = [&](const UnitState &u, bool ignore_cooldown) -> std::optional<ShooterAvailability> {
         const bool tower_archer = u.alive && u.archer && IsSiegeTowerArcher(w, u.id);
         if (!ParticipatesInCombat(w, u, tower_archer) || u.personal_combat.stagger_until > w.tick)
-            continue;
+            return std::nullopt;
         // A closed rank can prevent use of the secondary weapon while still allowing a melee strike.
         const auto *secondary_regiment = u.ranged_attack ? FindRegiment(w, u.regiment) : nullptr;
         const bool may_volley = w.scenario.rules.local_player_signals && (u.archer || u.ranged_attack) && IsVolleyShooter(u);
@@ -2411,39 +2374,118 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             secondary_regiment->flight_capable && u.pose.position.z > FlightHeight(FlightAltitude::Low);
         const bool alternate_available = u.ranged_attack && u.ammunition_remaining &&
             !passing_overhead && !holding_volley &&
-            u.ranged_ready_tick <= w.tick && (releasing_volley || RangedReadyThisTick(w, u, u.ranged_ready_tick, phases.key(u, secondary_regiment))) &&
+            (ignore_cooldown || (u.ranged_ready_tick <= w.tick &&
+             (releasing_volley || RangedReadyThisTick(w, u, u.ranged_ready_tick, phases.key(u, secondary_regiment))))) &&
             CanFireFromRank(w, u, secondary_regiment) &&
             (!contact || !u.regiment || contact->RangedTargetAllowed(u, false));
-        if ((!alternate_available && u.ready_tick > w.tick && (!u.archer || u.dagger_ready_tick > w.tick)) ||
+        if ((!ignore_cooldown && !alternate_available && u.ready_tick > w.tick &&
+             (!u.archer || u.dagger_ready_tick > w.tick)) ||
             (contact && !tower_archer && !contact->CanAcquire(u) &&
              !(u.platform == BattlePlatform::Catapult && IsSiegeAttacker(w, UnitTeam(w, u)))))
-            continue;
+            return std::nullopt;
         const auto *r = u.ranged_attack ? secondary_regiment : may_volley ? volley_regiment : FindRegiment(w, u.regiment);
         if (r && (r->panic || IsDeploying(w, *r) ||
                   (r->march_corridor && r->march_corridor->forming && !r->melee_engaged)))
-            continue;
+            return std::nullopt;
         const bool siege = IsSiegeEngine(u.platform);
         const bool assault = !tower_archer && r && r->order && r->order->status == OrderStatus::Active &&
             r->order->type == OrderType::MeleeAssault && !u.skirmisher && !siege;
         const bool dagger = !tower_archer && (contact ? contact->DaggerDrawn(u) : assault && u.archer);
         if (siege && (dagger || std::ranges::binary_search(moving_siege, u.id)))
-            continue;
+            return std::nullopt;
         if (u.platform == BattlePlatform::FieldGun && !FieldGunCanFireWhenStationary(w, u))
-            continue;
+            return std::nullopt;
         if (assault && u.archer && !dagger)
-            continue;
+            return std::nullopt;
         const bool alternate_ready = alternate_available && !assault;
         const bool projectile = (u.archer && !dagger) || alternate_ready;
         if (projectile && holding_volley)
-            continue;
+            return std::nullopt;
         if (projectile && releasing_volley && CanKneelToFire(w, u, r) && u.kneeling_fire_tick != w.tick)
-            continue; // This figure did not complete its kneeling windup with the volley.
+            return std::nullopt; // This figure did not complete its kneeling windup with the volley.
         if (projectile && u.kneeling_fire_tick && u.kneeling_fire_tick != w.tick)
-            continue;
+            return std::nullopt;
         const Tick ready = alternate_ready ? u.ranged_ready_tick : dagger ? u.dagger_ready_tick : u.ready_tick;
-        if (ready > w.tick ||
+        if ((!ignore_cooldown && ready > w.tick) ||
             (projectile && (!HasProjectileAmmunition(w, u) || (!tower_archer && !CanFireFromRank(w, u, r)))))
+            return std::nullopt;
+        return ShooterAvailability{r, projectile, alternate_ready, releasing_volley, ready};
+    };
+
+    if (auto *observer = command::CurrentExecutionObserver()) {
+        std::vector<Obstacle> reach_cover;
+        std::optional<LocalMelee> reach_contact;
+        std::optional<TacticalArchery> reach_archery;
+        std::optional<SpatialIndex> reach_melee_index;
+        for (const auto &regiment : w.regiments) {
+            if (!observer->Tracks(regiment.id))
+                continue;
+            for (const auto id : regiment.units) {
+                const auto *unit = FindUnit(w, id);
+                if (!unit || unit->control == ControlMode::PlayerControlled || IsSiegeEngine(unit->platform))
+                    continue;
+                const auto availability = classify_shooter(*unit, true);
+                if (!availability) {
+                    observer->CombatReach(regiment.id, {}, unit->archer || unit->ranged_attack.has_value());
+                    continue;
+                }
+                if (!availability->projectile || unit->ranged_attack) {
+                    const UnitState *target = nullptr;
+                    if (contact) {
+                        target = contact->StrikeTarget(*unit, regiment.team);
+                    } else {
+                        if (!reach_melee_index) {
+                            std::vector<UnitPosition> positions;
+                            for (size_t j = 0; j < w.units.size(); ++j) {
+                                const auto &candidate = w.units[j];
+                                if (candidate.alive && !IsTimeSuspended(w, candidate.regiment, candidate.id))
+                                    positions.push_back({candidate.id, candidate.pose.position, UnitTeam(w, candidate), j});
+                            }
+                            reach_melee_index.emplace();
+                            reach_melee_index->Rebuild(positions);
+                        }
+                        const float range = unit->archer ? DaggerWeapon(*unit).range : unit->weapon.range;
+                        if (auto nearest = reach_melee_index->FindNearestEnemy(unit->pose.position, range,
+                                regiment.team, nullptr, w.scenario.obstacles))
+                            target = &w.units[nearest->payload_index];
+                    }
+                    const bool deck_path = target &&
+                        (contact || FortressMeleePath(w, unit->pose.position, target->pose.position));
+                    if (!availability->projectile || deck_path) {
+                        const bool reachable = deck_path && !IsTimeSuspended(w, target->regiment, target->id) &&
+                            !MeleeAltitudeSeparates(w, *unit, *target);
+                        observer->CombatReach(regiment.id, reachable ? target->id : UnitId{}, false);
+                        continue;
+                    }
+                }
+                const auto *r = availability->regiment;
+                if (!tactics && !w.scenario.fortress && !ElevatedWallBow(*unit, r) && !IsMusket(*unit) &&
+                    !UsesDirectedFire(*unit, r) && !availability->releasing_volley)
+                    continue; // Basic projectile targeting has no reach probe.
+                const bool holds_fire = UsesDirectedFire(*unit, r) &&
+                    (r->fire_discipline == FireDiscipline::Cease ||
+                     ActiveFireDesignation(r).mode == RegimentFireMode::TargetArea);
+                const UnitState *target = nullptr;
+                if (!holds_fire) {
+                    if (!reach_archery) {
+                        reach_cover = ProjectileCover(w);
+                        if (!contact)
+                            reach_contact.emplace(w, 0.f);
+                        reach_archery.emplace(w, contact ? *contact : *reach_contact, reach_cover);
+                    }
+                    target = reach_archery->Pick(*unit, r, regiment.team, nullptr).target;
+                }
+                observer->CombatReach(regiment.id, target ? target->id : UnitId{}, true);
+            }
+        }
+    }
+
+    for (size_t i = 0; i < w.units.size(); ++i) {
+        const auto &u = w.units[i];
+        const auto availability = classify_shooter(u, false);
+        if (!availability)
             continue;
+        const auto [r, projectile, alternate_ready, releasing_volley, ready] = *availability;
         if (battery && u.regiment == battery && u.platform == BattlePlatform::FieldGun) {
             if (manual_target && projectile &&
                 (!field_gun_shot->order.target_unit || field_gun_shot->order.target_unit == u.id)) {

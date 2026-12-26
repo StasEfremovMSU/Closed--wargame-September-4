@@ -1,6 +1,7 @@
 #include "BattleTrace.h"
 #include "JsonBindings.h"
 #include "TestSupport.h"
+#include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
@@ -339,24 +340,43 @@ TEST_CASE("replay.intent_stall_does_not_inherit_the_replaced_orders_decision") {
 TEST_CASE("replay.intent_stall_combat_reports_reach_during_cooldown") {
     const test::TempDir temp;
     auto scenario = test::Duel();
-    bool ranged = false;
+    bool ranged = false, dagger = false, secondary = false;
     SUBCASE("local melee") {}
     SUBCASE("tactical ranged") { ranged = true; }
+    SUBCASE("archer in dagger contact") { dagger = true; }
+    SUBCASE("secondary-weapon figure with melee contact") { secondary = true; }
     scenario.rules.local_melee = !ranged;
-    scenario.rules.regiment_tactics = ranged;
+    scenario.rules.regiment_tactics = ranged || dagger || secondary;
     scenario.regiments[0].pose.position.x = ranged ? -4.f : -.45f;
     scenario.regiments[1].pose.position.x = ranged ? 4.f : .45f;
     for (size_t i = 0; i < scenario.units.size(); ++i) {
         scenario.units[i].pose = scenario.regiments[i].pose;
         scenario.units[i].speed = 0.f;
-        scenario.units[i].archer = ranged;
-        scenario.units[i].weapon.range = ranged ? 24.f : 2.f;
+        scenario.units[i].archer = ranged || dagger;
+        scenario.units[i].weapon.range = ranged || dagger ? 24.f : 2.f;
+        if (secondary) {
+            scenario.units[i].ranged_weapon = RangedWeapon::Javelin;
+            scenario.units[i].ranged_attack = WeaponSpec{.range = 24.f};
+            scenario.units[i].ammunition = 5;
+        }
     }
     auto created = CreateWorld(scenario, 315);
     REQUIRE(created);
     auto &world = created.value;
+    std::vector<BattleEvent> attacks;
+    BuildCombatEvents(world, attacks);
+    const auto ready_attack = std::ranges::find(attacks, UnitId{1}, &BattleEvent::source);
+    REQUIRE(ready_attack != attacks.end());
+    CHECK(ready_attack->target == UnitId{2});
+    CHECK(ready_attack->projectile == ranged);
     FindUnit(world, {1})->ready_tick = 60;
     FindUnit(world, {2})->ready_tick = 60;
+    for (auto &unit : world.units) {
+        if (unit.archer)
+            unit.dagger_ready_tick = 60;
+        if (unit.ranged_attack)
+            unit.ranged_ready_tick = 60;
+    }
     io::BattleTraceConfig config;
     config.detailed_regiments = {{1}};
     io::BattleTraceWriter trace;
@@ -381,6 +401,37 @@ TEST_CASE("replay.intent_stall_combat_reports_reach_during_cooldown") {
     REQUIRE(combat != events.end());
     CHECK(combat->at("after").at("reachable_targets") == nlohmann::json::array({2}));
     CHECK(combat->at("after").at("launched_targets").empty());
+}
+
+TEST_CASE("replay.intent_stall_combat_respects_forming_corridor_without_cooldown") {
+    const test::TempDir temp;
+    auto scenario = test::Duel();
+    scenario.rules.regiment_tactics = true;
+    scenario.units[0].archer = true;
+    scenario.units[0].weapon.range = 40.f;
+    auto created = CreateWorld(scenario, 315);
+    REQUIRE(created);
+    auto &world = created.value;
+    io::BattleTraceWriter trace;
+    REQUIRE(trace.Begin(temp.path, world, {.detailed_regiments = {{1}}}));
+    std::vector<BattleEvent> attacks;
+    BuildCombatEvents(world, attacks);
+    REQUIRE(std::ranges::any_of(attacks, [](const auto &attack) { return attack.source == UnitId{1}; }));
+    world.regiments.front().march_corridor.emplace().forming = true;
+    const auto observer = trace.Observer();
+    {
+        const command::ScopedExecutionObserver capture(observer.get());
+        command::ObserveExecutionPhase(world, command::ExecutionPhase::Combat, false);
+        BuildCombatEvents(world, attacks);
+        command::ObserveExecutionPhase(world, command::ExecutionPhase::Combat, true);
+    }
+    CHECK(std::ranges::none_of(attacks, [](const auto &attack) { return attack.source == UnitId{1}; }));
+    ++world.tick;
+    REQUIRE(trace.Record({}, world));
+    REQUIRE(trace.Finish(world));
+    const auto row = TraceRow(temp.path, 1);
+    REQUIRE(row.contains("execution"));
+    CHECK(row.at("execution").at(0).at("after").at("reachable_targets") == nlohmann::json::array());
 }
 
 TEST_CASE("replay.intent_stall_reports_the_officers_actual_no_approach_decision") {
