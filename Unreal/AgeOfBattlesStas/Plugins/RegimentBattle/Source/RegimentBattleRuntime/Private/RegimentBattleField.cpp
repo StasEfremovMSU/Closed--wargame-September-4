@@ -6809,8 +6809,8 @@ struct FRegimentCrisisAutomationFixture
         Field->OfficerHudState = {};
         Field->OfficerHudState.bActive = true;
         Field->SelectedOfficerRegiment = 1;
-        const auto& World = Session().Simulation;
-        Field->OfficerHudState.bCanCommand = battle::CanCommandRegiment(World, World.controlled, {1});
+        const auto& DraftWorld = Session().Simulation;
+        Field->OfficerHudState.bCanCommand = battle::CanCommandRegiment(DraftWorld, DraftWorld.controlled, {1});
     }
 
     void SampleInput(const FKey& Key, EInputEvent Edge) const
