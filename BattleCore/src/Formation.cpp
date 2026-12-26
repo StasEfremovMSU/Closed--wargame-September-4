@@ -2337,13 +2337,20 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
                                    std::span<const Obstacle> speed_terrain, bool immobilized) {
     auto &transit = *regiment.fortress_transit;
     const bool breach_lane = UsesTacticalBreachLane(world, transit);
-    const bool reserved = breach_lane ? BreachLaneReserved(world, regiment, transit) :
+    const auto *head = breach_lane ? BreachLaneOwner(world, regiment, transit) : nullptr;
+    const bool reserved = breach_lane ? head != nullptr :
         std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
             return ally.team == regiment.team && !ally.units.empty() && ally.fortress_transit &&
                 ally.fortress_transit->segment == transit.segment && ally.fortress_transit->order < transit.order;
         });
     const bool daykan_passage = UsesDaykanPassageFiles(world, transit);
-    if (reserved && (breach_lane || !daykan_passage)) {
+    if (head) {
+        if (!immobilized && BreachTransitStalled(world, *head->fortress_transit) &&
+            !BreachTransitUnderway(world, regiment, transit))
+            ReplanStalledBreach(world, regiment);
+        return;
+    }
+    if (reserved && !daykan_passage) {
         if (!immobilized)
             transit.progress_tick = world.tick;
         return;
@@ -2675,11 +2682,14 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         regiment.decision_tick = 0;
         return;
     }
-    if (reserved || files.Blocked())
+    if (!breach_lane && (reserved || files.Blocked()))
         transit.progress_tick = world.tick;
     if (remaining < transit.best_remaining_m - .1f) {
         transit.best_remaining_m = remaining;
         transit.progress_tick = world.tick;
+    } else if (breach_lane) {
+        if (BreachTransitStalled(world, transit) && !BreachTransitUnderway(world, regiment, transit))
+            ReplanStalledBreach(world, regiment);
     } else if (world.tick - transit.progress_tick >= 200) {
         regiment.order->status = OrderStatus::Failed;
         regiment.fortress_transit.reset();

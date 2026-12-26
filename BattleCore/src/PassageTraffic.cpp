@@ -60,13 +60,45 @@ bool BreachLanesOverlap(const FortressTransit &path, float radius, const Fortres
                                other.entry, FirstStepBeyond(other, other_radius), other_radius);
 }
 
-bool BreachLaneReserved(const World &world, const RegimentState &company, const FortressTransit &path) {
-    return std::ranges::any_of(world.regiments, [&](const RegimentState &other) {
+const RegimentState *BreachLaneOwner(const World &world, const RegimentState &company, const FortressTransit &path) {
+    const RegimentState *head = nullptr;
+    for (const auto &other : world.regiments) {
         const auto &reserved = other.fortress_transit;
-        return other.id != company.id && other.team == company.team && !other.units.empty() && reserved &&
-            (!path.order || std::pair{reserved->order, other.id} < std::pair{path.order, company.id}) &&
-            BreachLanesOverlap(path, company.formation.body_radius_m, *reserved, other.formation.body_radius_m);
+        if (other.id == company.id || other.team != company.team || other.units.empty() || !reserved ||
+            (path.order && std::pair{reserved->order, other.id} >= std::pair{path.order, company.id}) ||
+            !BreachLanesOverlap(path, company.formation.body_radius_m, *reserved, other.formation.body_radius_m))
+            continue;
+        if (!head || std::pair{reserved->order, other.id} < std::pair{head->fortress_transit->order, head->id})
+            head = &other;
+    }
+    return head;
+}
+
+bool BreachLaneReserved(const World &world, const RegimentState &company, const FortressTransit &path) {
+    return BreachLaneOwner(world, company, path) != nullptr;
+}
+
+bool BreachTransitUnderway(const World &world, const RegimentState &company, const FortressTransit &path) {
+    const auto channel = path.exit - path.entry;
+    const auto length = Length(channel);
+    if (length <= 0.f)
+        return false;
+    const auto axis = channel * (1.f / length);
+    const auto radius = company.formation.body_radius_m;
+    const auto lateral = Vec3{-axis.y, axis.x, 0.f};
+    return std::ranges::any_of(company.units, [&](UnitId id) {
+        const auto *unit = FindUnit(world, id);
+        if (!unit || !unit->alive || unit->control == ControlMode::PlayerControlled)
+            return false;
+        const auto from = unit->pose.position - path.entry;
+        const auto along = Dot(from, axis);
+        return std::abs(from.z) < .25f && along > -radius && along < length + PassageExitStep(radius) &&
+            std::abs(Dot(from, lateral)) < 2.f * radius;
     });
+}
+
+bool BreachTransitStalled(const World &world, const FortressTransit &path) {
+    return world.tick - std::min(world.tick, path.progress_tick) >= 200;
 }
 
 bool DeckLandingReserved(const World &world, const UnitState &unit, Vec3 from, Vec3 landing, float radius) {

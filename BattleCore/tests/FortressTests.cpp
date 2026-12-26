@@ -7,6 +7,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/Magic.h"
+#include "battle/Officers.h"
 #include "battle/MarchMission.h"
 #include "battle/Snapshot.h"
 #include "doctest.h"
@@ -2185,4 +2186,174 @@ TEST_CASE("fortress.assault_allocation allocates physical breach lanes before qu
         CHECK(owner->fortress_transit->entry == lane.entry);
         CHECK(owner->fortress_transit->exit == lane.exit);
     }
+}
+
+TEST_CASE("fortress.breach_queue a blocked exit leaves new orders available to files outside the breach") {
+    auto scenario = test::Duel();
+    scenario.rules.tactical_command = true;
+    scenario.rules.regiment_tactics = true;
+    InstallFortress(scenario);
+    const Obstacle opening{-.8f, -.8f, .8f, .8f, false};
+    const auto west = scenario.obstacles[2];
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    scenario.obstacles.push_back({opening.min_x, west.min_y, opening.max_x, opening.min_y, false});
+    scenario.obstacles.push_back(opening);
+    scenario.obstacles.push_back({opening.min_x, opening.max_y, opening.max_x, west.max_y, false});
+    scenario.siege_segments = {{opening, SiegeSegmentKind::Wall}};
+    auto &blocker = scenario.regiments.front();
+    blocker.team = 1;
+    blocker.pose.position = {1.7f, 0.f, 0.f};
+    blocker.speed = 0.f;
+    scenario.units.front().pose = blocker.pose;
+    scenario.units.front().speed = 0.f;
+    auto &lead = scenario.regiments.back();
+    lead.pose.position = {-2.4f, 0.f, 0.f};
+    lead.formation = {1, .7f, .23f};
+    lead.speed = 3.f;
+    scenario.units.back().pose = lead.pose;
+    scenario.units.back().speed = 3.f;
+    auto follower = lead;
+    follower.id = {3};
+    follower.pose.position.x = -5.f;
+    auto soldier = scenario.units.back();
+    soldier.id = {3};
+    soldier.regiment = follower.id;
+    soldier.pose = follower.pose;
+    scenario.regiments.push_back(follower);
+    scenario.units.push_back(soldier);
+    auto defender = scenario.regiments.front();
+    defender.id = {4};
+    defender.team = 0;
+    defender.pose.position = {15.f, 8.f, 0.f};
+    auto guard = scenario.units.front();
+    guard.id = {4};
+    guard.regiment = defender.id;
+    guard.pose = defender.pose;
+    scenario.regiments.push_back(defender);
+    scenario.units.push_back(guard);
+    auto made = CreateWorld(scenario, 8513);
+    REQUIRE(made);
+    auto &world = made.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    REQUIRE(DamageSiegeSegment(world, 1, {2}, SiegeWallHits));
+    FlatNavigationService nav;
+    for (const auto id : {RegimentId{2}, RegimentId{3}}) {
+        auto &company = *FindRegiment(world, id);
+        company.order = Order{.id = {world.next_order_id++}, .recipient = id, .type = OrderType::MoveTo,
+            .priority = SiegeAssaultPriority, .point = {7.f, 0.f, 0.f}, .status = OrderStatus::Active, .facing = 0.f};
+        REQUIRE(UpdateFortressTransit(world, company, &nav));
+    }
+    for (; world.tick < 65; ++world.tick)
+        AdvanceFormations(world, .05f);
+    const auto &head = *FindRegiment(world, {2});
+    const auto &waiting = *FindRegiment(world, {3});
+    REQUIRE(head.fortress_transit);
+    REQUIRE(waiting.fortress_transit);
+    REQUIRE(FindUnit(world, {2})->pose.position.x > 0.f);
+    REQUIRE(FindUnit(world, {3})->pose.position.x < -2.f);
+    REQUIRE(InUnsafeOrderTransition(world, head));
+
+    bool leave = false;
+    SUBCASE("a new personal order takes effect before entry") { leave = true; }
+    SUBCASE("a stalled head releases the queued order") {}
+    if (leave) {
+        Order divert;
+        divert.type = OrderType::MoveTo;
+        divert.recipient = waiting.id;
+        divert.point = {-5.f, -5.f, 0.f};
+        divert.priority = PlayerOrderPriority;
+        divert.player_direct = true;
+        REQUIRE(SubmitOrder(world, divert) == Status::Ok);
+        UpdateOfficers(world, nav);
+        REQUIRE(waiting.order);
+        CHECK(waiting.order->point == divert.point);
+    } else {
+        for (; world.tick < 350; ++world.tick)
+            AdvanceFormations(world, .05f);
+        REQUIRE(waiting.order);
+        CHECK(waiting.order->status == OrderStatus::Failed);
+        REQUIRE(head.fortress_transit);
+        CHECK(world.tick - head.fortress_transit->progress_tick >= 200);
+    }
+    CHECK_FALSE(waiting.fortress_transit);
+    CHECK(FindUnit(world, {1})->pose.position == Vec3{1.7f, 0.f, 0.f});
+
+    FindUnit(world, {1})->pose.position.y = 3.f;
+    FindRegiment(world, {1})->pose.position.y = 3.f;
+    for (unsigned tick = 0; tick < 100 && head.fortress_transit; ++tick, ++world.tick)
+        AdvanceFormations(world, .05f);
+    CHECK_FALSE(head.fortress_transit);
+}
+
+TEST_CASE("fortress.assault_allocation keeps the selected breach when an open gate is closer") {
+    auto scenario = test::Duel();
+    scenario.rules.tactical_command = true;
+    scenario.rules.regiment_tactics = true;
+    InstallFortress(scenario);
+    const Obstacle breach{-.8f, -3.f, .8f, 3.f, false};
+    const Obstacle gate{-.8f, 3.5f, .8f, 5.f, false};
+    const auto west = scenario.obstacles[2];
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    scenario.obstacles.push_back({breach.min_x, west.min_y, breach.max_x, breach.min_y, false});
+    scenario.obstacles.push_back(breach);
+    scenario.obstacles.push_back({breach.min_x, breach.max_y, breach.max_x, gate.min_y, false});
+    scenario.obstacles.push_back(gate);
+    scenario.obstacles.push_back({gate.min_x, gate.max_y, gate.max_x, west.max_y, false});
+    scenario.siege_segments = {{breach, SiegeSegmentKind::Wall}, {gate, SiegeSegmentKind::Gate}};
+    scenario.regiments.front().pose.position = {14.f, 8.f, 0.f};
+    scenario.regiments.front().speed = 0.f;
+    scenario.units.front().pose = scenario.regiments.front().pose;
+    scenario.units.front().speed = 0.f;
+    auto &assault = scenario.regiments.back();
+    assault.pose.position = {-1.24f, 4.25f, 0.f};
+    assault.formation = {1, .7f, .23f};
+    assault.speed = 3.f;
+    scenario.units.back().pose = assault.pose;
+    auto gate_company = assault;
+    gate_company.id = {3};
+    gate_company.pose.position.x = -12.f;
+    auto gate_soldier = scenario.units.back();
+    gate_soldier.id = {3};
+    gate_soldier.regiment = gate_company.id;
+    gate_soldier.pose = gate_company.pose;
+    scenario.regiments.push_back(gate_company);
+    scenario.units.push_back(gate_soldier);
+
+    auto made = CreateWorld(scenario, 8513);
+    REQUIRE(made);
+    auto &world = made.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    world.tick = 20;
+    auto &reserve = *FindRegiment(world, {2});
+    reserve.siege_assault_release = world.tick;
+    auto &occupant = *FindRegiment(world, {3});
+    REQUIRE(DamageSiegeSegment(world, 1, {2}, SiegeWallHits));
+    REQUIRE(DamageSiegeSegment(world, 2, {2}, SiegeGateHits));
+    const auto order_id = OrderId{world.next_order_id++};
+    const Pose gate_destination{{7.f, 4.25f, 0.f}, 0.f};
+    occupant.order = Order{.id = order_id, .recipient = occupant.id, .type = OrderType::MoveTo,
+        .priority = SiegeAssaultPriority, .point = gate_destination.position, .status = OrderStatus::Active,
+        .facing = gate_destination.yaw};
+    occupant.fortress_transit = FortressTransit{.segment = 2, .order = order_id, .entry = {-1.18f, 4.25f, 0.f},
+        .exit = {1.18f, 4.25f, 0.f}, .destination = gate_destination, .best_remaining_m = 100.f};
+
+    FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto pending = std::ranges::find_if(world.pending_orders, [&](const Order &order) {
+        return order.recipient == reserve.id && order.type == OrderType::MoveTo && order.point.x > 0.f;
+    });
+    REQUIRE(pending != world.pending_orders.end());
+    const auto unrestricted = FindFortressTransitRoute(world, reserve, {pending->point, *pending->facing});
+    REQUIRE(unrestricted.status == Status::Ok);
+    REQUIRE(unrestricted.waypoints.front().position.y == doctest::Approx(4.25f));
+    const auto assignment = SiegePassageAssignmentsDebug(world);
+    const auto chosen = std::ranges::find(assignment, reserve.id, &SiegePassageAssignment::regiment);
+    REQUIRE(chosen != assignment.end());
+    CHECK(chosen->segment == 1);
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(reserve.fortress_transit);
+    CHECK(reserve.fortress_transit->segment == 1);
+    CHECK(reserve.fortress_transit->entry == chosen->entry);
 }

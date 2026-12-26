@@ -4,6 +4,7 @@
 #include "battle/World.h"
 #include "CommandBrainCommon.h"
 #include "FieldCombat.h"
+#include "PassageTraffic.h"
 namespace battle {
 bool ValidFireDirective(const RegimentFireDirective &directive) {
     if (directive.mode > RegimentFireMode::ClearTarget || !Finite(directive.point))
@@ -75,7 +76,8 @@ bool HasPersonalOrder(const RegimentState &r) {
 bool InUnsafeOrderTransition(const World &w, const RegimentState &r) {
     if (!w.scenario.fortress)
         return false;
-    if (r.fortress_transit)
+    if (r.fortress_transit && (!UsesTacticalBreachLane(w, *r.fortress_transit) ||
+                             BreachTransitUnderway(w, r, *r.fortress_transit)))
         return true;
     const auto member = [&](UnitId id) {
         if (!id)

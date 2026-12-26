@@ -5,6 +5,7 @@
 #include "battle/MarchMission.h"
 #include "battle/Navigation.h"
 #include "doctest.h"
+#include <tuple>
 
 using namespace battle;
 
@@ -268,4 +269,58 @@ TEST_CASE("fortress.wall_crowding a long wall bay counts occupants beyond the eq
     const FortressBodies bodies(world, nullptr, Obstacle{-2.f, -2.f, 2.f, 2.f});
     CHECK(bodies.Count({0.f, -.5f, 1.f, .5f}, Landing.z, .18f) == 1);
     CHECK(bodies.Count({0.f, -.5f, 50.f, .5f}, Landing.z, .18f) == 2);
+}
+
+TEST_CASE("fortress.wall_crowding overlapping equipment dismounts drain in order") {
+    bool crossing_bridge = false;
+    bool use_tower = false;
+    SUBCASE("two portable ladders") {}
+    SUBCASE("portable ladder and tower at the bridge lip") { use_tower = true; crossing_bridge = true; }
+    SUBCASE("portable ladder and tower already dismounting") { use_tower = true; }
+    auto scenario = WallCrowding();
+    scenario.rules.tactical_command = true;
+    scenario.units[0].pose.position.y += 8.f;
+    const auto second = AddFile(scenario, true, Landing + Vec3{0.f, .28f, -1.35f});
+    auto made = CreateWorld(scenario, 8513);
+    REQUIRE(made);
+    auto &world = made.value;
+    ClearEquipment(world);
+    for (const auto [id, y, height] : {std::tuple{UnitId{2}, -.10f, -.15f}, std::tuple{second, .16f, -1.35f}}) {
+        if (use_tower && id == second) {
+            SiegeTowerState tower;
+            tower.phase = SiegeTowerPhase::Deployed;
+            tower.landing = Landing + Vec3{0.f, .98f, 0.f};
+            tower.pose.position = tower.landing - Vec3{SiegeTowerBridgeReachM, 0.f, Landing.z};
+            tower.regiment = {2};
+            tower.remaining_hits = SiegeTowerMaxHits;
+            tower.boarders[0] = {second, crossing_bridge ? SiegeTowerBoardingPhase::Crossing :
+                SiegeTowerBoardingPhase::Landing};
+            const auto bridge = SiegeTowerBridgeElevation(*world.scenario.fortress, tower);
+            FindUnit(world, second)->pose.position = {tower.landing.x - (crossing_bridge ? .04f : 0.f),
+                                                     tower.landing.y - 1.22f, bridge};
+            world.siege_towers.push_back(tower);
+            continue;
+        }
+        const auto top = Landing + Vec3{0.f, y, 0.f};
+        SiegeEquipmentState ladder;
+        ladder.phase = SiegeEquipmentPhase::Emplaced;
+        ladder.pose.position = top - Vec3{SiegeExteriorLadderRunM, 0.f, Landing.z};
+        ladder.outer_landing = top;
+        ladder.crew_regiment = {2};
+        ladder.crew[0] = id;
+        world.siege_equipment.push_back(ladder);
+        auto &unit = *FindUnit(world, id);
+        unit.pose.position = top + Vec3{0.f, -.38f, height};
+    }
+    const FlatNavigationService nav;
+    bool first_landed = false, second_landed = false;
+    for (unsigned tick = 0; tick < 130 && !(first_landed && second_landed); ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        first_landed |= OnDeck(*FindUnit(world, {2}));
+        second_landed |= OnDeck(*FindUnit(world, second));
+        if (OnDeck(*FindUnit(world, {2})) && OnDeck(*FindUnit(world, second)))
+            CHECK(Distance(FindUnit(world, {2})->pose.position, FindUnit(world, second)->pose.position) >= .459f);
+    }
+    CHECK(first_landed);
+    CHECK(second_landed);
 }

@@ -25,6 +25,7 @@ FortressPassageFiles FindFortressPassageFiles(const World &, const RegimentState
                                             const FortressTransit &, const LocalMelee * = nullptr,
                                             std::span<const UnitId> ignored = {}, bool inspect_ground_bodies = false);
 bool UsesDaykanPassageFiles(const World &, const FortressTransit &);
+void ReplanStalledBreach(World &, RegimentState &);
 bool IsDestroyedFortressGate(const World &, uint32_t segment);
 bool ObserveFortressGateJam(World &, const RegimentState &, const FortressTransit &,
                             std::optional<bool> files_blocked = {});
