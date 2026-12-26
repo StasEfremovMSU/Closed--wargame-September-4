@@ -887,8 +887,12 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     ClearRegimentFollowing(w, r->following_officer);
             }
         }
-        if (tactical && o.move_columns)
-            r->march_corridor.reset();
+        if (tactical && o.move_columns) {
+            if (r->march_corridor && r->march_corridor->forming && *o.move_columns == r->formation.columns)
+                r->march_corridor->deploy_columns = r->formation.columns;
+            else
+                r->march_corridor.reset();
+        }
         r->order = o;
         if (UpdateFortressTransit(w, *r, &nav))
             r->order->maneuver_group = 0;
@@ -1090,7 +1094,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
              r.order->type == OrderType::FallBack) &&
             Distance(r.pose.position, ordered_point) < .01f &&
             (!r.order->facing || std::abs(std::remainder(r.pose.yaw - *r.order->facing, 2 * Pi)) < .01f);
-        const bool corridor_pending = r.march_corridor && r.order && !r.order->move_columns;
+        const bool corridor_pending = r.march_corridor &&
+            (r.march_corridor->forming || (r.order && !r.order->move_columns));
         const bool at_attack_point = personal_attack && r.waypoint >= r.route.size() &&
             Distance(r.pose.position, ordered_point) < .25f;
         if (adaptive && !emergency && !completing_move && !at_attack_point && w.tick < r.decision_tick)
@@ -1350,6 +1355,21 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d.action = OrderType::HoldLine;
             d.target = {};
             d.reason = "hold the line after losing sight of the fleeing enemy";
+        }
+        if (tactical && w.scenario.fortress && task && !task->player_revision &&
+            task->staff_directive == command::StaffDirective::None && !player_order && active &&
+            !r.panic && !r.melee_engaged && !r.flight_capable && !flank &&
+            resolved.type == OrderType::Attack && resolved.target_regiment && d.action == OrderType::Hold &&
+            r.waypoint >= r.route.size() && resolved.point.z - r.pose.position.z >= 3.f &&
+            std::ranges::find(p.enemies, resolved.target_regiment, &Contact::id) == p.enemies.end()) {
+            // The reported elevated position supplies no firing solution or route.
+            // End this execution so command can report it and reconsider the assignment.
+            r.order->status = OrderStatus::Cancelled;
+            d.target = {};
+            d.point = r.pose.position;
+            d.reason = "hold: lost contact with the reported elevated target";
+            ApplyDecision(w, commander, d);
+            continue;
         }
         const bool approach_report = active && IsAttacking(resolved.type) &&
                                      resolved.player_direct && !r.panic &&

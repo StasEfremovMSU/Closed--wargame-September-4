@@ -6,7 +6,9 @@
 #include "RegimentOfficerOrders.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Formation.h"
 #include "battle/Simulation.h"
+#include <algorithm>
 THIRD_PARTY_INCLUDES_END
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerTargetInputTest,
@@ -226,9 +228,36 @@ bool FRegimentTacticalCorridorPreviewTest::RunTest(const FString&)
         return false;
     QueueOrder(PinWorld, Navigation, March.id, ERegimentPlayerOrder::Column, {}, Commands, Sequence);
     TestEqual(TEXT("Selecting the same pending reform does not queue a duplicate"), Commands.size(), size_t(1));
-    TestTrue(TEXT("The explicit choice fixes the selected column"),
-        battle::Step(PinWorld, Commands, {}, Navigation) &&
-        PinRegiment->formation == AuthoredColumn && !PinRegiment->march_corridor);
+    const auto GatheringPose = PinRegiment->pose;
+    if (!TestTrue(TEXT("The explicit choice fixes the selected column"),
+        battle::Step(PinWorld, Commands, {}, Navigation) && PinRegiment->formation == AuthoredColumn))
+        return false;
+    Commands.clear();
+    const auto StillGathering = [&]
+    {
+        return std::ranges::any_of(PinRegiment->units, [&](battle::UnitId Id)
+        {
+            const auto* Unit = battle::FindUnit(PinWorld, Id);
+            return Unit->alive && Unit->control != battle::ControlMode::PlayerControlled &&
+                !battle::IsAtFormationPost(*PinRegiment, *Unit);
+        });
+    };
+    if (StillGathering())
+        TestTrue(TEXT("The pinned column keeps its anchor stationary while soldiers form up"),
+            PinRegiment->march_corridor && PinRegiment->march_corridor->forming &&
+            PinRegiment->march_corridor->deploy_columns == AuthoredColumn.columns &&
+            PinRegiment->pose == GatheringPose);
+    for (int32 Tick = 0; Tick < 600; ++Tick)
+    {
+        if (PinRegiment->order && PinRegiment->order->status == battle::OrderStatus::Completed)
+            break;
+        if (!battle::Step(PinWorld, {}, {}, Navigation))
+            return false;
+    }
+    TestTrue(TEXT("The pinned column completes the crossing at the authored width"),
+        !PinRegiment->march_corridor && PinRegiment->formation == AuthoredColumn &&
+        PinRegiment->order && PinRegiment->order->status == battle::OrderStatus::Completed &&
+        battle::Distance(PinRegiment->pose.position, Destination) < .02f);
     return !HasAnyErrors();
 }
 #endif

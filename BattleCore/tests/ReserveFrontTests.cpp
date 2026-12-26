@@ -1,4 +1,7 @@
 #include "TestSupport.h"
+#include "../src/FrontPlanInternal.h"
+#include "battle/Control.h"
+#include "battle/FieldPotential.h"
 #include "battle/command/FrontPlan.h"
 #include "doctest.h"
 
@@ -6,7 +9,7 @@ using namespace battle;
 namespace c = battle::command;
 
 namespace {
-Scenario ReserveFront() {
+Scenario ReserveFront(bool four_reserves = false) {
     auto scenario = test::Duel(4);
     scenario.rules.tactical_command = true;
     scenario.rules.calm_ticks = 1000;
@@ -31,8 +34,8 @@ Scenario ReserveFront() {
         scenario.units.push_back(unit);
     };
     add(3, {-11, 7, 0});
-    add(4, {-20, -7, 0});
-    add(5, {-20, 7, 0});
+    add(4, four_reserves ? Vec3{-17, 7, 0} : Vec3{-20, -7, 0});
+    add(5, four_reserves ? Vec3{-17, 9, 0} : Vec3{-20, 7, 0});
     scenario.officers = {{{1},{1},2}, {{2},{2},1}, {{3},{3},1}, {{4},{4},2}, {{9},{9},2},
                          {{10},{10},2}, {{11},{11},2}};
     auto &setup = scenario.command_setup.emplace();
@@ -47,6 +50,20 @@ Scenario ReserveFront() {
         {.id={26}, .parent={22}, .level=c::Level::Regiment, .sector_role=c::SectorRole::Reserve,
             .commander={11}, .regiment={5}},
     };
+    if (four_reserves) {
+        scenario.field_bounds = TerrainFieldBounds{50.f, 24.f};
+        scenario.obstacles.push_back({-16.f, -24.f, -15.f, 24.f});
+        add(6, {-17, 5, 0});
+        add(7, {3, 10, 0});
+        scenario.officers.push_back({{12}, {12}, 2});
+        scenario.officers.push_back({{13}, {13}, 2});
+        setup.hierarchy.nodes[1].children.push_back({27});
+        setup.hierarchy.nodes[2].children.push_back({28});
+        setup.hierarchy.nodes.push_back({.id={27}, .parent={21}, .level=c::Level::Regiment,
+            .sector_role=c::SectorRole::Reserve, .commander={12}, .regiment={6}});
+        setup.hierarchy.nodes.push_back({.id={28}, .parent={22}, .level=c::Level::Regiment,
+            .sector_role=c::SectorRole::Reserve, .commander={13}, .regiment={7}});
+    }
     for (const auto &node : setup.hierarchy.nodes)
         setup.hierarchy.officers.push_back({.officer=node.commander, .command_radius_m=80});
     return scenario;
@@ -134,4 +151,45 @@ TEST_CASE("group_fsm.reserve_seam") {
         wait(290);
         CHECK(called() == std::vector<RegimentId>{{4}});
     }
+}
+
+TEST_CASE("group_fsm.reserve_seam_checks_the_fourth_reachable_reserve") {
+    const auto scenario = ReserveFront(true);
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    const GridNavigationService nav(scenario.obstacles, .5f, 201, 97, {-50.f, -24.f, 0.f});
+    auto &withdrawn = *FindRegiment(world, {3});
+    withdrawn.panic = true;
+    withdrawn.pose.position.x = -26.f;
+    for (const auto id : withdrawn.units)
+        FindUnit(world, id)->pose.position.x = -26.f;
+    const Pose seam{{-10.f, 7.f, 0.f}, 0.f};
+
+    c::LocalSituation situation;
+    situation.contacts.push_back({.regiment={2}, .allegiance=c::Allegiance::Enemy,
+        .team=1, .estimated_pose={{2.f, 2.f, 0.f}, Pi}, .confidence=1.f});
+    c::BrainContext context{.node=&world.command_state->hierarchy.nodes.front(), .situation=&situation};
+    c::CommandTask task{.id={1}, .recipient={20}, .action=c::TaskKind::HoldArea};
+    task.player_revision = c::IssueRevision{world.tick, 1};
+    task.front_assignments.push_back({.regiment={3}, .post=seam});
+    const auto *fourth = FindRegiment(world, {7});
+    for (const auto id : {RegimentId{4}, RegimentId{5}, RegimentId{6}, RegimentId{7}}) {
+        const auto &reserve = *FindRegiment(world, id);
+        task.front_assignments.push_back({.regiment=id, .post=reserve.pose, .reserve=true});
+        const float estimate = Distance(reserve.pose.position, seam.position) / reserve.speed;
+        if (id != fourth->id)
+            CHECK(estimate < Distance(fourth->pose.position, seam.position) / fourth->speed);
+        CHECK(estimate < 22.f);
+        REQUIRE(CanStageObservedFieldSupport(world, nav, id, seam.position, situation.contacts) == (id == fourth->id));
+    }
+
+    const auto relief = c::detail::ReinforceFront(world, nav, context, task);
+    REQUIRE_FALSE(relief.unfilled);
+    const auto selected = std::ranges::find(relief.assignments, RegimentId{3}, &c::FrontAssignment::relieves);
+    REQUIRE(selected != relief.assignments.end());
+    CHECK(selected->regiment == RegimentId{7});
+    CHECK(selected->post == seam);
+    CHECK_FALSE(selected->reserve);
 }

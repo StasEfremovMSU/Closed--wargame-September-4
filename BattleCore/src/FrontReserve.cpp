@@ -193,13 +193,12 @@ FrontReinforcement ReinforceFront(const World &world, const NavigationService &n
             return std::pair(a.seconds, result.assignments[a.index].regiment) <
                    std::pair(b.seconds, result.assignments[b.index].regiment);
         });
-        const auto candidates = std::span{choices}.first(std::min<size_t>(3, choices.size()));
-        const auto best = std::ranges::find_if(candidates, [&](const auto &candidate) {
+        const auto best = std::ranges::find_if(choices, [&](const auto &candidate) {
             const auto regiment = result.assignments[candidate.index].regiment;
             return CanStageObservedFieldSupport(world, navigation, regiment, candidate.post.position,
                                                 context.situation->contacts);
         });
-        if (best == candidates.end()) {
+        if (best == choices.end()) {
             result.unfilled = true;
             continue;
         }

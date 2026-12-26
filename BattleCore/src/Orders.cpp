@@ -213,7 +213,7 @@ void UpdatePersonalOrders(World &w) {
         const bool formed = personal.completion == PersonalCompletion::Attack ||
             std::ranges::all_of(r.units, [&](UnitId id) {
                 const auto *unit = FindUnit(w, id);
-                return id == w.controlled || !unit || !unit->alive ||
+                return id == w.controlled || !unit || !unit->alive || unit->skirmisher ||
                     Distance(unit->pose.position, unit->slot.position) <= std::max(1.5f, r.formation.spacing_m * 2.f);
             });
         if (formed)

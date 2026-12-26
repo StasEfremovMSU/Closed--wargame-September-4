@@ -473,7 +473,10 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
             const bool keep_column = regiment && regiment->march_corridor && regiment->formation == packet.formation;
             status = keep_column ? Status::Ok : ReformRegiment(w, packet.regiment, packet.formation);
             if (status == Status::Ok) {
-                regiment->march_corridor.reset();
+                if (keep_column && regiment->march_corridor->forming)
+                    regiment->march_corridor->deploy_columns = regiment->formation.columns;
+                else
+                    regiment->march_corridor.reset();
                 if (UsesLinearInfantry(w, *regiment)) {
                     regiment->manual_frontage = true;
                     regiment->decision_tick = 0;

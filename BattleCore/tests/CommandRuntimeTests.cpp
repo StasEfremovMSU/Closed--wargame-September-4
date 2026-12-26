@@ -334,6 +334,58 @@ TEST_CASE("runtime.siege_advance_fits_the_gate_approach_at_each_command_level") 
     }
 }
 
+TEST_CASE("runtime.siege_attack_without_local_contact_requests_support") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = true;
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{180.f, 130.f};
+    scenario.fortress = MarchFortressLayout({360, 260}, MarchTerrain::EasternDaykan);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.obstacles = MarchObstacles(MarchTerrain::EasternDaykan, {360, 260});
+    scenario.regiments[0].pose.position = {-128.f, 26.9f, 0.f};
+    scenario.regiments[1].pose.position = {-50.f, 5.f, 7.58f};
+    scenario.regiments[1].wall_detachment = true;
+    scenario.regiments[2].pose.position = {-125.f, 39.f, 0.f};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &state = *world.command_state;
+    const auto child = std::ranges::find(state.nodes, c::NodeId{4}, &c::NodeRuntime::node);
+    REQUIRE(child != state.nodes.end());
+    const auto reported = scenario.regiments[1].pose.position;
+    c::CommandTask attack{.id={900}, .issuer={3}, .recipient={4}, .action=c::TaskKind::Attack};
+    attack.intent.target_regiment = {2};
+    attack.intent.objective_position = reported;
+    attack.authority.may_pursue = true;
+    attack.status = c::TaskStatus::Active;
+    child->orders.push_back(attack);
+    child->memory.active_task = attack.id;
+    child->memory.task_status = attack.status;
+    child->memory.state = c::FsmState::Attacking;
+
+    const Order order{.id={900}, .issuer={1}, .recipient={1}, .type=OrderType::Attack,
+                      .point=reported, .target_regiment={2}};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    child->last_order_id = order.id;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
+    UpdateOfficers(world, navigation);
+    const auto *own = FindRegiment(world, {1});
+    REQUIRE((own->order && own->order->id == order.id));
+    CHECK(own->order->status != OrderStatus::Active);
+    for (int tick = 0; tick < 40; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        CHECK_FALSE((own->order && own->order->status == OrderStatus::Active &&
+            own->order->type == OrderType::Attack && own->order->target_regiment == RegimentId{2}));
+    }
+    CHECK(std::ranges::any_of(state.communications.messages, [&](const auto &message) {
+        const auto *report = std::get_if<c::SituationReport>(&message.payload);
+        return report && report->kind == c::ReportKind::NeedSupport && report->about_task == attack.id;
+    }));
+}
+
 TEST_CASE("runtime.siege_hold_blocks_advances_into_each_newly_occupied_post") {
     std::array<c::CommandTask, 3> tasks{};
     std::array<c::ChildStatus, 3> statuses{};
@@ -551,10 +603,23 @@ TEST_CASE("runtime.player_handoff") {
     bool hold = false;
     bool officer_lost = false;
     bool retry = false;
+    bool screen = false;
     SUBCASE("a march finishes and hands back control") {}
+    SUBCASE("a march hands back control while its screen stays detached") { screen = true; }
     SUBCASE("a hold waits for a new addressed staff order") { hold = true; }
     SUBCASE("a march survives the officer's death and a lost dispatch") { officer_lost = true; }
     SUBCASE("a retry cannot grant an earlier dispatch fresh authority") { hold = retry = true; }
+    const UnitId skirmisher{4};
+    if (screen) {
+        scenario.rules.local_melee = true;
+        scenario.regiments.front().formation = {2, .8f, .25f};
+        scenario.regiments.front().skirmisher_count = 1;
+        scenario.regiments[1].pose.position.x = 100.f;
+        for (auto &unit : scenario.units)
+            if (unit.regiment == RegimentId{2})
+                unit.pose = scenario.regiments[1].pose;
+        scenario.units[3].archer = true;
+    }
     auto made = CreateWorld(scenario, 52);
     REQUIRE(made);
     auto &world = made.value;
@@ -573,7 +638,20 @@ TEST_CASE("runtime.player_handoff") {
     };
     const auto *own = FindRegiment(world, regiment);
     REQUIRE(own);
-    const auto destination = own->pose.position + Vec3{0.f, 3.f, 0.f};
+    const auto outside_ranks = [&] {
+        const auto *unit = FindUnit(world, skirmisher);
+        return unit->skirmisher &&
+            Distance(unit->pose.position, unit->slot.position) > std::max(1.5f, own->formation.spacing_m * 2.f);
+    };
+    if (screen) {
+        for (int tick = 0; tick < 100 && !outside_ranks(); ++tick)
+            step();
+        const auto *unit = FindUnit(world, skirmisher);
+        CAPTURE(unit->skirmisher);
+        CAPTURE(Distance(unit->pose.position, unit->slot.position));
+        REQUIRE(outside_ranks());
+    }
+    const auto destination = own->pose.position + (screen ? Vec3{12.f, 0.f, 0.f} : Vec3{0.f, 3.f, 0.f});
 
     step(Command{.kind = CommandKind::AcquireControl, .unit = group_officer});
     staff_reserve();
@@ -617,6 +695,7 @@ TEST_CASE("runtime.player_handoff") {
 
     int returns = 0;
     std::optional<Vec3> handoff_position;
+    bool screen_outside_ranks = false;
     auto wait = [&](int ticks) {
         while (ticks-- > 0) {
             step();
@@ -627,6 +706,15 @@ TEST_CASE("runtime.player_handoff") {
             if (returned != world.events.end()) {
                 ++returns;
                 handoff_position = own->pose.position;
+                if (screen) {
+                    screen_outside_ranks = outside_ranks();
+                    for (const auto id : own->units) {
+                        const auto *member = FindUnit(world, id);
+                        if (!member->skirmisher && id != world.controlled)
+                            CHECK(Distance(member->pose.position, member->slot.position) <=
+                                  std::max(1.5f, own->formation.spacing_m * 2.f));
+                    }
+                }
             }
         }
     };
@@ -675,7 +763,14 @@ TEST_CASE("runtime.player_handoff") {
         REQUIRE(own->personal_order);
         CHECK(own->personal_order->end == PersonalOrderEnd::Replaced);
     } else {
+        if (screen && !handoff_position) {
+            REQUIRE(own->order);
+            CHECK(own->order->status == OrderStatus::Completed);
+            CHECK(outside_ranks());
+        }
         REQUIRE(handoff_position);
+        if (screen)
+            CHECK(screen_outside_ranks);
         CHECK(Distance(*handoff_position, destination) < .75f);
         CHECK_FALSE((own->order && own->order->player_direct));
         CHECK(returns == 1);

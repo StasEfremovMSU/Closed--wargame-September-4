@@ -827,14 +827,21 @@ TEST_CASE("navigation.soldiers_from_the_same_formation_can_swap_posts") {
 }
 
 TEST_CASE("navigation.corridor_reform") {
-    enum class Replacement { None, ArrivalWidth, ReformWidth, KeepWidth, ReformShape, Casualties };
+    enum class Replacement { None, ArrivalWidth, ReformWidth, KeepWidth, EarlyKeepWidth, EarlyArrivalWidth,
+                             ReformShape, Casualties };
     auto replacement = Replacement::None;
     SUBCASE("the line assembles beyond the corridor") {}
     SUBCASE("a new personal width assignment keeps the column") { replacement = Replacement::ArrivalWidth; }
     SUBCASE("an immediate width change keeps the selected formation") { replacement = Replacement::ReformWidth; }
     SUBCASE("an explicit command to keep the current width pins the column") { replacement = Replacement::KeepWidth; }
+    SUBCASE("a current-width reform keeps the column gathering") { replacement = Replacement::EarlyKeepWidth; }
+    SUBCASE("a current-width move keeps the column gathering") { replacement = Replacement::EarlyArrivalWidth; }
     SUBCASE("an immediate shape change leaves a valid snapshot") { replacement = Replacement::ReformShape; }
     SUBCASE("a casualty refill preserves the deploy frontage") { replacement = Replacement::Casualties; }
+
+    const bool early_pin = replacement == Replacement::EarlyKeepWidth || replacement == Replacement::EarlyArrivalWidth;
+    const bool pin_reform = replacement == Replacement::KeepWidth || replacement == Replacement::EarlyKeepWidth;
+    const bool arrival_width = replacement == Replacement::ArrivalWidth || replacement == Replacement::EarlyArrivalWidth;
 
     auto scenario = test::Duel(12);
     scenario.rules.tactical_command = true;
@@ -900,8 +907,16 @@ TEST_CASE("navigation.corridor_reform") {
                         Distance(FindUnit(world, march.units[i])->pose.position,
                                  FindUnit(world, march.units[j])->pose.position));
         }
-        if (replacement != Replacement::None && saw_narrow && !new_width && march.pose.position.x > -8.f) {
+        if (replacement != Replacement::None && saw_narrow && !new_width &&
+            (early_pin || march.pose.position.x > -8.f)) {
             REQUIRE(march.march_corridor);
+            const auto gathering_pose = march.pose;
+            if (early_pin) {
+                REQUIRE(march.march_corridor->forming);
+                REQUIRE(std::ranges::any_of(march.units, [&](UnitId id) {
+                    return !IsAtFormationPost(march, *FindUnit(world, id));
+                }));
+            }
             if (replacement == Replacement::Casualties) {
                 for (const auto id : std::span(march.units).subspan(2)) {
                     auto &unit = *FindUnit(world, id);
@@ -921,11 +936,16 @@ TEST_CASE("navigation.corridor_reform") {
                 CHECK(StateHash(restored.value) == StateHash(world));
                 return;
             }
-            if (replacement == Replacement::ArrivalWidth) {
+            if (arrival_width) {
                 auto adjusted = move;
                 adjusted.move_columns = march.formation.columns;
                 REQUIRE(SubmitOrder(world, adjusted) == Status::Ok);
                 REQUIRE(SubmitOrder(*replay, adjusted) == Status::Ok);
+                REQUIRE(Step(world, {}, {}, navigation));
+                REQUIRE(Step(*replay, {}, {}, navigation));
+                REQUIRE(StateHash(*replay) == StateHash(world));
+                REQUIRE(march.order);
+                CHECK(march.order->move_columns == adjusted.move_columns);
             } else {
                 auto formation = march.formation;
                 if (replacement == Replacement::ReformShape)
@@ -939,7 +959,7 @@ TEST_CASE("navigation.corridor_reform") {
                 command.formation = formation;
                 const CommandEnvelope envelope{world.tick, 1, command};
                 std::vector<uint32_t> previous_posts;
-                if (replacement == Replacement::KeepWidth)
+                if (pin_reform)
                     for (const auto id : march.units)
                         previous_posts.push_back(FindUnit(world, id)->slot_index);
                 REQUIRE(Step(world, std::span{&envelope, 1u}, {}, navigation));
@@ -950,10 +970,17 @@ TEST_CASE("navigation.corridor_reform") {
                 auto restored = Restore(snapshot.get<Snapshot>());
                 REQUIRE(restored);
                 CHECK(StateHash(restored.value) == StateHash(world));
-                CHECK_FALSE(march.march_corridor);
+                if (!early_pin)
+                    CHECK_FALSE(march.march_corridor);
                 if (replacement == Replacement::ReformShape)
                     return;
                 replay = std::move(restored.value);
+            }
+            if (early_pin) {
+                REQUIRE(march.march_corridor);
+                CHECK(march.march_corridor->forming);
+                CHECK(march.march_corridor->deploy_columns == 3u);
+                CHECK(march.pose == gathering_pose);
             }
             new_width = true;
         }
@@ -978,8 +1005,8 @@ TEST_CASE("navigation.corridor_reform") {
     CHECK(march.order->status == OrderStatus::Completed);
     CHECK(Distance(march.pose.position, move.point) < .02f);
     if (replacement != Replacement::None) {
-        const auto frontage = replacement == Replacement::ArrivalWidth ? march.order->move_columns :
-            std::optional{replacement == Replacement::KeepWidth ? 3u : 2u};
+        const auto frontage = arrival_width ? march.order->move_columns :
+            std::optional{pin_reform ? 3u : 2u};
         REQUIRE(frontage);
         for (int tick = 0; tick < 90; ++tick)
             REQUIRE(Step(world, {}, {}, navigation));
