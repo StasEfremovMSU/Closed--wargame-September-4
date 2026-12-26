@@ -796,7 +796,11 @@ bool FRegimentTutorialTacticalCommandTest::RunTest(const FString&)
 {
     using T = ERegimentTutorial;
     using namespace battle::command;
-    for (const auto Lesson : {T::TacticalFront, T::TacticalReserve, T::TacticalContact, T::TacticalPassage})
+    const std::pair<T, bool> Exercises[] = {
+        {T::TacticalFront, true}, {T::TacticalReserve, true}, {T::TacticalContact, true},
+        {T::TacticalPassage, true}, {T::TacticalReserve, false},
+    };
+    for (const auto [Lesson, bDesignateReserve] : Exercises)
     {
         FMissionPreset Preset;
         if (!TestTrue(TEXT("The tactical exercise is selectable"), RegimentMissionTutorial::Load(Lesson, Preset)))
@@ -844,8 +848,11 @@ bool FRegimentTutorialTacticalCommandTest::RunTest(const FString&)
             if (!Front.defend)
             {
                 Front.arrows.push_back({0, {3.f, 0.f, 0.f}});
-                Front.reserve_regiments.push_back({2});
-                Front.reserve_area = battle::Vec3{-26.f, 11.f, 0.f};
+                if (bDesignateReserve)
+                {
+                    Front.reserve_regiments.push_back({2});
+                    Front.reserve_area = battle::Vec3{-26.f, 11.f, 0.f};
+                }
             }
             const auto Order = MakeFrontOrder(World, Officer, Front);
             if (!TestTrue(Preset.Name + TEXT(" accepts a player front draft"), Order.has_value()))
@@ -875,12 +882,38 @@ bool FRegimentTutorialTacticalCommandTest::RunTest(const FString&)
         if (!TestTrue(Preset.Name + TEXT(" queues a live command"), !Pending.empty()) || !Step())
             return false;
         TestTrue(Preset.Name + TEXT(" does not finish at issue time"), World.outcome == battle::BattleOutcome::Running);
+        TArray<FString> MovementLog;
+        const auto* Lead = battle::FindRegiment(World, {1});
+        battle::OrderId LastMove;
         for (int32 Tick = 0; Tick < 800 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+        {
             if (!Step())
                 return false;
+            if (Lesson != T::TacticalReserve || !Lead || !Lead->order)
+                continue;
+            if (Lead->order->id != LastMove)
+            {
+                LastMove = Lead->order->id;
+                MovementLog.Add(FString::Printf(TEXT("tick %llu order %llu type %d point (%.2f,%.2f) at (%.2f,%.2f)"),
+                    static_cast<unsigned long long>(World.tick), static_cast<unsigned long long>(LastMove.value),
+                    int(Lead->order->type), Lead->order->point.x, Lead->order->point.y,
+                    Lead->pose.position.x, Lead->pose.position.y));
+            }
+        }
+        if (!bDesignateReserve)
+        {
+            TestTrue(TEXT("A live group push without a designated reserve cannot finish reserve practice"),
+                World.outcome == battle::BattleOutcome::Running);
+            continue;
+        }
         const bool bCompleted = World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0;
         if (!bCompleted && Lesson == T::TacticalReserve)
         {
+            for (const auto& Entry : MovementLog)
+                AddInfo(Entry);
+            for (const auto& Event : World.events)
+                if (Event.regiment == battle::RegimentId{1} && Event.kind == battle::EventKind::DecisionTrace)
+                    AddInfo(FString::Printf(TEXT("Last lead decision: %s"), UTF8_TO_TCHAR(Event.reason.c_str())));
             const auto& State = *World.command_state;
             const auto Group = std::ranges::find(State.nodes, Node->id, &NodeRuntime::node);
             const auto Front = std::ranges::find(Group->orders, Group->memory.active_task, &CommandTask::id);
@@ -903,6 +936,16 @@ bool FRegimentTutorialTacticalCommandTest::RunTest(const FString&)
                         static_cast<unsigned long long>(Regiment->order ? Regiment->order->id.value : 0),
                         static_cast<unsigned long long>(Runtime->last_order_id.value),
                         int(Regiment->panic), int(battle::HasPersonalOrder(*Regiment))));
+                    if (Regiment->order)
+                        AddInfo(FString::Printf(TEXT("Post (%.2f,%.2f) order point (%.2f,%.2f), type %d status %d, ")
+                            TEXT("ai %d waypoint %d of %d, route end (%.2f,%.2f), stalled %.2fs, opponent %llu"),
+                            Slot.post.position.x, Slot.post.position.y, Regiment->order->point.x, Regiment->order->point.y,
+                            int(Regiment->order->type), int(Regiment->order->status), int(Regiment->ai_action),
+                            int(Regiment->waypoint), int(Regiment->route.size()),
+                            Regiment->route.empty() ? 0.f : Regiment->route.back().position.x,
+                            Regiment->route.empty() ? 0.f : Regiment->route.back().position.y,
+                            Regiment->march_lane ? Regiment->march_lane->stalled_seconds : 0.f,
+                            static_cast<unsigned long long>(Regiment->melee_opponent.value)));
                 }
         }
         TestTrue(Preset.Name + TEXT(" finishes when the commanded action is carried out"), bCompleted);

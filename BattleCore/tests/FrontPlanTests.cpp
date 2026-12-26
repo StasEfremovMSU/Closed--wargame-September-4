@@ -379,7 +379,13 @@ TEST_CASE("front_plan.a_disconnected_bank_cannot_receive_a_line_or_push") {
 }
 
 TEST_CASE("front_plan.a_group_executes_its_arrow_with_one_reserve_waiting") {
+    bool muskets = false;
+    bool autonomous_march = false;
+    SUBCASE("authorised arrow with a melee line") {}
+    SUBCASE("authorised arrow with muskets in firing range") { muskets = true; }
+    SUBCASE("ordinary order retains a discretionary halt to fire") { muskets = autonomous_march = true; }
     auto scenario = FrontScenario();
+    scenario.rules.linear_infantry = muskets;
     scenario.rules.adaptive_battle = scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
     scenario.rules.meeting_engagement = true;
     scenario.field_bounds = TerrainFieldBounds{66.f, 48.f};
@@ -402,6 +408,18 @@ TEST_CASE("front_plan.a_group_executes_its_arrow_with_one_reserve_waiting") {
             scenario.units.push_back(recruit);
         }
     }
+    if (muskets) {
+        scenario.regiments.front().formation.columns = 11;
+        for (auto &unit : scenario.units) {
+            if (unit.regiment == RegimentId{1}) {
+                unit.ranged_weapon = RangedWeapon::Musket;
+                unit.ranged_attack = WeaponSpec{1.f, 80.f, 20, 1, 200.f};
+                unit.ammunition = 100;
+            } else if (unit.regiment == RegimentId{2}) {
+                unit.health = 1000.f;
+            }
+        }
+    }
     auto made = CreateWorld(scenario, 42);
     REQUIRE(made);
     auto &world = made.value;
@@ -419,6 +437,27 @@ TEST_CASE("front_plan.a_group_executes_its_arrow_with_one_reserve_waiting") {
     REQUIRE(plan.assignments.size() == 2);
     REQUIRE(plan.assignments[0].advance_goal);
     REQUIRE(plan.assignments[1].reserve);
+    if (autonomous_march) {
+        const auto regiment = FindRegiment(world, {1});
+        Order march;
+        march.recipient = regiment->id;
+        march.issuer = {4};
+        march.type = OrderType::MoveTo;
+        march.point = *plan.assignments[0].advance_goal;
+        march.priority = PlayerOrderPriority - 1;
+        REQUIRE(SubmitOrder(world, march) == Status::Ok);
+        bool fired_from_line = false;
+        for (unsigned i = 0; i < 400 && !fired_from_line; ++i) {
+            REQUIRE(Step(world, {}, {}, nav));
+            fired_from_line = regiment->ai_action == OrderType::HoldLine &&
+                std::ranges::any_of(world.events, [](const auto &event) {
+                    return event.regiment == RegimentId{1} && event.kind == EventKind::AttackLaunched && event.projectile;
+                });
+        }
+        CHECK(fired_from_line);
+        CHECK(Distance(regiment->pose.position, march.point) > 3.f);
+        return;
+    }
     auto packet = c::MakeFrontOrder(world, {2}, order);
     REQUIRE(packet);
     FrontStep(world, nav, 2, *packet);
@@ -437,7 +476,11 @@ TEST_CASE("front_plan.a_group_executes_its_arrow_with_one_reserve_waiting") {
         REQUIRE(Step(world, {}, {}, nav));
     for (const auto &slot : plan.assignments) {
         const auto *own = FindRegiment(world, slot.regiment);
-        INFO(slot.regiment.value, own->pose.position.x, own->pose.position.y);
+        INFO("regiment ", slot.regiment.value, " position ", own->pose.position.x, ", ", own->pose.position.y,
+             " post ", slot.post.position.x, ", ", slot.post.position.y,
+             " action ", int(own->ai_action), " route ", own->waypoint, "/", own->route.size(),
+             " target ", own->order ? own->order->point.x : 0.f, " type ", own->order ? int(own->order->type) : -1,
+             " status ", own->order ? int(own->order->status) : -1);
         CHECK(executed(slot));
     }
 }

@@ -1418,8 +1418,11 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             r.decision_tick = w.tick + 10;
             continue;
         }
+        // Reach the starting line and the advance objective of an explicit player arrow.
+        const bool directed_advance = task && task->staff_directive == command::StaffDirective::RegimentFront &&
+            task->player_revision && !task->front_assignments.empty() && task->front_assignments.front().advance_goal;
         const bool free_to_halt = active && d.action == OrderType::MoveTo && !resolved.player_direct &&
-                                  !resolved.move_columns && !flank && !positional_support;
+                                  !resolved.move_columns && !flank && !positional_support && !directed_advance;
         const bool line_fire = ApplyLinearInfantryTactics(w, r, nav, p, d, active, free_to_halt);
         const bool halted_for_fire = line_fire && d.action == OrderType::HoldLine;
         const bool fixed_battery = std::ranges::any_of(r.units, [&](UnitId id) {

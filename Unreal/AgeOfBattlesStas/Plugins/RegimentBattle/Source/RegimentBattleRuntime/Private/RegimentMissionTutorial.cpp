@@ -1034,8 +1034,12 @@ void FRegimentTutorialProgress::UpdateTactical(battle::World& World)
             Front->player_revision->tick < StepStarted || !Front->front || Front->front->defend != bDefense ||
             Front->front->withdraw || Front->front_assignments.size() < 2)
             return;
-        if (!bDefense && (Front->front->arrows.empty() || Front->front->reserve_regiments.empty() ||
-            !Front->front->reserve_area))
+        if (!bDefense && (!Front->front->reserve_area ||
+            std::ranges::none_of(Front->front_assignments, [&](const auto& Assignment)
+            { return Assignment.reserve &&
+                std::ranges::find(Front->front->reserve_regiments, Assignment.regiment) != Front->front->reserve_regiments.end(); }) ||
+            std::ranges::none_of(Front->front_assignments, [](const auto& Assignment)
+            { return !Assignment.reserve && Assignment.advance_goal.has_value(); })))
             return;
 
         Step = EStep::TacticalResult;
@@ -1058,7 +1062,7 @@ void FRegimentTutorialProgress::UpdateTactical(battle::World& World)
             if (battle::Distance(Delivered->intent.objective_position, Point) > .1f ||
                 battle::Distance(Regiment->pose.position, Point) > Front->intent.objective_radius_m)
                 return false;
-            return !bDefense || battle::IsHolding(Regiment->order->type);
+            return (!bDefense && !Assignment.reserve) || battle::IsHolding(Regiment->order->type);
         };
         if (std::ranges::all_of(Front->front_assignments, ExecutedAssignment))
             Finish(World);
