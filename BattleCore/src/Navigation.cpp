@@ -914,11 +914,10 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
     return {Status::NoPath, {}};
 }
 
-PathResult FindSupportRoute(const NavigationService &navigation, const World &world,
-                            const RegimentState &moving, Vec3 goal, RegimentId excluded) {
-    if (HighFlight(moving))
-        return FindFlightRoute(world, moving, goal, std::nullopt);
-    const auto occupied = FormationBlocks(world, moving, {}, excluded);
+namespace {
+PathResult FindGroundSupportRoute(const NavigationService &navigation, const World &world,
+                                  const RegimentState &moving, Vec3 goal,
+                                  std::span<const FormationBlock> occupied) {
     const auto slope = HillConstraint(world, moving);
     const auto footprint = Footprint(moving);
     PathRequest request{moving.pose, goal, footprint, std::nullopt, occupied,
@@ -958,6 +957,24 @@ PathResult FindSupportRoute(const NavigationService &navigation, const World &wo
         from = waypoint;
     }
     return route;
+}
+} // namespace
+
+PathResult FindSupportRoute(const NavigationService &navigation, const World &world,
+                            const RegimentState &moving, Vec3 goal, RegimentId excluded) {
+    if (HighFlight(moving))
+        return FindFlightRoute(world, moving, goal, std::nullopt);
+    return FindGroundSupportRoute(navigation, world, moving, goal, FormationBlocks(world, moving, {}, excluded));
+}
+
+bool SupportTerrainUnreachable(const NavigationService &navigation, const World &world,
+                               const RegimentState &moving, Vec3 goal) {
+    // A terrain-matching grid excludes temporary navigation overlays. An intact
+    // siege segment may still open and create a route to the objective.
+    if (HighFlight(moving) || !navigation.MatchesTerrain(world.scenario.obstacles) ||
+        std::ranges::any_of(world.siege_segments, [](const auto &segment) { return segment.remaining_hits; }))
+        return false;
+    return FindGroundSupportRoute(navigation, world, moving, goal, {}).status == Status::NoPath;
 }
 
 namespace {

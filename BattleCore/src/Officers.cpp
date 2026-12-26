@@ -1600,10 +1600,16 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     d.path = FindSupportRoute(nav, w, r, d.point,
                         approach_report && !searching_personal_attack ? resolved.target_regiment : RegimentId{});
                 if (!existing_route && d.path.status != Status::Ok) {
-                    d.path = {Status::Ok, {}};
-                    d.reason = line_fire ? "wait for a clear route to a firing position"
-                               : approach_report ? "wait for a clear route to the reported position"
-                                               : "wait for a clear route to the supporting position";
+                    const bool abandoned_search = searching_personal_attack &&
+                        w.controlled != r.personal_order->officer;
+                    if (abandoned_search && SupportTerrainUnreachable(nav, w, r, d.point)) {
+                        d.reason = "the personal attack position is unreachable";
+                    } else {
+                        d.path = {Status::Ok, {}};
+                        d.reason = line_fire ? "wait for a clear route to a firing position"
+                                   : approach_report ? "wait for a clear route to the reported position"
+                                                   : "wait for a clear route to the supporting position";
+                    }
                 }
             } else if (rallying && !threats.Empty()) {
                 if (!existing_route) {

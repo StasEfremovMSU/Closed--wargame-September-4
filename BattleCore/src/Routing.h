@@ -4,6 +4,7 @@
 
 namespace battle {
 class LocalMelee;
+class NavigationService;
 struct PathRequest;
 inline constexpr float RallySlotArrivalM = .08f;
 class RetreatThreats {
@@ -27,6 +28,7 @@ private:
 };
 
 std::array<Vec3, 8> RetreatDirections(Vec3 preferred);
+bool SupportTerrainUnreachable(const NavigationService &, const World &, const RegimentState &, Vec3 goal);
 bool VacatesMarchLane(const World &, const RegimentState &moving, Pose goal, const RegimentState &other);
 bool CrossingAllyLeavesStation(const World &, const RegimentState &moving, Pose arrival, const RegimentState &other);
 PathRequest IndividualRoutRequest(const World &, const RegimentState &, Vec3 destination,

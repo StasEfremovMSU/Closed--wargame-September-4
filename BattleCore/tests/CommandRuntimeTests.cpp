@@ -899,6 +899,66 @@ TEST_CASE("runtime.positional_personal_attack_finishes_on_the_designated_line") 
     CHECK(Distance(company.pose.position, line) < .75f);
 }
 
+TEST_CASE("runtime.personal_attack_reports_an_unreachable_search_area") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = scenario.rules.adaptive_battle = true;
+    const Vec3 line{-10.f, 7.f, 0.f};
+    bool temporary = false;
+    SUBCASE("the objective lies inside a solid wall") {
+        scenario.obstacles.push_back({-12.f, 5.f, -8.f, 9.f, false});
+    }
+    SUBCASE("the objective is on the other side of a continuous solid wall") {
+        scenario.obstacles.push_back({-35.f, 2.f, 20.f, 4.f, false});
+    }
+    SUBCASE("the objective is temporarily occupied by a friendly regiment") {
+        temporary = true;
+        std::ranges::find(scenario.regiments, RegimentId{3}, &RegimentSpec::id)->pose.position = line;
+        std::ranges::find(scenario.units, UnitId{9}, &UnitSpec::id)->pose.position = line;
+    }
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &company = *FindRegiment(world, {1});
+    if (temporary) {
+        REQUIRE(SubmitOrder(world, {.recipient = {3}, .type = OrderType::HoldLine,
+            .priority = PlayerOrderPriority, .point = line, .player_direct = true}) == Status::Ok);
+    }
+    Command attack;
+    attack.kind = CommandKind::IssueOrder;
+    attack.unit = {1};
+    attack.order = {.issuer = {1}, .recipient = company.id, .type = OrderType::Attack,
+                    .priority = PlayerOrderPriority, .point = line};
+    const CommandEnvelope input[]{
+        {0, 1, {.kind = CommandKind::AcquireControl, .unit = {1}}},
+        {0, 2, attack},
+        {1, 3, {.kind = CommandKind::AcquireControl, .unit = {2}}}
+    };
+    const GridNavigationService nav(scenario.obstacles, .5f, 90, 90, {-30.f, -20.f, 0.f});
+    REQUIRE(Step(world, input, {}, nav));
+    for (unsigned tick = 0; tick < 25; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+
+    REQUIRE(company.personal_order);
+    if (temporary) {
+        CHECK(HasPersonalOrder(company));
+        CHECK(company.route.empty());
+        const Vec3 clear{-24.f, 0.f, 0.f};
+        FindRegiment(world, {3})->pose.position = clear;
+        FindUnit(world, {9})->pose.position = clear;
+        for (unsigned tick = 0; tick < 240 && HasPersonalOrder(company); ++tick)
+            REQUIRE(Step(world, {}, {}, nav));
+        CHECK(company.personal_order->end == PersonalOrderEnd::Completed);
+        CHECK(Distance(company.pose.position, line) < .75f);
+    } else {
+        CHECK(company.personal_order->end == PersonalOrderEnd::Unreachable);
+        CHECK(std::ranges::any_of(world.command_state->communications.messages, [](const auto &message) {
+            const auto *report = std::get_if<c::SituationReport>(&message.payload);
+            return report && report->sender == c::NodeId{4} && report->recipient == c::NodeId{3} &&
+                report->kind == c::ReportKind::NeedSupport && !report->about_task;
+        }));
+    }
+}
+
 TEST_CASE("runtime.courier_route_and_death_are_checked") {
     auto made = CreateWorld(CommandDuel(false), 44);
     REQUIRE(made.status == Status::Ok);
