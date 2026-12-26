@@ -795,7 +795,7 @@ TEST_CASE("runtime.tactical_station_switch_survives_save_between_reconsideration
     REQUIRE(leaf.memory.active_task == *first.value);
     const auto march = own->order->id;
 
-    station.intent.objective_position = station.intent.objective_position + Vec3{0.f, 7.f, 0.f};
+    station.intent.objective_position = station.intent.objective_position + Vec3{6.f, 2.f, 0.f};
     const auto moved = c::SubmitTask(world, station);
     REQUIRE(moved.value);
     REQUIRE(Step(world, {}, {}, nav));

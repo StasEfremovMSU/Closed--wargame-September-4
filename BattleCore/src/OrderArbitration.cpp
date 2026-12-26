@@ -14,14 +14,35 @@ bool SameCommandAuthority(const CommandTask &a, const CommandTask &b) {
         a.addressed_regiment == b.addressed_regiment;
 }
 
-bool EquivalentObjective(const CommandTask &a, const CommandTask &b) {
+bool SameDelegation(const CommandTask &a, const CommandTask &b) {
     return SameCommandAuthority(a, b) && a.action == b.action &&
         a.intent.target_command == b.intent.target_command &&
         a.intent.target_regiment == b.intent.target_regiment &&
         a.intent.objective_radius_m == b.intent.objective_radius_m &&
         a.intent.flank_waypoint == b.intent.flank_waypoint &&
         a.formation_columns == b.formation_columns && a.formation_spacing_m == b.formation_spacing_m &&
-        Distance(a.intent.objective_position, b.intent.objective_position) <= 1.f;
+        a.front == b.front && a.front_assignments == b.front_assignments;
+}
+
+bool EquivalentObjective(const CommandTask &a, const CommandTask &b) {
+    return SameDelegation(a, b) && Distance(a.intent.objective_position, b.intent.objective_position) <= 1.f;
+}
+
+bool StartsPlannedAdvance(const CommandTask &active, const CommandTask &proposed) {
+    if (proposed.action != TaskKind::Defend || proposed.front_assignments.size() != 1)
+        return false;
+    const auto &slot = proposed.front_assignments.front();
+    return !slot.reserve && active.intent.objective_position == slot.post.position && slot.advance_goal &&
+        proposed.intent.objective_position == *slot.advance_goal;
+}
+
+bool ImprovesStationApproach(Vec3 position, const CommandTask &active, const CommandTask &proposed) {
+    const auto current = active.intent.objective_position - position;
+    const auto next = proposed.intent.objective_position - position;
+    const auto turn = std::abs(std::remainder(std::atan2(next.y, next.x) - std::atan2(current.y, current.x), 2 * Pi));
+    // Measure the cost of abandoning a useful approach in metres of remaining march.
+    const float switch_cost = 1.f + 2.f * (turn / Pi);
+    return Length(next) + switch_cost < Length(current);
 }
 
 float Opportunity(const OwnForceSummary &own, const KnownContact &enemy) {
@@ -43,10 +64,11 @@ const CommandTask *ArbitrateRegimentAssignment(const BrainContext &c, Prepared &
     const auto *candidate = p.task;
     const auto pending = p.memory.pending_assignment;
     p.memory.pending_assignment = {};
+    // Authority, formation, front role and authored stages are directives from the issuer.
     if (!candidate || !incumbent || candidate == incumbent || !c.node->commander || c.situation->own.panic ||
-        !SameCommandAuthority(*incumbent, *candidate))
+        !SameDelegation(*incumbent, *candidate) || StartsPlannedAdvance(*incumbent, *candidate))
         return candidate;
-    if (EquivalentObjective(*incumbent, *candidate))
+    if (!ImprovesStationApproach(c.situation->own.pose.position, *incumbent, *candidate))
         return incumbent;
     const auto previous = std::ranges::find(c.orders, pending, &CommandTask::id);
     const bool repeated = pending && (pending == candidate->id ||

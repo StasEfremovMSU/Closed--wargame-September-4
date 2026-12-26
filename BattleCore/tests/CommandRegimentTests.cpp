@@ -360,14 +360,76 @@ TEST_CASE("regiment_fsm.generated_station_change_requires_two_consistent_decisio
     replacement.intent.objective_position = own + Vec3{10.f, 5.f, 0.f};
     f.tasks.push_back(replacement);
     CHECK(f.Think(30).source_task == c::TaskId{1});
-    CHECK(f.Think(40).source_task == c::TaskId{3});
+    CHECK(f.Think(40).source_task == c::TaskId{1});
+
+    replacement.id = {4};
+    replacement.intent.objective_position = own + Vec3{9.5f, 1.3f, 0.f};
+    f.tasks.push_back(replacement);
+    CHECK(f.Think(50).source_task == c::TaskId{1});
+    CHECK(f.Think(60).source_task == c::TaskId{1});
+
+    replacement.id = {5};
+    replacement.intent.objective_position = own + Vec3{6.f, 1.f, 0.f};
+    f.tasks.push_back(replacement);
+    CHECK(f.Think(70).source_task == c::TaskId{1});
+    f.situation.own.pose.position = own + Vec3{7.9f, 0.f, 0.f};
+    CHECK(f.Think(80).source_task == c::TaskId{1});
+    f.situation.own.pose.position = own;
+    CHECK(f.Think(90).source_task == c::TaskId{1});
+    CHECK(f.Think(100).source_task == c::TaskId{5});
 
     auto explicit_order = replacement;
-    explicit_order.id = {4};
+    explicit_order.id = {6};
     explicit_order.priority = PlayerOrderPriority;
     explicit_order.intent.objective_position = own + Vec3{5.f, -5.f, 0.f};
     f.tasks.push_back(explicit_order);
-    CHECK(f.Think(41).source_task == c::TaskId{4});
+    CHECK(f.Think(101).source_task == c::TaskId{6});
+}
+
+TEST_CASE("regiment_fsm.front_assignment_honors_facing_and_relief_at_the_same_post") {
+    BrainFixture f;
+    f.world.scenario.rules.tactical_command = true;
+    const auto own = f.situation.own.pose.position;
+    auto &first = f.tasks.front();
+    first.parent_task = {20};
+    first.action = c::TaskKind::Defend;
+    first.intent.objective_position = own + Vec3{5.f, 0.f, 0.f};
+    first.front_assignments.push_back({.regiment = {1}, .post = {first.intent.objective_position, 0.f}});
+    REQUIRE(f.Think().source_task == c::TaskId{1});
+
+    auto turned = first;
+    turned.id = {2};
+    turned.front_assignments.front().post.yaw = Pi / 2.f;
+    f.tasks.push_back(turned);
+    CHECK(f.Think(10).source_task == c::TaskId{2});
+
+    auto relief = turned;
+    relief.id = {3};
+    relief.front_assignments.front().relieves = {3};
+    f.tasks.push_back(relief);
+    CHECK(f.Think(20).source_task == c::TaskId{3});
+}
+
+TEST_CASE("regiment_fsm.front_assignment_executes_the_authorized_advance") {
+    BrainFixture f;
+    f.world.scenario.rules.tactical_command = true;
+    const auto own = f.situation.own.pose.position;
+    auto &first = f.tasks.front();
+    first.parent_task = {20};
+    first.action = c::TaskKind::Defend;
+    first.intent.objective_position = own;
+    first.front_assignments.push_back({.regiment = {1}, .post = {own, 0.f},
+                                       .advance_goal = own + Vec3{8.f, 0.f, 0.f}});
+    REQUIRE(f.Think().execution_order->type == OrderType::Hold);
+
+    auto advance = first;
+    advance.id = {2};
+    advance.intent.objective_position = *advance.front_assignments.front().advance_goal;
+    f.tasks.push_back(advance);
+    const auto order = f.Think(10);
+    CHECK(order.source_task == c::TaskId{2});
+    CHECK(order.execution_order->type == OrderType::MoveTo);
+    CHECK(order.execution_order->point == advance.intent.objective_position);
 }
 
 TEST_CASE("regiment_fsm.approaches_a_new_group_attack_assignment_until_contact") {
