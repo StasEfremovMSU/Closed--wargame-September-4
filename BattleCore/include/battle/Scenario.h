@@ -176,6 +176,7 @@ struct Rules {
     std::optional<int32_t> manual_power_ring_team;
     std::optional<int32_t> stationary_death_ring_team;
     HeroEra hero_era{};
+    bool tactical_command{};
 };
 struct ScenarioObjective {
     bool operator==(const ScenarioObjective &) const = default;

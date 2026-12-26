@@ -29,7 +29,7 @@ struct CommandState {
 
 bool ValidTaskRequest(const CommandTask &);
 StubResult<bool> InitializeCommand(World &);
-StubResult<TaskId> SubmitTask(World &, CommandTask);
+StubResult<TaskId> SubmitTask(World &, CommandTask, std::optional<IssueRevision> input_revision = {});
 bool CanOrderScopedAttack(const World &, UnitId);
 std::vector<Command> PlanStaffOrders(const World &, UnitId, StaffDirective, RegimentId selected,
                                      std::optional<Vec3> point, RegimentId enemy,

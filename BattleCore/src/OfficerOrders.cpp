@@ -387,7 +387,8 @@ std::string_view OfficerOrderRejectionReason(OfficerOrderStatus status) {
     return {};
 }
 
-void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService &navigation) {
+void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService &navigation,
+                       std::optional<command::IssueRevision> revision) {
     const auto signal = AssessLocalSignal(w, packet.unit, packet.regiment);
     auto *r = FindRegiment(w, packet.regiment);
     const auto action = packet.officer_order;
@@ -414,6 +415,8 @@ void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService 
         }
         r->follow_position = RegimentFollowPosition::BehindOfficer;
         state.started_follow = true;
+        if (revision)
+            StartPersonalFollow(w, *r, packet.unit, *revision);
     }
     if (IsMovement(action)) {
         const auto record = std::ranges::find(w.officers, packet.unit, &OfficerSpec::unit);
@@ -425,6 +428,7 @@ void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService 
         order.created_tick = order.delivery_tick = w.tick;
         order.expiry_tick = state.active_until;
         order.player_direct = true;
+        order.player_revision = revision;
         order.facing = r->pose.yaw;
         if (action == Action::Advance) {
             order.point = AdvanceGoal(w, *r)->position;
@@ -500,6 +504,14 @@ void UpdateOfficerOrders(World &w) {
             std::ranges::none_of(w.pending_orders, [&](const Order &order) { return order.id == state.movement_order; });
         const bool movement_failed = owned && (owned->status == OrderStatus::Failed ||
             owned->status == OrderStatus::Cancelled || (rallied && r.panic && owned->type != OrderType::Rally));
+        if (w.scenario.rules.tactical_command && state.movement_order &&
+            !IssuerAvailable(w, state.issuer, r) &&
+            ((owned && owned->player_revision) || std::ranges::any_of(w.pending_orders, [&](const Order &order) {
+                return order.id == state.movement_order && order.player_revision.has_value();
+            }))) {
+            ClearActiveState(state);
+            continue;
+        }
         if (state.active_until <= w.tick || (r.panic && (!rallied || r.cannot_rally)) ||
             !IssuerAvailable(w, state.issuer, r) || !SuitableRegiment(w, r, state.issuer) ||
             (rallied && !StandardAvailable(w, r, state.standard)) || movement_replaced || movement_failed ||

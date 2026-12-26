@@ -1,5 +1,6 @@
 #pragma once
 #include "Perception.h"
+#include <compare>
 #include <variant>
 
 namespace battle::command {
@@ -47,6 +48,12 @@ struct AuthorityLimits {
     std::optional<float> pursuit_limit_m, acceptable_loss_fraction;
 };
 
+struct IssueRevision {
+    Tick tick{};
+    uint64_t sequence{};
+    auto operator<=>(const IssueRevision &) const = default;
+};
+
 struct CommandTask {
     bool operator==(const CommandTask &) const = default;
     TaskId id{}, parent_task{};
@@ -66,6 +73,9 @@ struct CommandTask {
     // Scoped player dispatches replace only direct orders submitted before this cutoff.
     std::optional<uint64_t> supersede_player_orders_through;
     StaffDirective staff_directive{};
+    // The issuing input is shared by the dispatch, its retries and descendants.
+    std::optional<IssueRevision> player_revision;
+    RegimentId addressed_regiment{};
 };
 
 enum class ReportKind : uint8_t {

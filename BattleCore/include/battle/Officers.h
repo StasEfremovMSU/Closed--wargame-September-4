@@ -38,6 +38,7 @@ struct RegimentStaffEffects {
 RegimentStaffEffects GetStaffEffects(const World &, const RegimentState &);
 OfficerId Commander(const World &, RegimentId);
 Perception Observe(const World &, OfficerId, const SpatialIndex &);
+Perception ObserveRegiment(const World &, const RegimentState &);
 Decision Evaluate(const Perception &, const OfficerTraits &, const Order *);
 void ApplyDecision(World &, OfficerId, const Decision &);
 void UpdateOfficers(World &, const NavigationService &);

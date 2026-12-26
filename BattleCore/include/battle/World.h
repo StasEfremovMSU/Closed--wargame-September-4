@@ -194,6 +194,7 @@ struct RegimentState : RegimentSpec {
     bool manual_flight_control{};
     OfficerOrderState officer_order{};
     HeroSupport hero{};
+    std::optional<PersonalOrder> personal_order;
 };
 struct SmokeCloud {
     Vec3 center{};

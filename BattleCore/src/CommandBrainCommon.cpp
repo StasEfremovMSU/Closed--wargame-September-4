@@ -17,13 +17,20 @@ std::optional<Tick> TaskExpiry(const CommandTask &t, Tick received) {
     auto end = t.expiry_tick;
     if (t.duration_ticks) {
         auto finish =
-            Later(t.duration_origin == DurationOrigin::Created ? t.created_tick
+            Later(t.duration_origin == DurationOrigin::Created ?
+                      (t.player_revision ? t.player_revision->tick : t.created_tick)
                                                                : t.received_tick.value_or(received),
                   *t.duration_ticks);
         if (!end || finish < *end)
             end = finish;
     }
     return end;
+}
+bool NewerAssignment(const CommandTask &a, const CommandTask &b) {
+    if (a.player_revision && b.player_revision)
+        return *a.player_revision > *b.player_revision;
+    return std::tuple(a.player_revision.value_or(IssueRevision{a.created_tick, 0}), a.id) >
+           std::tuple(b.player_revision.value_or(IssueRevision{b.created_tick, 0}), b.id);
 }
 bool ValidTask(const CommandTask &t) {
     if (!t.id || t.id.value == UINT64_MAX || !t.recipient ||
@@ -112,8 +119,8 @@ StubResult<Prepared> Prepare(const BrainContext &c, Level level) {
         }
         if (t.not_before_tick && *t.not_before_tick > c.tick)
             continue;
-        if (!p.task || std::tuple(t.priority, t.created_tick, t.id) >
-                           std::tuple(p.task->priority, p.task->created_tick, p.task->id))
+        if (!p.task || t.priority > p.task->priority ||
+            (t.priority == p.task->priority && NewerAssignment(t, *p.task)))
             p.task = &t;
     }
     p.new_task = p.task && p.task->id != p.memory.active_task;
@@ -514,6 +521,9 @@ CommandTask ChildTask(const BrainContext &c, const Prepared &p, const CommandNod
         t.expiry_tick = TaskExpiry(*p.task, p.memory.task_started_tick);
         t.formation_columns = p.task->formation_columns;
         t.formation_spacing_m = p.task->formation_spacing_m;
+        t.player_revision = p.task->player_revision;
+        if (child.regiment && child.regiment == p.task->addressed_regiment)
+            t.addressed_regiment = p.task->addressed_regiment;
     }
     return t;
 }

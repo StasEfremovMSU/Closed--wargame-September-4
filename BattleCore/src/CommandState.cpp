@@ -56,7 +56,11 @@ bool ValidTask(const CommandTask &t, const CommandHierarchy &h, const World &w, 
         !ValidTaskRequest(t) || t.created_tick > now ||
         (t.received_tick && *t.received_tick > now) ||
         (t.parent_task && t.parent_task.value == t.id.value) ||
-        (t.intent.target_command && !FindNode(h, t.intent.target_command)))
+        (t.intent.target_command && !FindNode(h, t.intent.target_command)) ||
+        (t.addressed_regiment && (!t.player_revision || t.staff_directive == StaffDirective::None)) ||
+        (t.player_revision && (!w.scenario.rules.tactical_command || !t.player_revision->sequence ||
+            t.player_revision->tick > t.created_tick ||
+            !std::ranges::binary_search(w.accepted_sequences, t.player_revision->sequence))))
         return false;
     return detail::ValidTaskTarget(w, *recipient, t);
 }
@@ -166,6 +170,15 @@ struct Hash {
         if (v.staff_directive != StaffDirective::None) {
             text("staff directive");
             n(unsigned(v.staff_directive));
+        }
+        if (v.player_revision) {
+            text("player issue revision");
+            n(v.player_revision->tick);
+            n(v.player_revision->sequence);
+        }
+        if (v.addressed_regiment) {
+            text("explicit staff recipient");
+            id(v.addressed_regiment);
         }
     }
     void report(const SituationReport &v) {

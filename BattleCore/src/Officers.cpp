@@ -231,6 +231,8 @@ void PlanIndividualRout(World &world, const NavigationService &navigation, Regim
         FindUnit(world, id)->rout_waypoint = 0;
 }
 
+} // namespace
+
 Perception ObserveRegiment(const World &w, const RegimentState &r) {
     Perception p;
     p.regiment = r.id;
@@ -283,6 +285,7 @@ Perception ObserveRegiment(const World &w, const RegimentState &r) {
     return p;
 }
 
+namespace {
 Vec3 AttackPosition(Vec3 from, Vec3 target, float range) {
     const auto delta = target - from;
     const float distance = Length(delta);
@@ -752,6 +755,22 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         auto *r = FindRegiment(w, o.recipient);
         if (!r)
             continue;
+        if (w.scenario.rules.tactical_command) {
+            const auto &personal = r->personal_order;
+            if (o.player_revision && personal &&
+                (*o.player_revision < personal->revision ||
+                 (*o.player_revision == personal->revision &&
+                  (personal->completion != PersonalCompletion::Follow || personal->order != o.id ||
+                   personal->end != PersonalOrderEnd::None))))
+                continue;
+            if (!o.player_revision && HasPersonalOrder(*r))
+                continue;
+            if (o.player_revision && HasPersonalOrder(*r) && InUnsafeOrderTransition(w, *r)) {
+                o.delivery_tick = w.tick + 1;
+                w.pending_orders.push_back(o);
+                continue;
+            }
+        }
         if (o.expiry_tick && o.expiry_tick <= w.tick) {
             Emit(w, EventKind::CommandRejected, r->id, "order expired before delivery");
             continue;
@@ -767,7 +786,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             w.tick < voice.active_until && o.priority < PlayerOrderPriority && !o.player_direct;
         if (voice_movement_has_priority ||
             (r->order && !AttachedInfantry(*r) && (r->order->status == OrderStatus::Active || standing_fire_order) &&
-             r->order->priority > o.priority)) {
+             r->order->priority > o.priority && !(o.player_revision && r->order->player_direct))) {
             Emit(w, EventKind::CommandRejected, r->id, "lower priority order rejected");
             continue;
         }
@@ -818,6 +837,18 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         o.status = OrderStatus::Active;
         if (w.scenario.rules.regiment_tactics && o.type == OrderType::Withdraw)
             o.point = r->rally_point;
+        if (o.player_revision && w.scenario.rules.tactical_command &&
+            (!r->personal_order || r->personal_order->revision != *o.player_revision)) {
+            const auto issuer = std::ranges::find(w.officers, o.issuer, &OfficerSpec::id);
+            if (issuer != w.officers.end()) {
+                const auto completion = IsHolding(o.type) ? PersonalCompletion::Hold :
+                    IsAttacking(o.type) ? PersonalCompletion::Attack : PersonalCompletion::Arrive;
+                r->personal_order = PersonalOrder{*o.player_revision, issuer->unit, o.id, completion,
+                                                  PersonalOrderEnd::None, o.point};
+                if (r->following_officer)
+                    ClearRegimentFollowing(w, r->following_officer);
+            }
+        }
         r->order = o;
         if (UpdateFortressTransit(w, *r, &nav))
             r->order->maneuver_group = 0;

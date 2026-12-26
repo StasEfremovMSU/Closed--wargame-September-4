@@ -128,16 +128,16 @@ Result<bool> SaveSnapshot(const std::filesystem::path &p, const Snapshot &s) {
     auto r = Restore(s);
     if (!r)
         return {r.status, false, r.diagnostics};
-    return Write(p, Json(Snapshot{3, std::move(r.value)}));
+    const uint32_t version = r.value.scenario.rules.tactical_command ? 4 : 3;
+    return Write(p, Json(Snapshot{version, std::move(r.value)}));
 }
 Result<Snapshot> LoadSnapshot(const std::filesystem::path &p) {
     try {
         auto j = Read(p);
         Keys(j, {"schema_version", "state"});
         const auto version = j.at("schema_version").get<uint32_t>();
-        if (version != 2 && version != 3)
-            throw std::invalid_argument(
-                "unsupported snapshot version; this build requires version 3");
+        if (version < 2 || version > 4)
+            throw std::invalid_argument("unsupported snapshot version");
         const auto &w = j.at("state");
         if (version == 2)
             Keys(w, {"tick", "seed", "next_event_id", "next_order_id", "last_launch_id", "scenario",
@@ -180,7 +180,7 @@ Result<Snapshot> LoadSnapshot(const std::filesystem::path &p) {
         if (!r)
             return {r.status, {}, r.diagnostics};
         s.state = std::move(r.value);
-        s.schema_version = 3;
+        s.schema_version = s.state.scenario.rules.tactical_command ? 4 : 3;
         return {Status::Ok, std::move(s), {}};
     } catch (const std::exception &e) {
         return {Status::InvalidInput, {}, {{p.string(), 0, e.what()}}};

@@ -17,14 +17,16 @@
 #include <tuple>
 namespace battle {
 Snapshot Capture(const World &w) {
-    return {3, w};
+    return {w.scenario.rules.tactical_command ? 4u : 3u, w};
 }
 Result<World> Restore(const Snapshot &s) {
     auto bad = [](std::string message) {
         return Result<World>{Status::InvalidInput, {}, {{"snapshot", 0, std::move(message)}}};
     };
-    if (s.schema_version != 2 && s.schema_version != 3)
+    if (s.schema_version < 2 || s.schema_version > 4)
         return bad("unsupported snapshot version");
+    if (s.state.scenario.rules.tactical_command != (s.schema_version == 4))
+        return bad("snapshot version does not match the tactical command rules");
     if (s.schema_version == 2 &&
         (s.state.command_state || s.state.scenario.command_setup ||
          std::any_of(s.state.commands.begin(), s.state.commands.end(), [](const auto &e) {
@@ -41,6 +43,18 @@ Result<World> Restore(const Snapshot &s) {
         return {valid.status, {}, valid.diagnostics};
     World w = s.state;
     w.scenario = std::move(valid.value);
+    const auto valid_revision = [&](command::IssueRevision revision) {
+        return w.scenario.rules.tactical_command && revision.sequence && revision.tick <= w.tick &&
+            std::ranges::binary_search(w.accepted_sequences, revision.sequence);
+    };
+    const auto valid_player_order = [&](const Order &order) {
+        return !order.player_revision || (order.player_direct && valid_revision(*order.player_revision) &&
+            std::ranges::find(w.officers, order.issuer, &OfficerSpec::id) != w.officers.end());
+    };
+    if (w.scenario.command_setup && std::ranges::any_of(w.scenario.command_setup->missions, [](const auto &task) {
+            return task.player_revision.has_value() || bool(task.addressed_regiment);
+        }))
+        return bad("initial mission contains player authority");
     if (w.siege_segments.size() != w.scenario.siege_segments.size())
         return bad("siege segment state does not match the scenario");
     for (size_t i = 0; i < w.siege_segments.size(); ++i) {
@@ -393,6 +407,15 @@ Result<World> Restore(const Snapshot &s) {
     std::set<uint64_t> members;
     const auto normalized = [](float value) { return value >= 0.f && value <= 1.f; };
     for (const auto &r : w.regiments) {
+        if (r.personal_order) {
+            const auto &p = *r.personal_order;
+            if (!valid_revision(p.revision) || !p.officer || !FindUnit(w, p.officer) ||
+                std::ranges::find(w.officers, p.officer, &OfficerSpec::unit) == w.officers.end() ||
+                p.completion > PersonalCompletion::Hold || p.end > PersonalOrderEnd::Dispersed ||
+                !Finite(p.objective) || p.order.value >= w.next_order_id ||
+                (!p.order && p.completion != PersonalCompletion::Follow))
+                return bad("invalid personal order state");
+        }
         if (r.initial_count < r.units.size() || r.waypoint > r.route.size() ||
             r.flight_altitude > FlightAltitude::High ||
             (!r.flight_capable && (r.flight_altitude != FlightAltitude::Ground || r.manual_flight_control)) ||
@@ -504,7 +527,7 @@ Result<World> Restore(const Snapshot &s) {
                 return bad("duplicate or missing live membership");
         }
         if (r.order &&
-            (r.order->recipient != r.id || !ValidOrderShape(*r.order) ||
+            (r.order->recipient != r.id || !ValidOrderShape(*r.order) || !valid_player_order(*r.order) ||
              uint8_t(r.order->status) > uint8_t(OrderStatus::Cancelled)))
             return bad("invalid current order");
         if (!ValidateOfficerOrderState(w, r))
@@ -603,8 +626,13 @@ Result<World> Restore(const Snapshot &s) {
             !ValidOrderShape(e.command.order))
             return bad("invalid queued command");
         if (e.command.kind == CommandKind::IssueCommandTask &&
-            (!w.command_state || !command::ValidTaskRequest(e.command.command_task)))
+            (!w.command_state || !command::ValidTaskRequest(e.command.command_task) ||
+             (e.command.command_task.player_revision &&
+                !valid_revision(*e.command.command_task.player_revision)) ||
+             (e.command.command_task.addressed_regiment && !w.scenario.rules.tactical_command)))
             return bad("invalid queued command task");
+        if (e.command.order.player_revision)
+            return bad("queued order contains an assigned player revision");
         if (e.command.kind == CommandKind::MoveControlledUnit ||
             e.command.kind == CommandKind::FaceControlledUnit ||
             e.command.kind == CommandKind::JumpControlledUnit ||
@@ -622,7 +650,7 @@ Result<World> Restore(const Snapshot &s) {
             return bad("conflicting movement queue");
     for (auto &o : w.pending_orders)
         if (!o.id || !FindRegiment(w, o.recipient) || o.id.value >= w.next_order_id ||
-            !ValidOrderShape(o) || uint8_t(o.status) > uint8_t(OrderStatus::Cancelled))
+            !ValidOrderShape(o) || !valid_player_order(o) || uint8_t(o.status) > uint8_t(OrderStatus::Cancelled))
             return bad("invalid pending order");
     if (w.scenario.command_setup.has_value() != w.command_state.has_value())
         return bad("command runtime is missing or has no scenario setup");
@@ -728,6 +756,11 @@ struct Hash {
         if (o.maneuver_group) {
             text("formation translation");
             n(o.maneuver_group);
+        }
+        if (o.player_revision) {
+            text("personal order revision");
+            n(o.player_revision->tick);
+            n(o.player_revision->sequence);
         }
     }
     void cmd(const CommandEnvelope &e) {
@@ -1110,6 +1143,17 @@ uint64_t StateHash(const World &w) {
         h.n(r.order.has_value());
         if (r.order)
             h.order(*r.order);
+        if (r.personal_order) {
+            const auto &p = *r.personal_order;
+            h.text("personal order lifecycle");
+            h.n(p.revision.tick);
+            h.n(p.revision.sequence);
+            h.n(p.officer.value);
+            h.n(p.order.value);
+            h.n(uint8_t(p.completion));
+            h.n(uint8_t(p.end));
+            h.vec(p.objective);
+        }
         if (const auto &hero = r.hero; hero != HeroSupport{}) {
             h.text("hero support");
             h.n(hero.push_until);
@@ -1399,6 +1443,8 @@ uint64_t StateHash(const World &w) {
     }
     if (rules.meeting_engagement)
         h.text("meeting_engagement");
+    if (rules.tactical_command)
+        h.text("tactical_command");
     if (!w.scenario.skirmisher_cover.empty()) {
         h.text("skirmisher scenery");
         h.n(w.scenario.skirmisher_cover.size());

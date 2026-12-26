@@ -303,9 +303,12 @@ inline void to_json(nlohmann::json &j, const Rules &r) {
         j["hero_era"] = r.hero_era;
     if (r.stationary_death_ring_team)
         j["stationary_death_ring_team"] = *r.stationary_death_ring_team;
+    if (r.tactical_command)
+        j["tactical_command"] = true;
 }
 inline void from_json(const nlohmann::json &j, Rules &r) {
     const Rules defaults;
+    r.tactical_command = j.value("tactical_command", defaults.tactical_command);
     r.hero_era = HeroEra(ReadJsonUnsigned(j.value("hero_era", nlohmann::json(0)),
                                           uint8_t(HeroEra::Magic), "invalid hero era"));
     r.magic_cycle_seconds = defaults.magic_cycle_seconds;
@@ -462,6 +465,8 @@ inline void to_json(nlohmann::json &j, const Order &o) {
         j["move_columns"] = *o.move_columns;
     if (o.maneuver_group)
         j["maneuver_group"] = o.maneuver_group;
+    if (o.player_revision)
+        j["player_revision"] = *o.player_revision;
 }
 inline void from_json(const nlohmann::json &j, Order &o) {
     const Order defaults;
@@ -478,6 +483,7 @@ inline void from_json(const nlohmann::json &j, Order &o) {
     o.expiry_tick = j.value("expiry_tick", defaults.expiry_tick);
     o.status = j.value("status", defaults.status);
     o.player_direct = j.value("player_direct", defaults.player_direct);
+    o.player_revision = j.value("player_revision", defaults.player_revision);
     o.pace = defaults.pace;
     o.facing.reset();
     o.move_columns.reset();
@@ -900,6 +906,20 @@ inline void from_json(const nlohmann::json &j, OfficerOrderState &state) {
     for (size_t i = 0; i < state.ready_ticks.size(); ++i)
         state.ready_ticks[i] = tick(ready[i]);
 }
+inline void to_json(nlohmann::json &j, const PersonalOrder &p) {
+    j = {{"revision", p.revision}, {"officer", p.officer}, {"order", p.order},
+         {"completion", uint8_t(p.completion)}, {"end", uint8_t(p.end)}, {"objective", p.objective}};
+}
+inline void from_json(const nlohmann::json &j, PersonalOrder &p) {
+    p.revision = j.at("revision").get<command::IssueRevision>();
+    p.officer = j.at("officer").get<UnitId>();
+    p.order = j.at("order").get<OrderId>();
+    p.completion = PersonalCompletion(ReadJsonUnsigned(j.at("completion"), uint8_t(PersonalCompletion::Hold),
+                                                       "invalid personal order completion"));
+    p.end = PersonalOrderEnd(ReadJsonUnsigned(j.at("end"), uint8_t(PersonalOrderEnd::Dispersed),
+                                              "invalid personal order end"));
+    p.objective = j.at("objective").get<Vec3>();
+}
 inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j = static_cast<const RegimentSpec &>(r);
     if (r.flight_altitude != FlightAltitude::Ground)
@@ -1033,6 +1053,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["rout_to_rally"] = r.rout_to_rally;
         j["rout_progress_tick"] = r.rout_progress_tick;
     }
+    if (r.personal_order)
+        j["personal_order"] = *r.personal_order;
 }
 inline void from_json(const nlohmann::json &j, RegimentState &r) {
     static_cast<RegimentSpec &>(r) = j.get<RegimentSpec>();
@@ -1043,6 +1065,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.manual_flight_control = j.value("manual_flight_control", false);
     r.hero = j.value("hero", HeroSupport{});
     r.officer_order = j.value("officer_order", OfficerOrderState{});
+    r.personal_order = j.value("personal_order", std::optional<PersonalOrder>{});
     r.artillery_supply.reset();
     if (const auto cart = j.find("artillery_supply"); cart != j.end())
         r.artillery_supply = cart->get<ArtillerySupply>();

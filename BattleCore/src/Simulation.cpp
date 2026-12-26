@@ -307,7 +307,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
         if (seen(e.sequence))
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
-            !ValidOrderShape(e.command.order) || e.tick < w.tick ||
+            !ValidOrderShape(e.command.order) || e.command.order.player_revision || e.tick < w.tick ||
             uint8_t(e.command.kind) > uint8_t(CommandKind::PickUpStandard) ||
             !ValidPersonalCombatCommand(e.command) || !ValidOfficerOrderCommand(e.command) ||
             !ValidStandardPickupCommand(e.command) ||
@@ -365,8 +365,10 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
         }
         Status status = Status::NotFound;
         const auto &packet = e.command;
+        const auto revision = w.scenario.rules.tactical_command
+            ? std::optional(command::IssueRevision{e.tick, e.sequence}) : std::nullopt;
         if (packet.kind == CommandKind::OfficerOrder) {
-            ApplyOfficerOrder(w, packet, nav);
+            ApplyOfficerOrder(w, packet, nav, revision);
             continue;
         }
         const bool regiment_instruction = packet.kind == CommandKind::ReformRegiment ||
@@ -383,6 +385,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                 (packet.unit || order.priority == PlayerOrderPriority || order.player_direct);
             UnitId source = packet.unit;
             order.player_direct = false;
+            order.player_revision.reset();
             if (personal || (order.priority == PlayerOrderPriority && w.controlled)) {
                 const auto issuer = std::ranges::find(w.officers, order.issuer, &OfficerSpec::id);
                 if (personal) {
@@ -400,6 +403,8 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
             const auto *recipient_regiment = FindRegiment(w,order.recipient);
             const auto issuer_spec = std::ranges::find(w.officers,order.issuer,&OfficerSpec::id);
             const auto *issuer_unit = issuer_spec == w.officers.end() ? nullptr : FindUnit(w,issuer_spec->unit);
+            if (order.player_direct)
+                order.player_revision = revision;
             if (recipient_regiment && (MagicModifiers(w,recipient_regiment->id).flags & 512) &&
                 (!issuer_unit || issuer_unit->regiment != recipient_regiment->id))
                 status = Status::Conflict;
@@ -463,7 +468,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
             }
             status = Status::Ok;
         } else if (e.command.kind == CommandKind::IssueCommandTask) {
-            auto submitted = command::SubmitTask(w, e.command.command_task);
+            auto submitted = command::SubmitTask(w, e.command.command_task, revision);
             status =
                 submitted.status == command::StubStatus::Ready ? Status::Ok : Status::InvalidInput;
         } else if (e.command.kind == CommandKind::FireFieldGun) {
@@ -591,6 +596,13 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                     r->following_officer == packet.unit)
                     r->officer_order.started_follow = false;
                 CancelOfficerOrder(w, *r);
+                if (revision && packet.kind == CommandKind::SetRegimentFollowing &&
+                    packet.follow_enabled && r->following_officer == packet.unit)
+                    StartPersonalFollow(w, *r, packet.unit, *revision);
+                else if (revision && (packet.kind == CommandKind::ResumeRegimentInitiative ||
+                    (packet.kind == CommandKind::SetRegimentFollowing && !packet.follow_enabled &&
+                     HasPersonalOrder(*r) && r->personal_order->officer == packet.unit)))
+                    EndPersonalOrder(w, *r, PersonalOrderEnd::Replaced);
             }
         }
         if (status != Status::Ok)

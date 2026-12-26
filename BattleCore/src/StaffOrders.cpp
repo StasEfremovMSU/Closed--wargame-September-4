@@ -174,6 +174,11 @@ bool StaffTaskAddress(const CommandHierarchy &hierarchy, const CommandTask &task
         task.priority != PlayerOrderPriority)
         return false;
     const auto directive = task.staff_directive;
+    if (task.addressed_regiment) {
+        const auto *address = RegimentNode(hierarchy, task.addressed_regiment);
+        if (!address || !UnderCommand(hierarchy, *address, recipient->id))
+            return false;
+    }
     if (detail::StaffLeafDirective(directive))
         return sender->level == Level::Group && recipient->level == Level::Regiment &&
                recipient->parent == sender->id && task.parent_task &&
@@ -221,7 +226,8 @@ std::vector<Command> PlanStaffOrders(const World &world, UnitId officer, StaffDi
         const auto *last_leaf = FindNode(hierarchy, last->intent.target_command);
         const auto members = OwnedRegiments(hierarchy, last->recipient);
         const auto selection = last_leaf ? last_leaf->regiment : members.empty() ? RegimentId{} : members.front();
-        if (last->staff_directive == GeneralAllAdvance || last->staff_directive == GeneralReinforce ||
+        if (world.scenario.rules.tactical_command ||
+            last->staff_directive == GeneralAllAdvance || last->staff_directive == GeneralReinforce ||
             last->staff_directive == GroupCommitReserve || last->staff_directive == HoldScope ||
             last->staff_directive == HoldWing || last->staff_directive == AttackScope) {
             Command retry;
@@ -346,6 +352,12 @@ std::vector<Command> PlanStaffOrders(const World &world, UnitId officer, StaffDi
         }
         if (directive == GeneralReinforce)
             task.intent.target_command = reinforcement;
+        if (world.scenario.rules.tactical_command) {
+            if (const auto *address = FindNode(hierarchy, task.intent.target_command))
+                task.addressed_regiment = address->regiment;
+            else if (directive == Release && leaf && leaf->parent == recipient->id)
+                task.addressed_regiment = leaf->regiment;
+        }
         if (StaffTaskAddress(hierarchy, task))
             result.push_back(std::move(packet));
     }
@@ -373,8 +385,9 @@ std::optional<DecisionProposal> ThinkStaffGroup(const World &world, const Naviga
     };
     std::vector<Member> members;
     for (const auto &child : context.subordinates) {
+        const bool addressed = task.player_revision && task.addressed_regiment == child.regiment;
         if ((single && child.id != task.intent.target_command) ||
-            (protect_reserve && ActiveReserve(state, child.id)))
+            (protect_reserve && !addressed && ActiveReserve(state, child.id)))
             continue;
         const auto status = std::ranges::find(context.children_status, child.id, &ChildStatus::node);
         const auto *regiment = FindRegiment(world, child.regiment);

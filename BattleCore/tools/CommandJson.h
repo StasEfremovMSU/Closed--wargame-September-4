@@ -148,6 +148,13 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CommandIntent, purpose, objectiv
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(AuthorityLimits, initiative, may_pursue,
                                                 may_break_formation, may_change_target,
                                                 pursuit_limit_m, acceptable_loss_fraction)
+inline void to_json(nlohmann::json &j, const IssueRevision &r) {
+    j = {{"tick", r.tick}, {"sequence", r.sequence}};
+}
+inline void from_json(const nlohmann::json &j, IssueRevision &r) {
+    r.tick = json_detail::Unsigned(j.at("tick"), "revision tick");
+    r.sequence = json_detail::Unsigned(j.at("sequence"), "revision sequence");
+}
 inline void to_json(nlohmann::json &j, const CommandTask &t) {
     j = {{"id", t.id}, {"parent_task", t.parent_task}, {"issuer", t.issuer}, {"recipient", t.recipient},
          {"author", t.author}, {"action", t.action}, {"intent", t.intent}, {"authority", t.authority},
@@ -159,6 +166,10 @@ inline void to_json(nlohmann::json &j, const CommandTask &t) {
         j["supersede_player_orders_through"] = *t.supersede_player_orders_through;
     if (t.staff_directive != StaffDirective::None)
         j["staff_directive"] = t.staff_directive;
+    if (t.player_revision)
+        j["player_revision"] = *t.player_revision;
+    if (t.addressed_regiment)
+        j["addressed_regiment"] = t.addressed_regiment;
 }
 inline void from_json(const nlohmann::json &j, CommandTask &t) {
     const CommandTask defaults;
@@ -184,6 +195,8 @@ inline void from_json(const nlohmann::json &j, CommandTask &t) {
     if (const auto cutoff = j.find("supersede_player_orders_through"); cutoff != j.end())
         t.supersede_player_orders_through = json_detail::Unsigned(*cutoff, "supersede_player_orders_through");
     t.staff_directive = j.value("staff_directive", defaults.staff_directive);
+    t.player_revision = j.value("player_revision", defaults.player_revision);
+    t.addressed_regiment = j.value("addressed_regiment", defaults.addressed_regiment);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SituationReport, kind, sender, recipient,
                                                 about_task, observed_tick, created_tick, situation,

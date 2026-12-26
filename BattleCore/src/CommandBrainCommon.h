@@ -9,6 +9,8 @@ namespace battle::command::detail {
 bool IsAutomaticAreaAttack(const CommandTask &);
 Tick Later(Tick, Tick);
 std::optional<Tick> TaskExpiry(const CommandTask &, Tick received);
+bool NewerAssignment(const CommandTask &, const CommandTask &);
+void ReportPersonalHandoff(World &, RegimentId, bool unreachable);
 bool ValidTask(const CommandTask &);
 bool ValidTaskTarget(const World &, const CommandNode &, const CommandTask &);
 struct Prepared {

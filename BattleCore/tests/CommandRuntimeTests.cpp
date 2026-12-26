@@ -543,6 +543,173 @@ TEST_CASE("runtime.external_order_precedes_fsm_and_issue_task_is_live") {
     CHECK(no_mission.value.command_state->nodes[0].memory.active_task);
 }
 
+TEST_CASE("runtime.player_handoff") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = true;
+    bool hold = false;
+    bool officer_lost = false;
+    bool retry = false;
+    SUBCASE("a march finishes and hands back control") {}
+    SUBCASE("a hold waits for a new addressed staff order") { hold = true; }
+    SUBCASE("a march survives the officer's death and a lost dispatch") { officer_lost = true; }
+    SUBCASE("a retry cannot grant an earlier dispatch fresh authority") { hold = retry = true; }
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    const UnitId regiment_officer{1}, group_officer{2};
+    const RegimentId regiment{1};
+    FlatNavigationService nav;
+    uint64_t sequence = 0;
+    auto step = [&](std::optional<Command> command = {}) {
+        const CommandEnvelope input{world.tick, command ? ++sequence : 0, command.value_or(Command{})};
+        REQUIRE(Step(world, command ? std::span{&input, 1u} : std::span<const CommandEnvelope>{}, {}, nav));
+    };
+    auto staff_reserve = [&] {
+        auto packets = c::PlanStaffOrders(world, group_officer, c::StaffDirective::GroupReserve, regiment, {}, {});
+        REQUIRE(packets.size() == 1);
+        step(packets.front());
+    };
+    const auto *own = FindRegiment(world, regiment);
+    REQUIRE(own);
+    const auto destination = own->pose.position + Vec3{0.f, 3.f, 0.f};
+
+    step(Command{.kind = CommandKind::AcquireControl, .unit = group_officer});
+    staff_reserve();
+    auto &messages = world.command_state->communications.messages;
+    auto old = std::ranges::find_if(messages, [](const auto &message) {
+        const auto *task = std::get_if<c::CommandTask>(&message.payload);
+        return task && task->staff_directive == c::StaffDirective::GroupReserve;
+    });
+    REQUIRE(old != messages.end());
+    const auto delayed_task = std::get<c::CommandTask>(old->payload);
+    REQUIRE(delayed_task.player_revision);
+    old->delivery_tick = world.tick + 8;
+    old->status = (officer_lost || retry) ? c::DeliveryStatus::Lost : c::DeliveryStatus::InTransit;
+
+    step(Command{.kind = CommandKind::AcquireControl, .unit = regiment_officer});
+    Command direct;
+    direct.kind = CommandKind::IssueOrder;
+    direct.unit = regiment_officer;
+    direct.order = {.id = {50}, .issuer = {1}, .recipient = regiment,
+                    .type = hold ? OrderType::HoldLine : OrderType::MoveTo,
+                    .priority = PlayerOrderPriority, .point = hold ? own->pose.position : destination};
+    step(direct);
+    REQUIRE(own->order);
+    REQUIRE(own->order->player_direct);
+    step(Command{.kind = CommandKind::AcquireControl, .unit = group_officer});
+    if (!officer_lost) {
+        test::TempDir temp;
+        const auto path = temp.path / "before-staff-delivery.json";
+        REQUIRE(io::SaveSnapshot(path, Capture(world)));
+        const auto loaded = io::LoadSnapshot(path);
+        REQUIRE(loaded);
+        CHECK(StateHash(loaded.value.state) == StateHash(world));
+    }
+    if (officer_lost) {
+        auto *fallen = FindUnit(world, regiment_officer);
+        fallen->alive = false;
+        fallen->health = 0;
+        fallen->control = ControlMode::Dead;
+        std::erase(FindRegiment(world, regiment)->units, fallen->id);
+    }
+
+    int returns = 0;
+    std::optional<Vec3> handoff_position;
+    auto wait = [&](int ticks) {
+        while (ticks-- > 0) {
+            step();
+            const auto returned = std::ranges::find_if(world.events, [&](const auto &event) {
+                return event.tick + 1 == world.tick && event.regiment == regiment &&
+                    event.reason == "personal order returned to group";
+            });
+            if (returned != world.events.end()) {
+                ++returns;
+                handoff_position = own->pose.position;
+            }
+        }
+    };
+    wait(20);
+    REQUIRE(own->order);
+    CHECK(own->order->id.value == 50);
+    CHECK(own->order->player_direct);
+    if (!officer_lost) {
+        test::TempDir temp;
+        const auto path = temp.path / "after-staff-delivery.json";
+        REQUIRE(io::SaveSnapshot(path, Capture(world)));
+        auto loaded = io::LoadSnapshot(path);
+        REQUIRE(loaded);
+        for (int tick = 0; tick < 25; ++tick) {
+            wait(1);
+            REQUIRE(Step(loaded.value.state, {}, {}, nav));
+            CHECK(StateHash(loaded.value.state) == StateHash(world));
+        }
+    }
+    wait(160);
+    if (hold) {
+        CHECK(own->order->id.value == 50);
+        CHECK(own->order->player_direct);
+        CHECK(returns == 0);
+        if (retry) {
+            const auto retry_packets = c::PlanStaffOrders(world, group_officer, c::StaffDirective::Retry,
+                                                          regiment, {}, {});
+            REQUIRE(retry_packets.size() == 1);
+            step(retry_packets.front());
+            wait(55);
+            REQUIRE(own->order);
+            CHECK(own->order->id.value == 50);
+            CHECK(own->order->player_direct);
+            CHECK(std::ranges::any_of(messages, [&](const auto &message) {
+                const auto *received = std::get_if<c::CommandTask>(&message.payload);
+                return received && received->id != delayed_task.id &&
+                    received->staff_directive == c::StaffDirective::GroupReserve &&
+                    received->player_revision == delayed_task.player_revision &&
+                    message.status == c::DeliveryStatus::Delivered;
+            }));
+        }
+        staff_reserve();
+        wait(55);
+        CHECK(own->order->id.value != 50);
+        CHECK_FALSE(own->order->player_direct);
+        REQUIRE(own->personal_order);
+        CHECK(own->personal_order->end == PersonalOrderEnd::Replaced);
+    } else {
+        REQUIRE(handoff_position);
+        CHECK(Distance(*handoff_position, destination) < .75f);
+        CHECK_FALSE((own->order && own->order->player_direct));
+        CHECK(returns == 1);
+    }
+}
+
+TEST_CASE("runtime.tactical_handoff_matches_batched_and_streamed_input") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = true;
+    auto batched = CreateWorld(scenario, 52);
+    auto streamed = CreateWorld(scenario, 52);
+    REQUIRE(batched);
+    REQUIRE(streamed);
+    Command direct;
+    direct.kind = CommandKind::IssueOrder;
+    direct.unit = {1};
+    direct.order = {.issuer = {1}, .recipient = {1}, .type = OrderType::MoveTo,
+                    .priority = PlayerOrderPriority, .point = {-10.f, 3.f, 0.f}};
+    const std::array input{
+        CommandEnvelope{0, 1, Command{.kind = CommandKind::AcquireControl, .unit = {1}}},
+        CommandEnvelope{3, 2, direct},
+        CommandEnvelope{7, 3, Command{.kind = CommandKind::AcquireControl, .unit = {2}}}
+    };
+    FlatNavigationService nav;
+    for (Tick tick = 0; tick < 160; ++tick) {
+        REQUIRE(Step(batched.value, tick ? std::span<const CommandEnvelope>{} : std::span{input}, {}, nav));
+        const auto due = std::ranges::find(input, tick, &CommandEnvelope::tick);
+        REQUIRE(Step(streamed.value, due == input.end() ? std::span<const CommandEnvelope>{} :
+                    std::span<const CommandEnvelope>{&*due, 1}, {}, nav));
+    }
+    CHECK(StateHash(batched.value) == StateHash(streamed.value));
+    const auto *own = FindRegiment(streamed.value, {1});
+    REQUIRE(own->personal_order);
+    CHECK(own->personal_order->end == PersonalOrderEnd::Completed);
+}
+
 TEST_CASE("runtime.courier_route_and_death_are_checked") {
     auto made = CreateWorld(CommandDuel(false), 44);
     REQUIRE(made.status == Status::Ok);

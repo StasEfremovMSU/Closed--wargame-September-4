@@ -23,7 +23,8 @@ inline Vec3 RegimentRallyPoint(const World &w, const RegimentState &r) {
 
 struct PathResult;
 PathResult FindOfficerRallyRoute(const NavigationService &, const World &, const RegimentState &, Vec3 destination);
-void ApplyOfficerOrder(World &, const Command &, const NavigationService &);
+void ApplyOfficerOrder(World &, const Command &, const NavigationService &,
+                       std::optional<command::IssueRevision> = {});
 void CancelOfficerOrder(World &, RegimentState &);
 void UpdateOfficerOrders(World &);
 bool ValidateOfficerOrderState(const World &, const RegimentState &);

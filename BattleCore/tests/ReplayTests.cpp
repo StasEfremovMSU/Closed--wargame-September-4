@@ -49,6 +49,33 @@ TEST_CASE("replay.adaptive_battle_roundtrips_and_legacy_stays_disabled") {
     CHECK(StateHash(adaptive.value) == StateHash(reloaded.value.state));
 }
 
+TEST_CASE("replay.tactical_command_requires_the_new_snapshot_version") {
+    auto scenario = test::Duel();
+    const auto legacy = CreateWorld(scenario, 42);
+    REQUIRE(legacy);
+    for (const uint32_t version : {2, 3}) {
+        const auto restored = Restore(Snapshot{version, legacy.value});
+        REQUIRE(restored);
+        CHECK_FALSE(restored.value.scenario.rules.tactical_command);
+        CHECK(StateHash(restored.value) == StateHash(legacy.value));
+    }
+
+    scenario.rules.tactical_command = true;
+    const auto tactical = CreateWorld(scenario, 42);
+    REQUIRE(tactical);
+    CHECK(StateHash(tactical.value) != StateHash(legacy.value));
+    CHECK_FALSE(Restore(Snapshot{3, tactical.value}));
+    CHECK_FALSE(Restore(Snapshot{5, tactical.value}));
+    test::TempDir temp;
+    const auto path = temp.path / "tactical.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(tactical.value)));
+    const auto loaded = io::LoadSnapshot(path);
+    REQUIRE(loaded);
+    CHECK(loaded.value.schema_version == 4);
+    CHECK(loaded.value.state.scenario.rules.tactical_command);
+    CHECK(StateHash(tactical.value) == StateHash(loaded.value.state));
+}
+
 TEST_CASE("replay.troop_kinds_roundtrip_and_legacy_units_default_to_infantry") {
     auto scenario = test::Duel();
     scenario.units[0].troop = UnitTroop::Spearman;

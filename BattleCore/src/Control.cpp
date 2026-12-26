@@ -502,8 +502,13 @@ void ClearRegimentFollowing(World &w, UnitId officer) {
     for (auto &r : w.regiments) {
         if (officer == w.controlled)
             r.command_rank_released = false;
-        if (r.following_officer == officer)
+        if (r.following_officer == officer) {
+            const auto *leader = FindUnit(w, officer);
+            if (!r.panic && !r.units.empty() && (!leader || !leader->alive ||
+                    leader->control != ControlMode::PlayerControlled))
+                FinishPersonalFollow(w, r);
             StopFollowing(w, r);
+        }
     }
 }
 

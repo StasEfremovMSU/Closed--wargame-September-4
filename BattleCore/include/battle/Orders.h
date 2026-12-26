@@ -48,6 +48,17 @@ struct Order {
     std::optional<float> facing;
     std::optional<uint32_t> move_columns;
     uint64_t maneuver_group{};
+    std::optional<command::IssueRevision> player_revision;
+};
+enum class PersonalCompletion : uint8_t { Arrive, Attack, Follow, Hold };
+enum class PersonalOrderEnd : uint8_t { None, Completed, Unreachable, Expired, Replaced, Dispersed };
+struct PersonalOrder {
+    command::IssueRevision revision;
+    UnitId officer{};
+    OrderId order{};
+    PersonalCompletion completion{};
+    PersonalOrderEnd end{};
+    Vec3 objective{};
 };
 enum class CommandKind : uint8_t {
     IssueOrder,
@@ -123,6 +134,13 @@ struct CommandEnvelope {
     Command command{};
 };
 struct World;
+struct RegimentState;
 Status SubmitOrder(World &, const Order &);
 bool ValidOrderShape(const Order &);
+bool HasPersonalOrder(const RegimentState &);
+bool InUnsafeOrderTransition(const World &, const RegimentState &);
+void EndPersonalOrder(World &, RegimentState &, PersonalOrderEnd);
+void StartPersonalFollow(World &, RegimentState &, UnitId, command::IssueRevision);
+void FinishPersonalFollow(World &, RegimentState &);
+void UpdatePersonalOrders(World &);
 } // namespace battle
