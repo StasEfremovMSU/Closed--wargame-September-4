@@ -1,4 +1,5 @@
 #include "CommandBrainCommon.h"
+#include "FrontPlanInternal.h"
 #include "battle/Formation.h"
 #include "battle/World.h"
 #include <array>
@@ -27,15 +28,20 @@ std::optional<Tick> TaskExpiry(const CommandTask &t, Tick received) {
     return end;
 }
 bool NewerAssignment(const CommandTask &a, const CommandTask &b) {
-    if (a.player_revision && b.player_revision)
-        return *a.player_revision > *b.player_revision;
+    if (a.player_revision && b.player_revision) {
+        if (*a.player_revision != *b.player_revision)
+            return *a.player_revision > *b.player_revision;
+        // A delivered front can advance to its next phase without new player input.
+        return !a.front && !b.front && !a.front_assignments.empty() && !b.front_assignments.empty() &&
+            std::tie(a.created_tick, a.id) > std::tie(b.created_tick, b.id);
+    }
     return std::tuple(a.player_revision.value_or(IssueRevision{a.created_tick, 0}), a.id) >
            std::tuple(b.player_revision.value_or(IssueRevision{b.created_tick, 0}), b.id);
 }
 bool ValidTask(const CommandTask &t) {
     if (!t.id || t.id.value == UINT64_MAX || !t.recipient ||
         unsigned(t.action) > unsigned(TaskKind::Reform) ||
-        unsigned(t.staff_directive) > unsigned(StaffDirective::RegimentRelease) ||
+        unsigned(t.staff_directive) > unsigned(StaffDirective::RegimentFront) ||
         unsigned(t.status) > unsigned(TaskStatus::Cancelled) ||
         unsigned(t.authority.initiative) > unsigned(InitiativePolicy::Free) ||
         unsigned(t.duration_origin) > unsigned(DurationOrigin::Delivered) ||
@@ -47,6 +53,18 @@ bool ValidTask(const CommandTask &t) {
         (t.formation_spacing_m &&
          (!std::isfinite(*t.formation_spacing_m) || *t.formation_spacing_m <= 0)))
         return false;
+    if ((t.front && (!ValidFrontOrder(*t.front) || t.staff_directive != StaffDirective::DrawnFront)) ||
+        (t.staff_directive == StaffDirective::DrawnFront && !t.front && t.front_assignments.empty()) ||
+        (t.staff_directive == StaffDirective::RegimentFront && t.front_assignments.size() != 1) ||
+        (t.staff_directive != StaffDirective::None && t.staff_directive != StaffDirective::DrawnFront &&
+            t.staff_directive != StaffDirective::RegimentFront && !t.front_assignments.empty()) ||
+        t.front_assignments.size() > 128)
+        return false;
+    std::set<RegimentId> slots;
+    for (const auto &slot : t.front_assignments)
+        if (!slot.regiment || !slots.insert(slot.regiment).second || slot.segment >= 15 ||
+            !Finite(slot.post) || (slot.advance_goal && !Finite(*slot.advance_goal)))
+            return false;
     if (t.authority.pursuit_limit_m &&
         (!std::isfinite(*t.authority.pursuit_limit_m) || *t.authority.pursuit_limit_m < 0))
         return false;

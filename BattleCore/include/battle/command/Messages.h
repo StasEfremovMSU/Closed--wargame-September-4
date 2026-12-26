@@ -28,7 +28,7 @@ enum class StaffDirective : uint8_t {
     GeneralAllAdvance, HoldScope, HoldWing, AttackScope, Release, Retry,
     RegimentAssignment, RegimentFocus, RegimentAssault, RegimentReserve,
     RegimentAdvanceLine, RegimentHoldPost,
-    RegimentRelease
+    RegimentRelease, DrawnFront, RegimentFront
 };
 
 struct CommandIntent {
@@ -54,6 +54,35 @@ struct IssueRevision {
     auto operator<=>(const IssueRevision &) const = default;
 };
 
+enum class FrontSide : uint8_t { Left, Right };
+struct FrontGap {
+    uint32_t segment{};
+    float begin{}, end{}; // Fractions measured along the segment, in [0, 1].
+    bool operator==(const FrontGap &) const = default;
+};
+struct FrontArrow {
+    uint32_t segment{};
+    Vec3 target{};
+    bool operator==(const FrontArrow &) const = default;
+};
+struct FrontOrder {
+    std::vector<Vec3> vertices;
+    FrontSide enemy_side{FrontSide::Left};
+    float tolerance_m{3.f};
+    bool defend{};
+    std::vector<FrontGap> gaps;
+    std::vector<FrontArrow> arrows;
+    bool operator==(const FrontOrder &) const = default;
+};
+struct FrontAssignment {
+    RegimentId regiment{};
+    uint32_t segment{};
+    Pose post{};
+    bool reserve{};
+    std::optional<Vec3> advance_goal;
+    bool operator==(const FrontAssignment &) const = default;
+};
+
 struct CommandTask {
     bool operator==(const CommandTask &) const = default;
     TaskId id{}, parent_task{};
@@ -76,6 +105,8 @@ struct CommandTask {
     // The issuing input is shared by the dispatch, its retries and descendants.
     std::optional<IssueRevision> player_revision;
     RegimentId addressed_regiment{};
+    std::optional<FrontOrder> front;
+    std::vector<FrontAssignment> front_assignments;
 };
 
 enum class ReportKind : uint8_t {

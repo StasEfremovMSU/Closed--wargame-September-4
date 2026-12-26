@@ -162,6 +162,8 @@ StubResult<DecisionProposal> PartBrain::Think(const BrainContext &c) const {
         request.explanation = "Sector requires support.";
         out.reports.push_back(std::move(request));
     }
+    if (c.shape_front)
+        c.shape_front(out);
     return {StubStatus::Ready, std::move(out), "Part FSM evaluated."};
 }
 } // namespace battle::command

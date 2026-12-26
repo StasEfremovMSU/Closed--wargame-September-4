@@ -54,6 +54,7 @@ bool ValidTask(const CommandTask &t, const CommandHierarchy &h, const World &w, 
          t.issuer ? (!issuer || t.issuer != recipient->parent) : !IsCommandRoot(*recipient)) ||
         (t.author && !FindProfile(h, t.author)) ||
         !ValidTaskRequest(t) || t.created_tick > now ||
+        (!w.scenario.rules.tactical_command && (t.front || !t.front_assignments.empty())) ||
         (t.received_tick && *t.received_tick > now) ||
         (t.parent_task && t.parent_task.value == t.id.value) ||
         (t.intent.target_command && !FindNode(h, t.intent.target_command)) ||
@@ -179,6 +180,29 @@ struct Hash {
         if (v.addressed_regiment) {
             text("explicit staff recipient");
             id(v.addressed_regiment);
+        }
+        if (v.front) {
+            text("front geometry");
+            n(v.front->vertices.size());
+            for (auto point : v.front->vertices)
+                vec(point);
+            n(unsigned(v.front->enemy_side)); f(v.front->tolerance_m); n(v.front->defend);
+            n(v.front->gaps.size());
+            for (const auto &gap : v.front->gaps) {
+                n(gap.segment); f(gap.begin); f(gap.end);
+            }
+            n(v.front->arrows.size());
+            for (const auto &arrow : v.front->arrows) {
+                n(arrow.segment); vec(arrow.target);
+            }
+        }
+        if (!v.front_assignments.empty()) {
+            text("front assignments");
+            n(v.front_assignments.size());
+            for (const auto &slot : v.front_assignments) {
+                id(slot.regiment); n(slot.segment); pose(slot.post); n(slot.reserve);
+                optional(slot.advance_goal, [&](auto goal) { vec(goal); });
+            }
         }
     }
     void report(const SituationReport &v) {

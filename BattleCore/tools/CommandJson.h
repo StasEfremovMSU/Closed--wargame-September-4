@@ -90,7 +90,8 @@ BATTLE_COMMAND_ENUM_JSON(ObservationSource, ObservationSource::Memory)
 BATTLE_COMMAND_ENUM_JSON(Allegiance, Allegiance::Enemy)
 BATTLE_COMMAND_ENUM_JSON(RelativeSector, RelativeSector::Rear)
 BATTLE_COMMAND_ENUM_JSON(TaskKind, TaskKind::Reform)
-BATTLE_COMMAND_ENUM_JSON(StaffDirective, StaffDirective::RegimentRelease)
+BATTLE_COMMAND_ENUM_JSON(StaffDirective, StaffDirective::RegimentFront)
+BATTLE_COMMAND_ENUM_JSON(FrontSide, FrontSide::Right)
 BATTLE_COMMAND_ENUM_JSON(InitiativePolicy, InitiativePolicy::Free)
 BATTLE_COMMAND_ENUM_JSON(TaskStatus, TaskStatus::Cancelled)
 BATTLE_COMMAND_ENUM_JSON(DurationOrigin, DurationOrigin::Delivered)
@@ -148,6 +149,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CommandIntent, purpose, objectiv
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(AuthorityLimits, initiative, may_pursue,
                                                 may_break_formation, may_change_target,
                                                 pursuit_limit_m, acceptable_loss_fraction)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontGap, segment, begin, end)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontArrow, segment, target)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontOrder, vertices, enemy_side, tolerance_m, defend, gaps, arrows)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontAssignment, regiment, segment, post, reserve, advance_goal)
 inline void to_json(nlohmann::json &j, const IssueRevision &r) {
     j = {{"tick", r.tick}, {"sequence", r.sequence}};
 }
@@ -170,6 +175,10 @@ inline void to_json(nlohmann::json &j, const CommandTask &t) {
         j["player_revision"] = *t.player_revision;
     if (t.addressed_regiment)
         j["addressed_regiment"] = t.addressed_regiment;
+    if (t.front)
+        j["front"] = *t.front;
+    if (!t.front_assignments.empty())
+        j["front_assignments"] = t.front_assignments;
 }
 inline void from_json(const nlohmann::json &j, CommandTask &t) {
     const CommandTask defaults;
@@ -197,6 +206,8 @@ inline void from_json(const nlohmann::json &j, CommandTask &t) {
     t.staff_directive = j.value("staff_directive", defaults.staff_directive);
     t.player_revision = j.value("player_revision", defaults.player_revision);
     t.addressed_regiment = j.value("addressed_regiment", defaults.addressed_regiment);
+    t.front = j.value("front", defaults.front);
+    t.front_assignments = j.value("front_assignments", defaults.front_assignments);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SituationReport, kind, sender, recipient,
                                                 about_task, observed_tick, created_tick, situation,

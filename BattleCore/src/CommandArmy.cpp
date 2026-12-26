@@ -630,6 +630,8 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
                 history.erase(history.begin());
         }
     }
+    if (c.shape_front)
+        c.shape_front(out);
     return {StubStatus::Ready, std::move(out), "Army FSM evaluated."};
 }
 } // namespace battle::command

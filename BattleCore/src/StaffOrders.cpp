@@ -1,4 +1,5 @@
 #include "StaffOrders.h"
+#include "FrontPlanInternal.h"
 #include "CommandBrainCommon.h"
 #include "battle/Control.h"
 #include "battle/Navigation.h"
@@ -118,7 +119,7 @@ const CommandTask *LatestDispatch(const CommandState &state, NodeId sender, Node
         if (message.sender != sender || (recipient && message.recipient != recipient))
             continue;
         const auto *task = std::get_if<CommandTask>(&message.payload);
-        if (!task || !detail::StaffGroupDirective(task->staff_directive) ||
+        if (!task || task->parent_task || !detail::StaffGroupDirective(task->staff_directive) ||
             (latest && task->id < latest->id))
             continue;
         latest = task;
@@ -150,10 +151,10 @@ const CommandTask *LatestDispatch(const CommandState &state, NodeId sender, Node
 
 namespace detail {
 bool StaffGroupDirective(StaffDirective directive) {
-    return directive >= GroupLine && directive <= Release;
+    return (directive >= GroupLine && directive <= Release) || directive == DrawnFront;
 }
 bool StaffLeafDirective(StaffDirective directive) {
-    return directive >= RegimentAssignment && directive <= RegimentRelease;
+    return (directive >= RegimentAssignment && directive <= RegimentRelease) || directive == RegimentFront;
 }
 } // namespace detail
 
@@ -174,6 +175,21 @@ bool StaffTaskAddress(const CommandHierarchy &hierarchy, const CommandTask &task
         task.priority != PlayerOrderPriority)
         return false;
     const auto directive = task.staff_directive;
+    if (directive == DrawnFront || directive == RegimentFront) {
+        if (task.addressed_regiment || task.supersede_player_orders_through)
+            return false;
+        const auto slots_owned = [&] {
+            return std::ranges::all_of(task.front_assignments, [&](const auto &slot) {
+                const auto *leaf = RegimentNode(hierarchy, slot.regiment);
+                return leaf && UnderCommand(hierarchy, *leaf, recipient->id);
+            });
+        };
+        if (task.front)
+            return directive == DrawnFront && sender == recipient &&
+                recipient->level != Level::Regiment && !task.parent_task && slots_owned();
+        return task.parent_task && recipient->parent == sender->id && !task.front_assignments.empty() &&
+            ((directive == RegimentFront) == (recipient->level == Level::Regiment)) && slots_owned();
+    }
     if (task.addressed_regiment) {
         const auto *address = RegimentNode(hierarchy, task.addressed_regiment);
         if (!address || !UnderCommand(hierarchy, *address, recipient->id))
@@ -200,6 +216,33 @@ bool StaffTaskAddress(const CommandHierarchy &hierarchy, const CommandTask &task
         return recipient->parent == sender->id && local;
     return sender->level == Level::Army && directive >= GeneralAdvanceLine &&
            UnderCommand(hierarchy, *recipient, sender->id);
+}
+
+FrontPlan PreviewFrontOrder(const World &world, UnitId officer, const FrontOrder &order) {
+    const auto *scope = PlayerStaff(world, officer);
+    if (!world.scenario.rules.tactical_command || !scope)
+        return {.reason = "No authority to draw a front for this command."};
+    return detail::BuildFrontPlan(world, *scope, order);
+}
+
+std::optional<Command> MakeFrontOrder(const World &world, UnitId officer, const FrontOrder &order) {
+    const auto *scope = PlayerStaff(world, officer);
+    if (!scope || !world.scenario.rules.tactical_command ||
+        !detail::BuildFrontPlan(world, *scope, order).accepted)
+        return {};
+    Command input;
+    input.kind = CommandKind::IssueCommandTask;
+    input.unit = officer;
+    auto &task = input.command_task;
+    task.issuer = task.recipient = scope->id;
+    task.author = scope->commander;
+    task.action = TaskKind::Defend;
+    task.priority = PlayerOrderPriority;
+    task.staff_directive = StaffDirective::DrawnFront;
+    task.intent.objective_position = order.vertices.front();
+    task.intent.objective_radius_m = std::clamp(order.tolerance_m, 1.f, 3.f);
+    task.front = order;
+    return input;
 }
 
 std::vector<Command> PlanStaffOrders(const World &world, UnitId officer, StaffDirective directive,

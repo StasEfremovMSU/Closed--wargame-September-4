@@ -116,6 +116,7 @@ struct ChildOrderObservation {
     std::optional<Tick> delivered_tick;
     float progress{}; // Friendly execution cue in [0, 1].
 };
+struct DecisionProposal;
 // Borrowed, read-only views valid for the duration of Think. No World access here.
 struct BrainContext {
     Tick tick{};
@@ -150,6 +151,7 @@ struct BrainContext {
     bool group_order_commitment{};
     std::function<std::optional<ChildOrderObservation>(const CommandTask &)> observe_order;
     bool meeting_engagement{};
+    std::function<void(DecisionProposal &)> shape_front;
 };
 
 enum class FireDiscipline : uint8_t { HoldFire, Volley, AtWill, Conserve };

@@ -1,0 +1,199 @@
+#include "TestSupport.h"
+#include "ReplayIo.h"
+#include "doctest.h"
+#include "battle/command/FrontPlan.h"
+
+using namespace battle;
+namespace c = battle::command;
+
+namespace {
+Scenario FrontScenario(bool with_part = false) {
+    auto scenario = test::Duel(4);
+    scenario.rules.tactical_command = true;
+    scenario.regiments[0].pose.position = {-25, -5, 0};
+    scenario.regiments[1].pose.position = {35, 0, 0};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto reg = scenario.regiments[0];
+    reg.id = {3};
+    reg.pose.position.y = 5.f;
+    scenario.regiments.push_back(reg);
+    auto unit = scenario.units.front();
+    unit.id = {9};
+    unit.regiment = reg.id;
+    unit.pose = reg.pose;
+    scenario.units.push_back(unit);
+    scenario.officers = {{{1}, {1}, 2}, {{2}, {2}, 1}, {{3}, {3}, 1}, {{4}, {4}, 2}, {{9}, {9}, 2}};
+    auto &setup = scenario.command_setup.emplace();
+    setup.hierarchy.nodes = {{
+        .id={10}, .level=c::Level::Army, .commander={1}, .children={with_part ? c::NodeId{11} : c::NodeId{12}}},
+        {.id={12}, .parent={with_part ? 11u : 10u}, .level=c::Level::Group, .commander={2}, .children={{13}, {14}}},
+        {.id={13}, .parent={12}, .level=c::Level::Regiment, .commander={4}, .regiment={1}},
+        {.id={14}, .parent={12}, .level=c::Level::Regiment, .commander={9}, .regiment={3}},
+    };
+    if (with_part)
+        setup.hierarchy.nodes.insert(setup.hierarchy.nodes.begin() + 1,
+            {.id={11}, .parent={10}, .level=c::Level::Part, .commander={3}, .children={{12}}});
+    for (const auto &node : setup.hierarchy.nodes)
+        setup.hierarchy.officers.push_back({.officer=node.commander, .command_radius_m=80});
+    return scenario;
+}
+
+void FrontStep(World &world, const NavigationService &nav, uint64_t sequence, Command input) {
+    const CommandEnvelope envelope{world.tick, sequence, input};
+    REQUIRE(Step(world, {&envelope, 1}, {}, nav));
+}
+} // namespace
+
+TEST_CASE("front_plan.preview_dispatch_and_legacy") {
+    bool with_part = false;
+    SUBCASE("army to group") {}
+    SUBCASE("army to part to group") { with_part = true; }
+    auto created = CreateWorld(FrontScenario(with_part), 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    FrontStep(world, nav, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    const c::FrontOrder front{.vertices={{-9,-14,0}, {-9,0,0}, {-7,14,0}}, .enemy_side=c::FrontSide::Right};
+    const auto unchanged = StateHash(world);
+    const auto plan = c::PreviewFrontOrder(world, {1}, front);
+    CHECK(StateHash(world) == unchanged);
+    REQUIRE(plan.accepted);
+    REQUIRE(plan.assignments.size() == 2);
+    CHECK(plan.assignments[0].post.position.y < plan.assignments[1].post.position.y);
+    CHECK(Forward(plan.assignments[0].post.yaw).x > 0.9f);
+    CHECK(plan.uncovered_m > 12.f);
+    auto opposite = front;
+    opposite.enemy_side = c::FrontSide::Left;
+    const auto flipped = c::PreviewFrontOrder(world, {1}, opposite);
+    REQUIRE(flipped.accepted);
+    CHECK(Forward(flipped.assignments[0].post.yaw).x < -.9f);
+    CHECK_FALSE(c::MakeFrontOrder(world, {2}, front));
+    auto command = c::MakeFrontOrder(world, {1}, front);
+    REQUIRE(command);
+    FrontStep(world, nav, 2, *command);
+    test::TempDir temp;
+    const auto snapshot_path = temp.path / "front.json";
+    REQUIRE(io::SaveSnapshot(snapshot_path, Capture(world)));
+    const auto saved = io::LoadSnapshot(snapshot_path);
+    REQUIRE(saved);
+    const auto restored = Restore(saved.value);
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+    auto mismatched = Capture(world);
+    mismatched.schema_version = 3;
+    CHECK_FALSE(Restore(mismatched));
+    for (unsigned i = 0; i < 145; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    for (const auto &assignment : plan.assignments) {
+        const auto *own = FindRegiment(world, assignment.regiment);
+        REQUIRE(own);
+        REQUIRE(own->order);
+        CHECK(Distance(own->order->point, assignment.post.position) < 3.1f);
+        const auto node = std::ranges::find(world.command_state->hierarchy.nodes, own->id, &c::CommandNode::regiment);
+        REQUIRE(node != world.command_state->hierarchy.nodes.end());
+        const auto runtime = std::ranges::find(world.command_state->nodes, node->id, &c::NodeRuntime::node);
+        REQUIRE(runtime != world.command_state->nodes.end());
+        const auto active = std::ranges::find(runtime->orders, runtime->memory.active_task, &c::CommandTask::id);
+        REQUIRE(active != runtime->orders.end());
+        REQUIRE(active->player_revision);
+        CHECK(active->player_revision->sequence == 2);
+    }
+    auto legacy_scenario = FrontScenario(with_part);
+    legacy_scenario.rules.tactical_command = false;
+    auto legacy_world = CreateWorld(legacy_scenario, 52);
+    REQUIRE(legacy_world);
+    FrontStep(legacy_world.value, nav, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    CHECK_FALSE(c::MakeFrontOrder(legacy_world.value, {1}, front));
+    REQUIRE(io::SaveSnapshot(snapshot_path, Capture(legacy_world.value)));
+    const auto legacy = io::LoadSnapshot(snapshot_path);
+    REQUIRE(legacy);
+    CHECK(StateHash(legacy.value.state) == StateHash(legacy_world.value));
+}
+
+TEST_CASE("front_plan.reports_blocked_intervals_and_rejects_bad_geometry") {
+    auto scenario = FrontScenario();
+    scenario.obstacles.push_back({-10, -2, -8, 2});
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    FrontStep(world, FlatNavigationService{}, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    const c::FrontOrder front{.vertices={{-9,-14,0}, {-9,14,0}}, .enemy_side=c::FrontSide::Right};
+    const auto plan = c::PreviewFrontOrder(world, {1}, front);
+    REQUIRE(plan.accepted);
+    CHECK(std::ranges::any_of(plan.intervals, [](const auto &interval) {
+        return !interval.available && !interval.reason.empty();
+    }));
+    CHECK(c::PreviewFrontOrder(world, {1}, {.vertices={{-9,0,0}}}).accepted);
+    for (const auto &vertices : std::vector<std::vector<Vec3>>{
+             {{-9,-14,0}, {-9,-13,0}},
+             {{-12,-8,0}, {-8,8,0}, {-12,8,0}, {-8,-8,0}},
+             std::vector<Vec3>(17, {-9,0,0})})
+        CHECK_FALSE(c::PreviewFrontOrder(world, {1}, {.vertices=vertices}).accepted);
+}
+
+TEST_CASE("front_plan.autonomous_defense_dispatches_an_observed_line") {
+    auto scenario = FrontScenario(true);
+    for (auto &profile : scenario.command_setup->hierarchy.officers)
+        profile.command_radius_m = 20.f;
+    c::CommandTask defend;
+    defend.recipient = {10};
+    defend.action = c::TaskKind::Defend;
+    defend.intent.objective_position = {-14, 0, 0};
+    defend.intent.objective_radius_m = 2.f;
+    scenario.command_setup->missions.push_back(defend);
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto unseen = world;
+    auto *unseen_red = FindRegiment(unseen, {2});
+    const Vec3 shift{0, 45, 0};
+    unseen_red->pose.position = unseen_red->pose.position + shift;
+    for (auto soldier : unseen_red->units) {
+        auto *unit = FindUnit(unseen, soldier);
+        unit->pose.position = unit->pose.position + shift;
+    }
+    const FlatNavigationService nav;
+    for (unsigned i = 0; i < 120; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(unseen, {}, {}, nav));
+    }
+    const auto &orders = world.command_state->nodes.front().sent_tasks;
+    REQUIRE(orders.size() == 1);
+    REQUIRE(orders.front().front_assignments.size() == 2);
+    CHECK(orders.front().front_assignments == unseen.command_state->nodes.front().sent_tasks.front().front_assignments);
+    CHECK(orders.front().front_assignments[0].post.position.y < orders.front().front_assignments[1].post.position.y);
+    for (const auto &slot : orders.front().front_assignments) {
+        const auto *own = FindRegiment(world, slot.regiment);
+        REQUIRE(own);
+        REQUIRE(own->order);
+        CHECK(Distance(own->order->point, slot.post.position) < 3.1f);
+    }
+}
+
+TEST_CASE("front_plan.arrow_advances_after_deployment_under_the_same_revision") {
+    auto made = CreateWorld(FrontScenario(), 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    const FlatNavigationService nav;
+    FrontStep(world, nav, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    c::FrontOrder order;
+    order.vertices = {{-16,-14,0}, {-16,14,0}};
+    order.enemy_side = c::FrontSide::Right;
+    order.arrows.push_back({0, {-8,0,0}});
+    const auto plan = c::PreviewFrontOrder(world, {1}, order);
+    REQUIRE(plan.accepted);
+    REQUIRE(plan.assignments.size() == 2);
+    REQUIRE(plan.assignments[0].advance_goal);
+    REQUIRE(plan.assignments[1].advance_goal);
+    const auto packet = c::MakeFrontOrder(world, {1}, order);
+    REQUIRE(packet);
+    FrontStep(world, nav, 2, *packet);
+    for (unsigned i = 0; i < 245; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    for (const auto &slot : plan.assignments) {
+        const auto *own = FindRegiment(world, slot.regiment);
+        REQUIRE(own);
+        CHECK(Distance(own->pose.position, *slot.advance_goal) < 3.2f);
+    }
+}

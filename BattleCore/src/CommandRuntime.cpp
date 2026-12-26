@@ -2,6 +2,7 @@
 #include "CommandBrainCommon.h"
 #include "LocalMelee.h"
 #include "StaffOrders.h"
+#include "FrontPlanInternal.h"
 #include "battle/Control.h"
 #include "battle/DragonOrders.h"
 #include "battle/Formation.h"
@@ -1772,7 +1773,8 @@ StubResult<bool> InitializeCommand(World &world) {
     for (auto mission : missions) {
         const auto *recipient = FindNode(state.hierarchy, mission.recipient);
         if (!ValidTaskRequest(mission) || mission.issuer || mission.created_tick > world.tick ||
-            mission.player_revision || mission.addressed_regiment ||
+            mission.player_revision || mission.addressed_regiment || mission.front ||
+            !mission.front_assignments.empty() ||
             !recipient || !IsCommandRoot(*recipient) ||
             unsigned(mission.status) > unsigned(TaskStatus::Cancelled))
             return {StubStatus::InvalidInput, std::nullopt, "Invalid initial command mission."};
@@ -1813,6 +1815,9 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task, std::optional<Issu
         (!world.scenario.rules.tactical_command && (task.player_revision || task.addressed_regiment)) ||
         (task.addressed_regiment && !input_revision))
         return {StubStatus::InvalidInput, std::nullopt, "Invalid issuing revision or explicitly addressed regiment."};
+    if ((!world.scenario.rules.tactical_command && (task.front || !task.front_assignments.empty())) ||
+        (!task.front && !task.front_assignments.empty()))
+        return {StubStatus::InvalidInput, std::nullopt, "A front must be issued as authorized geometry."};
     if (!recipient || (staff_order ? !StaffTaskAddress(state.hierarchy, task) :
         task.issuer ? task.issuer != recipient->parent : !IsCommandRoot(*recipient)))
         return {StubStatus::InvalidInput, std::nullopt, "Task issuer has no authority."};
@@ -1834,6 +1839,18 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task, std::optional<Issu
                 return {StubStatus::InvalidInput, std::nullopt, "Retry has no matching staff dispatch."};
         } else {
             task.player_revision = input_revision;
+            if (task.front) {
+                if (!input_revision || !task.front_assignments.empty() || task.action != TaskKind::Defend ||
+                    task.intent.target_command || task.intent.target_regiment)
+                    return {StubStatus::InvalidInput, std::nullopt, "Invalid player front order."};
+                auto front = detail::BuildFrontPlan(world, *scope, *task.front);
+                if (!front.accepted)
+                    return {StubStatus::InvalidInput, std::nullopt, "The front has no available assignments."};
+                task.front_assignments = std::move(front.assignments);
+                task.intent.objective_position = task.front->vertices.front();
+                task.intent.objective_radius_m = std::clamp(task.front->tolerance_m, 1.f, 3.f);
+                task.authority = {};
+            }
         }
         if (enemy) {
             const auto observed = BuildSituation(world, state.hierarchy, scope->id, world.tick);
@@ -2328,13 +2345,20 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             context.parent_level = parent->level;
 
         const bool siege = world.scenario.fortress || !world.scenario.siege_segments.empty();
+        if (world.scenario.rules.tactical_command && !siege &&
+            (node.level == Level::Army || node.level == Level::Part))
+            context.shape_front = [&](DecisionProposal &proposal) {
+                detail::ShapeAutonomousFront(world, context, proposal);
+            };
         const bool validate_field_defense = world.scenario.rules.local_melee && !siege;
         // A siege objective can be a closed wall. Check the map edge without testing passability.
         const auto *siege_bounds = world.scenario.rules.local_melee && siege && world.scenario.field_bounds
             ? &*world.scenario.field_bounds : nullptr;
         StubResult<DecisionProposal> decision;
         std::vector<FieldCommitment> provisional_flanks;
-        switch (node.level) {
+        if (auto front = detail::ThinkFront(world, context))
+            decision = {StubStatus::Ready, std::move(front), "Assigned front sector."};
+        else switch (node.level) {
         case Level::Army: {
             context.meeting_engagement = world.scenario.rules.meeting_engagement &&
                                          !world.scenario.objective;
@@ -2706,7 +2730,10 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     proposal.execution_order && IsAttacking(proposal.execution_order->type))
                     proposal.execution_order->type = OrderType::MeleeAssault;
                 if (!regiment->panic && task != runtime->orders.end() &&
-                    task->staff_directive == StaffDirective::RegimentAdvanceLine && proposal.execution_order) {
+                    (task->staff_directive == StaffDirective::RegimentAdvanceLine || !task->front_assignments.empty()) &&
+                    proposal.execution_order) {
+                    if (!task->front_assignments.empty())
+                        proposal.execution_order->facing = task->front_assignments.front().post.yaw;
                     if (proposal.execution_order->type == OrderType::MoveTo)
                         proposal.execution_order->pace = MovementPace::March;
                     else if (proposal.execution_order->type == OrderType::Hold)
