@@ -2,6 +2,7 @@
 #include "battle/DaykanGraph.h"
 #include "CavalryTuning.h"
 #include "battle/FortressEquipment.h"
+#include "battle/FortressSiege.h"
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "MagicRules.h"
@@ -969,9 +970,18 @@ PathResult FindSupportRoute(const NavigationService &navigation, const World &wo
 
 bool SupportTerrainUnreachable(const NavigationService &navigation, const World &world,
                                const RegimentState &moving, Vec3 goal) {
+    if (HighFlight(moving) || FortressDeckMeleePath(world, goal, goal))
+        return false;
+    // Opening a different segment can change the route to a point, but it
+    // cannot make a point inside unrelated, fixed terrain usable.
+    if (!SiegeSegmentAt(world, goal) &&
+        std::ranges::any_of(world.scenario.obstacles, [&](const auto &obstacle) {
+            return TerrainBlocksMovement(obstacle) && TerrainAreaOverlaps(obstacle, {goal, 0.f}, 0.f, 0.f);
+        }))
+        return true;
     // A terrain-matching grid excludes temporary navigation overlays. An intact
     // siege segment may still open and create a route to the objective.
-    if (HighFlight(moving) || !navigation.MatchesTerrain(world.scenario.obstacles) ||
+    if (!navigation.MatchesTerrain(world.scenario.obstacles) ||
         std::ranges::any_of(world.siege_segments, [](const auto &segment) { return segment.remaining_hits; }))
         return false;
     return FindGroundSupportRoute(navigation, world, moving, goal, {}).status == Status::NoPath;

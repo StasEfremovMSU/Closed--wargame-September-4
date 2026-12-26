@@ -7,6 +7,7 @@
 #include "battle/Control.h"
 #include "battle/Officers.h"
 #include "battle/Formation.h"
+#include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
 #include "battle/command/Services.h"
 #include "doctest.h"
@@ -902,10 +903,26 @@ TEST_CASE("runtime.positional_personal_attack_finishes_on_the_designated_line") 
 TEST_CASE("runtime.personal_attack_reports_an_unreachable_search_area") {
     auto scenario = TwoRegimentGroup();
     scenario.rules.tactical_command = scenario.rules.adaptive_battle = true;
-    const Vec3 line{-10.f, 7.f, 0.f};
+    Vec3 line{-10.f, 7.f, 0.f};
     bool temporary = false;
+    bool waiting_for_gate = false;
+    const auto install_gate = [&] {
+        scenario.fortress = MarchFortress{{25.f, 7.f, 0.f}, 12.f, 10.f, .8f, 4.8f};
+        const auto gate = MarchFortressGatehouse(*scenario.fortress);
+        scenario.obstacles.push_back(gate);
+        scenario.siege_segments.push_back({gate, SiegeSegmentKind::Gate});
+        return Vec3{.5f * (gate.min_x + gate.max_x), .5f * (gate.min_y + gate.max_y), 0.f};
+    };
     SUBCASE("the objective lies inside a solid wall") {
         scenario.obstacles.push_back({-12.f, 5.f, -8.f, 9.f, false});
+    }
+    SUBCASE("the solid wall is separate from an intact fortress gate") {
+        install_gate();
+        scenario.obstacles.push_back({-12.f, 5.f, -8.f, 9.f, false});
+    }
+    SUBCASE("the objective lies inside the gate while it is still closed") {
+        line = install_gate();
+        waiting_for_gate = true;
     }
     SUBCASE("the objective is on the other side of a continuous solid wall") {
         scenario.obstacles.push_back({-35.f, 2.f, 20.f, 4.f, false});
@@ -939,7 +956,18 @@ TEST_CASE("runtime.personal_attack_reports_an_unreachable_search_area") {
         REQUIRE(Step(world, {}, {}, nav));
 
     REQUIRE(company.personal_order);
-    if (temporary) {
+    if (waiting_for_gate) {
+        CHECK(SiegeSegmentIntact(world, 1));
+        CHECK(HasPersonalOrder(company));
+        CHECK(company.route.empty());
+        const auto initial_distance = Distance(company.pose.position, line);
+        REQUIRE(DamageSiegeSegment(world, 1, {5}, SiegeGateHits));
+        const GridNavigationService breached_nav(world.scenario.obstacles, .5f, 90, 90, {-30.f, -20.f, 0.f});
+        for (unsigned tick = 0; tick < 40; ++tick)
+            REQUIRE(Step(world, {}, {}, breached_nav));
+        CHECK(HasPersonalOrder(company));
+        CHECK(Distance(company.pose.position, line) < initial_distance - 1.f);
+    } else if (temporary) {
         CHECK(HasPersonalOrder(company));
         CHECK(company.route.empty());
         const Vec3 clear{-24.f, 0.f, 0.f};
