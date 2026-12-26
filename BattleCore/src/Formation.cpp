@@ -11,6 +11,7 @@
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
 #include "OfficerOrderRules.h"
+#include "PassageTraffic.h"
 #include "RegimentStandardRules.h"
 #include "Routing.h"
 #include "TerrainSpeed.h"
@@ -1959,13 +1960,15 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
     const auto lateral = Vec3{-axis.y, axis.x, 0.f};
     const float width = FortressPassageWidth(world, transit, lateral);
     const float radius = regiment.formation.body_radius_m;
-    const bool two_files = width >= 4.f * radius + .6f;
+    const bool breach_lane = UsesTacticalBreachLane(world, transit);
+    const bool two_files = !breach_lane && width >= 4.f * radius + .6f;
     const float gap = two_files ? radius + .16f : 0.f;
     FortressPassageFiles files{{FortressPassageFile{-gap}, FortressPassageFile{gap}}, two_files};
-    if (!inspect_ground_bodies && !UsesDaykanPassageFiles(world, transit))
+    if (!inspect_ground_bodies && !breach_lane && !UsesDaykanPassageFiles(world, transit))
         return files;
 
     const auto center = transit.entry + channel * .5f;
+    const auto clear_length = length + (breach_lane ? PassageExitStep(radius) : 0.f);
     struct Body { float along, offset, clearance; };
     std::vector<Body> portal_bodies;
     const auto collect = [&](Vec3 position, float other_radius) {
@@ -1973,7 +1976,7 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
         const float along = Dot(relative, axis);
         const float offset = Dot(relative, lateral);
         const float clearance = radius + other_radius + .02f;
-        if (along + clearance >= 0.f && along - clearance <= length &&
+        if (along + clearance >= 0.f && along - clearance <= clear_length &&
             std::abs(offset) <= width * .5f + clearance)
             portal_bodies.push_back({along, offset, clearance});
     };
@@ -1983,12 +1986,12 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
         if (std::abs(side) >= clearance)
             return;
         const float reach = std::sqrt(clearance * clearance - side * side);
-        if (body.along + reach >= 0.f && body.along - reach <= length)
+        if (body.along + reach >= 0.f && body.along - reach <= clear_length)
             file.stop = std::min(file.stop, body.along - reach);
     };
     if (contact && !inspect_ground_bodies) {
         for (const auto &[position, other_radius] :
-             contact->GroundBodiesNear(center, length * .5f + width * .5f + radius, regiment.id))
+             contact->GroundBodiesNear(center, clear_length - length * .5f + width * .5f + radius, regiment.id))
             collect(position, other_radius);
     } else {
         // Order delivery has no per-tick contact index. Inspect each figure once
@@ -2014,6 +2017,8 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
     check_file(files.lanes[0]);
     if (files.two_files)
         check_file(files.lanes[1]);
+    if (breach_lane)
+        return files;
     if (files.Blocked()) {
         // Project discs that touch the channel onto offsets of straight files.
         // Then try the actual terrain sweep for the midpoint of each usable gap.
@@ -2331,12 +2336,14 @@ void AdvanceFortressGateWatch(World &world, const LocalMelee *contact) {
 static void AdvanceFortressTransit(World &world, RegimentState &regiment, float dt, const LocalMelee *contact,
                                    std::span<const Obstacle> speed_terrain, bool immobilized) {
     auto &transit = *regiment.fortress_transit;
-    const bool reserved = std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
+    const bool breach_lane = UsesTacticalBreachLane(world, transit);
+    const bool reserved = breach_lane ? BreachLaneReserved(world, regiment, transit) :
+        std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
             return ally.team == regiment.team && !ally.units.empty() && ally.fortress_transit &&
                 ally.fortress_transit->segment == transit.segment && ally.fortress_transit->order < transit.order;
         });
     const bool daykan_passage = UsesDaykanPassageFiles(world, transit);
-    if (reserved && !daykan_passage) {
+    if (reserved && (breach_lane || !daykan_passage)) {
         if (!immobilized)
             transit.progress_tick = world.tick;
         return;
@@ -2481,7 +2488,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     // the tunnel mouth. In shallow courtyards, fan out before the rear posts.
     // The exterior transit already extends past the full gatehouse. Release files at its mouth
     // so a compressed rear rank in the street cannot be held indefinitely at a second line.
-    const float clear_run = outer_gate ? 0.f : inward_assault && post_clearance >= AssaultClearance
+    const float clear_run = breach_lane ? std::min(post_clearance, PassageExitStep(body_radius)) :
+        outer_gate ? 0.f : inward_assault && post_clearance >= AssaultClearance
         ? AssaultClearance : std::min(post_clearance, std::max(2.f, 4.f * body_radius));
     float remaining = 0.f;
     bool cleared = true;
@@ -2637,6 +2645,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             // Keep the two files on their own bends through the gate court. An allied
             // bypass here can step across the other file and send both back toward the jamb.
             const bool inside_tunnel = (in_file && along < length) ||
+                (breach_lane && along >= -.025f && !crossed) ||
                 (passes_court && !crossed && Dot(from - mouth, axis) >= -.025f);
             unit.pose.position = contact->Constrain(unit, destination, inside_tunnel ? 0.f : speed, dt);
         } else {

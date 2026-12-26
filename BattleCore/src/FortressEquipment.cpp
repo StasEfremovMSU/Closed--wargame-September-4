@@ -4,6 +4,7 @@
 #include "Fortress.h"
 #include "FortressBodies.h"
 #include "LocalMelee.h"
+#include "PassageTraffic.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
 #include "battle/Formation.h"
@@ -1108,7 +1109,10 @@ bool EquipmentLandingClear(const World &w, const FortressBodies &bodies, const U
     return !bodies.Occupied(unit, point, DismountClearanceM) &&
         std::ranges::none_of(claims, [&](const auto &claim) {
             return Distance(claim.point, point) < claim.radius + bodies.Radius(unit) + DismountClearanceM;
-        }) && CanStandOnFortressDeck(w, point) && FortressDeckMeleePath(w, landing, point);
+        }) && CanStandOnFortressDeck(w, point) && FortressDeckMeleePath(w, landing, point) &&
+        (!w.scenario.rules.tactical_command ||
+         (!DeckLandingReserved(w, unit, landing, point, bodies.Radius(unit)) &&
+          !EquipmentLandingReserved(w, unit, landing, point, bodies.Radius(unit))));
 }
 
 Vec3 LadderClimbStep(Vec3 from, Vec3 toward, float step) {
@@ -2964,6 +2968,44 @@ void AdvanceDaykanTower(World &w, FortressBodies &bodies, SiegeTowerState &tower
                 AdvanceTowerBoarder(w, bodies, tower, lane, scale);
 }
 } // namespace
+
+bool EquipmentLandingReserved(const World &world, const UnitState &unit, Vec3 from, Vec3 landing, float radius) {
+    const auto reserved = [&](UnitId id, Vec3 lip, Vec3 heading) {
+        const auto *traveller = FindUnit(world, id);
+        if (!traveller || !traveller->alive || traveller->id == unit.id ||
+            traveller->control == ControlMode::PlayerControlled || UnitTeam(world, *traveller) != UnitTeam(world, unit))
+            return false;
+        const auto body = FileBodyRadius(world, *traveller);
+        return PassagePathsOverlap(from, landing, radius, lip, lip + heading * PassageExitStep(body), body);
+    };
+    for (const auto &device : world.siege_equipment)
+        if (EmplacedLadder(world, device))
+            for (size_t lane = 0; lane < ClimbingLanes; ++lane)
+                if (const auto *climber = FindUnit(world, device.crew[lane]);
+                    climber && climber->pose.position.z > device.pose.position.z &&
+                    climber->pose.position.z < LadderTop(world, device).z &&
+                    reserved(climber->id, LadderTop(world, device) + LadderLane(device, lane), Forward(device.pose.yaw)))
+                    return true;
+    const auto scale = world.scenario.fortress->wall_half_thickness / .8f;
+    for (const auto &tower : world.siege_towers) {
+        if (tower.phase != SiegeTowerPhase::Deployed)
+            continue;
+        const auto side = Right(tower.pose.yaw) * scale;
+        const auto heading = Forward(tower.pose.yaw);
+        for (size_t lane = 0; lane < tower.boarders.size(); ++lane) {
+            for (const auto seat : {lane, lane + 2})
+                if (const auto *passenger = FindUnit(world, tower.passengers[seat]);
+                    passenger && Distance(passenger->pose.position, tower.landing) <= 3.f * scale &&
+                    reserved(passenger->id, tower.landing + side * TowerLane(seat), heading))
+                    return true;
+            const auto &boarder = tower.boarders[lane];
+            if (boarder.phase == SiegeTowerBoardingPhase::Landing &&
+                reserved(boarder.unit, tower.landing + side * TowerLane(lane + 2), heading))
+                return true;
+        }
+    }
+    return false;
+}
 
 bool AssignedToSiegeTower(const World &w, const RegimentState &regiment) {
     if (w.siege_towers.empty())

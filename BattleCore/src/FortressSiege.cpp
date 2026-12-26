@@ -1,6 +1,7 @@
 #include "battle/FortressSiege.h"
 #include "Fortress.h"
 #include "LocalMelee.h"
+#include "PassageTraffic.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/MarchMission.h"
@@ -596,6 +597,37 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
         const float mouth = TransitMouth(*fort, exterior, extents, axis, radius);
         const Vec3 entry = center - axis * mouth;
         const Vec3 exit = center + axis * mouth;
+        if (UsesTacticalBreachLane(world, {.segment = id})) {
+            const auto broad = width >= std::max(4.5f * fort->wall_half_thickness / .8f, 4.f * radius + .6f);
+            const std::array offsets{broad ? -.25f * width : 0.f, .25f * width};
+            for (float offset : std::span(offsets).first(broad ? 2 : 1)) {
+                const auto shift = side.lateral * offset;
+                const FortressTransit path{.segment = id, .entry = entry + shift,
+                    .exit = exit + shift, .destination = goal};
+                const auto step = path.exit + axis * PassageExitStep(radius);
+                if (Dot(regiment.pose.position - path.entry, axis) > .05f ||
+                    UnitTerrainLimit(world, regiment.pose.position, path.entry, radius) < 1.f ||
+                    UnitTerrainLimit(world, path.entry, step, radius) < 1.f ||
+                    std::ranges::any_of(posts, [&](Pose post) {
+                        if (const auto &field = world.scenario.field_bounds;
+                            field && (std::abs(post.position.x) + radius > field->half_width_m ||
+                                      std::abs(post.position.y) + radius > field->half_height_m))
+                            return true;
+                        return Dot(post.position - step, axis) < 0.f ||
+                            UnitTerrainLimit(world, step, post.position, radius) < 1.f;
+                    }))
+                    continue;
+                const auto distance = Distance(regiment.pose.position, path.entry) + Distance(step, goal.position);
+                const bool blocked = BreachLaneReserved(world, regiment, path) ||
+                    (wait_for_passage && FindFortressPassageFiles(world, regiment, path).Blocked());
+                if (best && std::pair{blocked, distance} >= std::pair{best_blocked, best_distance})
+                    continue;
+                best = path;
+                best_distance = distance;
+                best_blocked = blocked;
+            }
+            continue;
+        }
         if (Dot(regiment.pose.position - entry, axis) > .05f ||
             Dot(goal.position - exit, axis) < 0.f ||
             UnitTerrainLimit(world, entry, exit, radius) < 1.f ||

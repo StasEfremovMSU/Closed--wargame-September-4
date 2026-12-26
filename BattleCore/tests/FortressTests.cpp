@@ -3,6 +3,7 @@
 #include "JsonBindings.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
+#include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/Magic.h"
@@ -1994,4 +1995,73 @@ TEST_CASE("heroism.first_attacking_ascent_is_once_per_bay") {
     const auto &deed = *std::ranges::find(world.events, HeroicDeed::FirstOnWall, &BattleEvent::deed);
     CHECK(deed.regiment == RegimentId{1});
     CHECK(deed.due_tick == world.regiments.front().hero.push_until);
+}
+
+TEST_CASE("fortress.two_lane_breach keeps concurrent formations in distinct paths through the exit") {
+    bool narrow_exit = false;
+    SUBCASE("two clear paths") {}
+    SUBCASE("one path blocked past the masonry") { narrow_exit = true; }
+    auto scenario = test::Duel();
+    scenario.rules.tactical_command = true;
+    scenario.rules.regiment_tactics = true;
+    InstallFortress(scenario);
+    const Obstacle opening{-.8f, -3.f, .8f, 3.f, false};
+    const auto west = scenario.obstacles[2];
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    scenario.obstacles.push_back({opening.min_x, west.min_y, opening.max_x, opening.min_y, false});
+    scenario.obstacles.push_back(opening);
+    scenario.obstacles.push_back({opening.min_x, opening.max_y, opening.max_x, west.max_y, false});
+    if (narrow_exit)
+        scenario.obstacles.push_back({1.18f, -3.f, 4.f, -.5f, false});
+    scenario.siege_segments = {{opening, SiegeSegmentKind::Wall}};
+    auto &defender = scenario.regiments.front();
+    defender.pose.position = {14.f, 8.f, 0.f};
+    defender.speed = 0.f;
+    scenario.units.front().pose = defender.pose;
+    scenario.units.front().speed = 0.f;
+    auto &left = scenario.regiments.back();
+    left.pose.position = {-3.f, narrow_exit ? 1.5f : -1.5f, 0.f};
+    left.formation = {1, .7f, .23f};
+    left.speed = 3.f;
+    scenario.units.back().pose = left.pose;
+    scenario.units.back().speed = 3.f;
+    auto right = left;
+    right.id = {3};
+    right.pose.position = {-3.f, narrow_exit ? .25f : 1.5f, 0.f};
+    auto follower = scenario.units.back();
+    follower.id = {3};
+    follower.regiment = right.id;
+    follower.pose = right.pose;
+    scenario.regiments.push_back(right);
+    scenario.units.push_back(follower);
+    auto made = CreateWorld(scenario, 8513);
+    REQUIRE(made);
+    auto &world = made.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    REQUIRE(DamageSiegeSegment(world, 1, {2}, SiegeWallHits));
+    FlatNavigationService nav;
+    for (const auto id : {RegimentId{2}, RegimentId{3}}) {
+        auto &company = *FindRegiment(world, id);
+        company.order = Order{.id = {world.next_order_id++}, .recipient = id, .type = OrderType::MoveTo,
+            .priority = SiegeAssaultPriority, .point = {7.f, id.value == 2 && !narrow_exit ? -1.5f : 1.5f, 0.f},
+            .status = OrderStatus::Active, .facing = 0.f};
+        REQUIRE(UpdateFortressTransit(world, company, &nav));
+    }
+
+    bool concurrent = false;
+    bool both_crossed = false;
+    for (; world.tick < 230 && !both_crossed; ++world.tick) {
+        AdvanceFormations(world, .05f);
+        const auto first = FindUnit(world, {2})->pose.position;
+        const auto second = FindUnit(world, {3})->pose.position;
+        CAPTURE(world.tick);
+        if (std::abs(first.x) < 1.f && std::abs(second.x) < 1.f) {
+            concurrent = true;
+            REQUIRE(Distance(first, second) >= .46f);
+        }
+        both_crossed = first.x > 3.f && second.x > 3.f;
+    }
+    CHECK(concurrent == !narrow_exit);
+    CHECK(both_crossed);
 }

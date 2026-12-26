@@ -2,6 +2,7 @@
 #include "Fortress.h"
 #include "FortressBodies.h"
 #include "LocalMelee.h"
+#include "PassageTraffic.h"
 #include "MagicRules.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
@@ -2267,6 +2268,17 @@ struct LadderTravel {
             ++nearest;
         return nearest;
     }
+
+    float Remaining(Vec3 from) const {
+        const auto next = Next(from);
+        const auto leg = points[next] - points[next - 1];
+        const auto length = Length(leg);
+        float remaining = length > 0.f ? length - std::clamp(Dot(from - points[next - 1], leg) / length,
+                                                              0.f, length) : 0.f;
+        for (size_t i = next + 1; i < count; ++i)
+            remaining += Distance(points[i - 1], points[i]);
+        return remaining;
+    }
 };
 
 template<class Consider>
@@ -2283,8 +2295,12 @@ void ClimbLandingCandidates(Vec3 mouth, float radius, float width, Consider cons
 
 bool ClimbLandingFree(const World &world, const FortressBodies &bodies, const UnitState &unit,
                       float radius, Vec3 mouth, Vec3 seat) {
-    return ShareFortressDeck(world, mouth, seat) && !bodies.Occupied(unit, seat) &&
-        std::ranges::none_of(world.fortress_climbs, [&](const FortressClimb &other) {
+    if (!ShareFortressDeck(world, mouth, seat) || bodies.Occupied(unit, seat))
+        return false;
+    if (world.scenario.rules.tactical_command)
+        return !DeckLandingReserved(world, unit, mouth, seat, radius) &&
+            !EquipmentLandingReserved(world, unit, mouth, seat, radius);
+    return std::ranges::none_of(world.fortress_climbs, [&](const FortressClimb &other) {
             return other.unit != unit.id && other.landing &&
                 Distance(*other.landing, seat) < radius + bodies.Radius(*FindUnit(world, other.unit));
         });
@@ -2293,13 +2309,30 @@ bool ClimbLandingFree(const World &world, const FortressBodies &bodies, const Un
 std::optional<Vec3> FindClimbLanding(const World &world, const FortressBodies &bodies, const UnitState &unit,
                                       float radius, const DeckLink &link, bool up, std::optional<Vec3> onward) {
     const auto mouth = up ? link.upper : link.lower;
+    const auto can_disperse = [&](Vec3 seat) {
+        if (!world.scenario.rules.tactical_command)
+            return true;
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto step = seat + Forward(float(i) * (Pi / 4.f)) * PassageExitStep(radius);
+            if (ShareFortressDeck(world, seat, step) && ClimbSweepClear(world, bodies, unit, radius, seat, step) &&
+                !DeckLandingReserved(world, unit, seat, step, radius) &&
+                !EquipmentLandingReserved(world, unit, seat, step, radius))
+                return true;
+        }
+        // The first figure can establish a foothold beside an enemy controlling the lip.
+        return std::ranges::any_of(bodies.Nearby(seat, 1.35f), [&](const UnitState *enemy) {
+            return UnitTeam(world, *enemy) != UnitTeam(world, unit) &&
+                Distance(seat, enemy->pose.position) <= 1.35f &&
+                ShareFortressDeck(world, seat, enemy->pose.position);
+        });
+    };
     std::optional<Vec3> best;
     float best_cost = NoRoute;
     ClimbLandingCandidates(mouth, radius, LadderLandingWidth, [&](Vec3 seat) {
         if (!up && link.roof_lip && Dot(seat - mouth, link.roof_lip->front() - mouth) > EndpointTolerance)
             return;
         const float cost = Distance(mouth, seat) + (onward ? Distance(seat, *onward) : 0.f);
-        if (cost >= best_cost || !ClimbLandingFree(world, bodies, unit, radius, mouth, seat))
+        if (cost >= best_cost || !ClimbLandingFree(world, bodies, unit, radius, mouth, seat) || !can_disperse(seat))
             return;
         const LadderTravel rail(link, up, seat);
         if (ClimbSweepClear(world, bodies, unit, radius, rail.points[rail.count - 2], seat)) {
@@ -2472,6 +2505,13 @@ bool DeckRoutes::MoveClimb(World &world, FortressBodies &bodies, UnitState &unit
         }
     }
     const bool mobile = ClimbMagicAllowsMovement(world, unit);
+    const bool tactical = world.scenario.rules.tactical_command;
+    if (tactical && (!mobile || (contact && contact->HoldForWindup(unit)))) {
+        climb.observed_tick = tick;
+        climb.sample = from;
+        climb.stalled_ticks = 0;
+        return true;
+    }
     if (mobile && !blocked_flight) {
         if (!climb.landing || !ClimbLandingFree(world, bodies, unit, radius, mouth, *climb.landing))
             climb.landing = FindClimbLanding(world, bodies, unit, radius, link, up, goal.onward);
@@ -2481,7 +2521,12 @@ bool DeckRoutes::MoveClimb(World &world, FortressBodies &bodies, UnitState &unit
 
     if (tick - climb.observed_tick >= ClimbWatchInterval) {
         climb.observed_tick = tick;
-        climb.stalled_ticks = Distance(from, climb.sample) < ClimbProgress
+        float advance = Distance(from, climb.sample);
+        if (tactical && climb.underway) {
+            const LadderTravel path(link, up, climb.landing.value_or(mouth));
+            advance = path.Remaining(climb.sample) - path.Remaining(from);
+        }
+        climb.stalled_ticks = advance < ClimbProgress
             ? std::min(ClimbRecoveryInterval, climb.stalled_ticks + ClimbWatchInterval) : 0;
         climb.sample = from;
         if (climb.stalled_ticks >= ClimbRecoveryInterval && CanRepositionClimbUnit(world, unit)) {

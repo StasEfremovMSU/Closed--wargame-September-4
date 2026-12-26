@@ -7,6 +7,7 @@
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/Magic.h"
 #include "battle/MarchMission.h"
 #include "battle/Navigation.h"
 #include "battle/Snapshot.h"
@@ -1431,4 +1432,46 @@ TEST_CASE("fortress.Daykan a reclosed outer gate lets an earlier wave fight at t
     CHECK(DamageSiegeSegment(world, inner, attacker.id, 1));
     attacker.pose.position = {-55.f, -20.f, 0.f};
     CHECK_FALSE(DamageSiegeSegment(world, inner, attacker.id, 1));
+}
+
+TEST_CASE("fortress.opposing_climbs a suspended climber keeps the flight without raising a physical jam") {
+    constexpr Vec3 roof{-51.56f, -45.f, 7.58f};
+    auto scenario = DaykanWall(roof);
+    scenario.rules.tactical_command = true;
+    const auto ladders = FortressRoofLadderPaths(*scenario.fortress);
+    const auto flight = std::ranges::find_if(ladders, [&](const auto &ladder) {
+        return ladder.roof_lip && Distance(ladder.upper, roof) < 3.5f && ladder.lower.y > roof.y;
+    });
+    REQUIRE(flight != ladders.end());
+    scenario.units.front().speed = 0.f;
+    auto made = CreateWorld(scenario, 8513);
+    REQUIRE(made);
+    auto &world = made.value;
+    auto &climber = *FindUnit(world, {2});
+    const auto rail = flight->roof_lip->front() - flight->lower;
+    climber.pose.position = flight->lower + rail * .36f;
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    REQUIRE_FALSE(world.fortress_climbs.empty());
+    const auto frozen = climber.pose.position;
+    world.magic_effects.push_back({.spell = SpellKind::BookTimeStasis, .expires_tick = 500,
+                                  .location = frozen, .time_length_m = 20.f, .time_width_m = 8.f});
+    REQUIRE(IsTimeSuspended(world, climber.regiment, climber.id));
+    for (; world.tick < 123; ++world.tick)
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(climber.pose.position == frozen);
+    CHECK(SiegeClimbJamsDebug(world).empty());
+    REQUIRE_FALSE(world.fortress_climbs.empty());
+    CHECK(world.fortress_climbs.front().underway);
+
+    world.magic_effects.clear();
+    auto restored = Restore(Capture(world));
+    REQUIRE(restored);
+    auto &replay = restored.value;
+    for (; world.tick < 190 && climber.pose.position.z != flight->upper.z; ++world.tick) {
+        replay.tick = world.tick;
+        AdvanceCourtyardAssault(world, .05f, nullptr);
+        AdvanceCourtyardAssault(replay, .05f, nullptr);
+        REQUIRE(StateHash(replay) == StateHash(world));
+    }
+    CHECK(climber.pose.position.z == doctest::Approx(flight->upper.z));
 }
