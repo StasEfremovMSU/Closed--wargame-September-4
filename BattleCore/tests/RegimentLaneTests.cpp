@@ -827,9 +827,12 @@ TEST_CASE("navigation.soldiers_from_the_same_formation_can_swap_posts") {
 }
 
 TEST_CASE("navigation.corridor_reform") {
-    bool explicit_column = false;
+    enum class Replacement { None, ArrivalWidth, ReformWidth, ReformShape };
+    auto replacement = Replacement::None;
     SUBCASE("the line assembles beyond the corridor") {}
-    SUBCASE("a new personal width assignment keeps the column") { explicit_column = true; }
+    SUBCASE("a new personal width assignment keeps the column") { replacement = Replacement::ArrivalWidth; }
+    SUBCASE("an immediate width change keeps the selected formation") { replacement = Replacement::ReformWidth; }
+    SUBCASE("an immediate shape change leaves a valid snapshot") { replacement = Replacement::ReformShape; }
 
     auto scenario = test::Duel(12);
     scenario.rules.tactical_command = true;
@@ -895,11 +898,34 @@ TEST_CASE("navigation.corridor_reform") {
                         Distance(FindUnit(world, march.units[i])->pose.position,
                                  FindUnit(world, march.units[j])->pose.position));
         }
-        if (explicit_column && saw_narrow && !new_width && march.pose.position.x > -8.f) {
-            auto adjusted = move;
-            adjusted.move_columns = march.formation.columns;
-            REQUIRE(SubmitOrder(world, adjusted) == Status::Ok);
-            REQUIRE(SubmitOrder(*replay, adjusted) == Status::Ok);
+        if (replacement != Replacement::None && saw_narrow && !new_width && march.pose.position.x > -8.f) {
+            REQUIRE(march.march_corridor);
+            if (replacement == Replacement::ArrivalWidth) {
+                auto adjusted = move;
+                adjusted.move_columns = march.formation.columns;
+                REQUIRE(SubmitOrder(world, adjusted) == Status::Ok);
+                REQUIRE(SubmitOrder(*replay, adjusted) == Status::Ok);
+            } else {
+                auto formation = march.formation;
+                if (replacement == Replacement::ReformShape)
+                    formation.shape = FormationShape::Square;
+                else
+                    formation.columns = 2;
+                Command command{CommandKind::ReformRegiment};
+                command.regiment = march.id;
+                command.formation = formation;
+                const CommandEnvelope envelope{world.tick, 1, command};
+                REQUIRE(Step(world, std::span{&envelope, 1u}, {}, navigation));
+                CHECK(march.formation == formation);
+                const nlohmann::json snapshot = Capture(world);
+                auto restored = Restore(snapshot.get<Snapshot>());
+                REQUIRE(restored);
+                CHECK(StateHash(restored.value) == StateHash(world));
+                CHECK_FALSE(march.march_corridor);
+                if (replacement == Replacement::ReformShape)
+                    return;
+                replay = std::move(restored.value);
+            }
             new_width = true;
         }
         for (const auto &unit : world.units) {
@@ -917,16 +943,17 @@ TEST_CASE("navigation.corridor_reform") {
     CAPTURE(march.waypoint);
     CAPTURE(march.route.size());
     CHECK(saw_narrow);
-    CHECK(saw_wide_again == !explicit_column);
-    CHECK(new_width == explicit_column);
+    CHECK(saw_wide_again == (replacement == Replacement::None));
+    CHECK(new_width == (replacement != Replacement::None));
     CHECK(minimum_clearance >= .499f);
     CHECK(march.order->status == OrderStatus::Completed);
     CHECK(Distance(march.pose.position, move.point) < .02f);
-    if (explicit_column) {
-        REQUIRE(march.order->move_columns);
+    if (replacement != Replacement::None) {
+        const auto frontage = replacement == Replacement::ArrivalWidth ? march.order->move_columns : std::optional{2u};
+        REQUIRE(frontage);
         for (int tick = 0; tick < 90; ++tick)
             REQUIRE(Step(world, {}, {}, navigation));
-        CHECK(march.formation.columns == *march.order->move_columns);
+        CHECK(march.formation.columns == *frontage);
         CHECK_FALSE(march.march_corridor);
     }
 }

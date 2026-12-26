@@ -1064,9 +1064,12 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
                                 s.shape != FormationShape::Rectangle;
     const bool changed_shape = r->formation.shape != s.shape;
     const bool changed_frontage = r->formation.columns != s.columns;
-    const bool changed_layout = r->formation != s || r->slots.size() != r->units.size();
+    const bool changed_formation = r->formation != s;
+    const bool changed_layout = changed_formation || r->slots.size() != r->units.size();
     if (changed_layout)
         r->march_lane.reset();
+    if (changed_formation)
+        r->march_corridor.reset();
     if (changed_shape) {
         if (r->follow_position == RegimentFollowPosition::FrontRank && s.shape != FormationShape::Rectangle)
             ClearRegimentFollowing(w, r->following_officer);
@@ -2857,15 +2860,14 @@ void UpdateCorridorFormation(World &world, RegimentState &r) {
                    unit.skirmisher_returning || IsAtFormationPost(r, unit);
         });
     };
-    auto &corridor = *r.march_corridor;
-    if (corridor.forming) {
+    if (r.march_corridor->forming) {
         if (!gathered())
             return;
-        if (r.formation.columns == corridor.deploy_columns) {
+        if (r.formation.columns == r.march_corridor->deploy_columns) {
             r.march_corridor.reset();
             return;
         }
-        corridor.forming = false;
+        r.march_corridor->forming = false;
     }
 
     if (r.march_lane || r.melee_engaged || r.panic || r.disordered ||
@@ -2873,7 +2875,7 @@ void UpdateCorridorFormation(World &world, RegimentState &r) {
         (r.waypoint < r.route.size() && world.tick % 10 != r.id.value % 10))
         return;
 
-    const auto columns = corridor.deploy_columns;
+    const auto columns = r.march_corridor->deploy_columns;
     auto deployment = r;
     deployment.formation.columns = columns;
     if (!CanRefileMarchHere(world, r, deployment.formation) || !gathered())
