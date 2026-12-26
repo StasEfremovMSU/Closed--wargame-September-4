@@ -12,6 +12,7 @@
 #include "LocalMelee.h"
 #include "PersonalCombatRules.h"
 #include "OfficerOrderRules.h"
+#include "OrderArbitration.h"
 #include "MagicRules.h"
 #include "RegimentDiscipline.h"
 #include "RegimentStandardRules.h"
@@ -140,7 +141,7 @@ void SetBatteryDeployment(World &world, RegimentState &battery, bool deploy) {
     battery.battery_limbered = !deploy;
 }
 
-Status ApplyFireInstruction(World &w, const Command &packet) {
+Status ApplyFireInstruction(World &w, const Command &packet, std::optional<command::IssueRevision> revision) {
     auto *regiment = FindRegiment(w, packet.regiment);
     if (!regiment || regiment->units.empty())
         return Status::NotFound;
@@ -164,7 +165,8 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
     }
     if (packet.kind == CommandKind::ResumeRegimentInitiative) {
         std::erase_if(w.pending_orders, [&](const Order &order) {
-            return order.recipient == regiment->id && order.player_direct;
+            return order.recipient == regiment->id && order.player_direct &&
+                (!revision || order.player_revision <= revision);
         });
         if (regiment->order && regiment->order->player_direct)
             regiment->order->status = OrderStatus::Cancelled;
@@ -367,6 +369,38 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
         const auto &packet = e.command;
         const auto revision = w.scenario.rules.tactical_command
             ? std::optional(command::IssueRevision{e.tick, e.sequence}) : std::nullopt;
+        if (revision && command::detail::WaitsForSafeRegimentTransition(packet)) {
+            if (const auto *regiment = FindRegiment(w, packet.regiment)) {
+                if (e.tick < w.tick && ((regiment->personal_order &&
+                    regiment->personal_order->revision > *revision) ||
+                    std::ranges::any_of(w.pending_orders, [&](const auto &order) {
+                        return order.recipient == regiment->id && order.player_revision > revision &&
+                            order.delivery_tick <= w.tick && (!order.expiry_tick || order.expiry_tick > w.tick);
+                    })))
+                    continue;
+                if (InUnsafeOrderTransition(w, *regiment)) {
+                    const bool signal = local_signals && (packet.follow_enabled ||
+                        packet.kind == CommandKind::ResumeRegimentInitiative);
+                    if (signal && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+                                                packet.unit, packet.regiment))
+                        continue;
+                    const bool authorized = packet.unit && packet.unit == w.controlled && (signal ||
+                        regiment->following_officer == packet.unit || CanCommandRegiment(w, packet.unit, packet.regiment));
+                    if (authorized) {
+                        // Keep the original issue revision across the wait and any save/restore.
+                        std::erase_if(future, [&](const auto &waiting) {
+                            return waiting.command.regiment == packet.regiment && waiting.tick <= w.tick &&
+                                command::detail::WaitsForSafeRegimentTransition(waiting.command);
+                        });
+                        future.push_back(e);
+                    } else {
+                        w.events.push_back({{w.next_event_id++}, w.tick, EventKind::CommandRejected,
+                            packet.unit, {}, packet.regiment, 0.f, "unavailable or invalid command target"});
+                    }
+                    continue;
+                }
+            }
+        }
         if (packet.kind == CommandKind::OfficerOrder) {
             ApplyOfficerOrder(w, packet, nav, revision);
             continue;
@@ -568,7 +602,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
             if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
                                                packet.unit, packet.regiment))
                 continue;
-            status = ApplyFireInstruction(w, packet);
+            status = ApplyFireInstruction(w, packet, revision);
             if (status == Status::Ok) {
                 std::string_view reason = "regiment fire order delivered";
                 if (packet.kind == CommandKind::ResumeRegimentInitiative)

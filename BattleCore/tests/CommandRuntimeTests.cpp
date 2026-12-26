@@ -711,6 +711,114 @@ TEST_CASE("runtime.tactical_handoff_matches_batched_and_streamed_input") {
     CHECK(own->personal_order->end == PersonalOrderEnd::Completed);
 }
 
+TEST_CASE("runtime.tactical_deliveries_commit_only_the_winning_order") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = true;
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    const RegimentId regiment{1};
+    const auto *own = FindRegiment(world, regiment);
+    REQUIRE(own);
+    Order first{.recipient = regiment, .type = OrderType::MoveTo, .point = own->pose.position + Vec3{0.f, 3.f, 0.f}};
+    Order winner = first;
+    winner.priority = PlayerOrderPriority;
+    winner.point = winner.point + Vec3{3.f, 0.f, 0.f};
+    REQUIRE(SubmitOrder(world, first) == Status::Ok);
+    REQUIRE(SubmitOrder(world, winner) == Status::Ok);
+    const auto winning_id = world.pending_orders.back().id;
+    auto legacy = world;
+    legacy.scenario.rules.tactical_command = false;
+    REQUIRE(Step(legacy, {}, {}, FlatNavigationService{}));
+    REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    REQUIRE(own->order);
+    CHECK(own->order->id == winning_id);
+    auto delivered = [&](const auto &event) {
+        return event.regiment == regiment && event.kind == EventKind::OrderChanged && event.reason == "order delivered";
+    };
+    CHECK(std::ranges::count_if(legacy.events, delivered) == 2);
+    CHECK(std::ranges::count_if(world.events, delivered) == 1);
+}
+
+TEST_CASE("runtime.equivalent_tactical_delivery_preserves_the_march") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = true;
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    const auto *own = FindRegiment(world, {1});
+    FlatNavigationService nav;
+    Order march{.recipient = {1}, .type = OrderType::MoveTo, .priority = 5,
+                .point = own->pose.position + Vec3{0.f, 15.f, 0.f}};
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(own->order);
+    const auto first = own->order->id;
+    march.priority = 6;
+    march.created_tick = march.delivery_tick = world.tick;
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(own->order->id == first);
+    CHECK(own->order->priority == 6);
+    CHECK(std::ranges::none_of(world.events, [](const auto &event) {
+        return event.regiment == RegimentId{1} && event.kind == EventKind::OrderChanged &&
+            event.reason == "order delivered";
+    }));
+}
+
+TEST_CASE("runtime.tactical_station_switch_survives_save_between_reconsiderations") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = true;
+    auto made = CreateWorld(scenario, 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    auto &leaf = world.command_state->nodes.back();
+    const auto *own = FindRegiment(world, {3});
+    FlatNavigationService nav;
+    c::CommandTask parent;
+    parent.recipient = {3};
+    parent.not_before_tick = 500;
+    const auto accepted_parent = c::SubmitTask(world, parent);
+    REQUIRE(accepted_parent.value);
+
+    c::CommandTask station;
+    station.parent_task = *accepted_parent.value;
+    station.issuer = {3};
+    station.recipient = {5};
+    station.action = c::TaskKind::MoveToArea;
+    station.priority = 5;
+    station.intent.objective_position = own->pose.position + Vec3{-18.f, 0.f, 0.f};
+    const auto first = c::SubmitTask(world, station);
+    REQUIRE(first.value);
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(own->order);
+    REQUIRE(leaf.memory.active_task == *first.value);
+    const auto march = own->order->id;
+
+    station.intent.objective_position = station.intent.objective_position + Vec3{0.f, 7.f, 0.f};
+    const auto moved = c::SubmitTask(world, station);
+    REQUIRE(moved.value);
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(own->order->id == march);
+    CHECK(leaf.memory.active_task == *first.value);
+
+    test::TempDir temp;
+    const auto path = temp.path / "during-reconsideration.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    auto loaded = io::LoadSnapshot(path);
+    REQUIRE(loaded);
+    REQUIRE(StateHash(loaded.value.state) == StateHash(world));
+    const Tick next = leaf.schedule.next_think_tick;
+    while (world.tick <= next) {
+        REQUIRE(Step(loaded.value.state, {}, {}, nav));
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(StateHash(loaded.value.state) == StateHash(world));
+    }
+    CHECK(leaf.memory.active_task == *moved.value);
+    CHECK(own->order->id != march);
+    CHECK(own->order->point == station.intent.objective_position);
+}
+
 TEST_CASE("runtime.personal_attack_searches_the_last_observed_position") {
     auto scenario = TwoRegimentGroup();
     scenario.rules.tactical_command = scenario.rules.adaptive_battle = true;

@@ -218,7 +218,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(DecisionRecord, tick, cause, sel
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(BrainMemory, state, state_entered_tick,
                                                 task_started_tick, active_task, task_status, target,
                                                 goal, remembered_contacts, recent_decisions,
-                                                acknowledged_tasks, last_think_tick)
+                                                acknowledged_tasks, last_think_tick, pending_attack_target,
+                                                pending_assignment)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(NodeRuntime, node, memory, orders, reports,
                                                 schedule, last_order_id, sent_tasks)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CommandSetup, hierarchy, missions)

@@ -223,6 +223,10 @@ struct Hash {
         }
         n(v.acknowledged_tasks.size()); for (auto x : v.acknowledged_tasks) id(x);
         n(v.last_think_tick);
+        if (v.pending_attack_target || v.pending_assignment) {
+            text("pending regiment decision");
+            id(v.pending_attack_target); id(v.pending_assignment);
+        }
     }
     void node_runtime(const NodeRuntime &v) {
         id(v.node); memory(v.memory); n(v.orders.size());
@@ -322,6 +326,12 @@ Result<bool> ValidateCommandState(const World &world, const CommandState &state)
                 return bad("active task ID is outside its counter");
             max_task = std::max(max_task, runtime.memory.active_task.value);
         }
+        if ((runtime.memory.pending_attack_target || runtime.memory.pending_assignment) &&
+            (!world.scenario.rules.tactical_command ||
+             FindNode(state.hierarchy, runtime.node)->level != Level::Regiment ||
+             (runtime.memory.pending_attack_target && !FindRegiment(world, runtime.memory.pending_attack_target)) ||
+             runtime.memory.pending_assignment.value >= state.next_task_id.value))
+            return bad("invalid pending regiment decision");
         for (const auto &task : runtime.orders) {
             if (!ValidTask(task, state.hierarchy, world, world.tick))
                 return bad("invalid active command task");

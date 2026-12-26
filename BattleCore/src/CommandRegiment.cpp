@@ -1,4 +1,4 @@
-#include "CommandBrainCommon.h"
+#include "OrderArbitration.h"
 namespace battle::command {
 StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
     using namespace detail;
@@ -6,6 +6,8 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
     if (prepared.status != StubStatus::Ready)
         return {prepared.status, std::nullopt, prepared.reason};
     auto p = std::move(*prepared.value);
+    if (p.task || c.situation->own.panic || !c.node->commander || p.expired)
+        p.memory.pending_attack_target = {};
     TacticalOption option;
     option.destination = c.situation->own.pose.position;
     FsmState state = FsmState::Holding;
@@ -48,6 +50,18 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
         state = p.memory.state;
         status = p.memory.task_status;
         reason = "Terminal task awaits replacement.";
+        return finish();
+    }
+    if (!p.task && c.tactical_command) {
+        const char *selection_reason = nullptr;
+        if (const auto *target = ArbitrateLocalAttack(c, p, selection_reason)) {
+            state = FsmState::Attacking;
+            option.action = TaskKind::Attack;
+            option.target_regiment = target->regiment;
+            option.destination = p.memory.state == FsmState::Attacking && p.memory.target == target->regiment
+                ? p.memory.goal : target->estimated_pose.position;
+        }
+        reason = selection_reason;
         return finish();
     }
     if (!p.task) {

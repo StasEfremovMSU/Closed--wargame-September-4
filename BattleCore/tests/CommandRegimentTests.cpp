@@ -29,6 +29,7 @@ struct BrainFixture : test::CommandFixture {
         context.memory = &memory;
         context.orders = tasks;
         context.current_formation = world.regiments[0].formation;
+        context.tactical_command = world.scenario.rules.tactical_command;
         return context;
     }
     c::DecisionProposal Think(Tick tick = 0) {
@@ -297,6 +298,76 @@ TEST_CASE("regiment_fsm.commitment_cannot_keep_an_attack_after_contact_is_lost")
     CHECK(lost.execution_order->type == OrderType::Hold);
     CHECK_FALSE(lost.execution_order->target_regiment);
     CHECK(f.memory.state == c::FsmState::Regrouping);
+}
+
+TEST_CASE("regiment_fsm.stable_assignment") {
+    BrainFixture f;
+    f.world.scenario.rules.tactical_command = true;
+    f.tasks.clear();
+    auto &profile = f.hierarchy.officers.back();
+    profile.initiative = profile.aggression = 1.f;
+    profile.minimum_commitment_ticks = 0;
+    auto enemy = f.situation.contacts.front();
+    enemy.source = c::ObservationSource::Direct;
+    enemy.estimated_strength = 2.f;
+    enemy.estimated_pose.position = f.situation.own.pose.position + Vec3{5.f, 0.f, 0.f};
+    auto challenger = enemy;
+    challenger.regiment = {3};
+    f.situation.contacts = {enemy, challenger};
+    const auto original = f.Think();
+    REQUIRE(original.execution_order);
+    CHECK(original.execution_order->target_regiment == RegimentId{2});
+
+    auto &other = f.situation.contacts[1];
+    other.estimated_strength = 1.99f;
+    CHECK(f.Think(10).execution_order->target_regiment == RegimentId{2});
+    CHECK(f.Think(20).execution_order->target_regiment == RegimentId{2});
+    other.estimated_strength = 1.f;
+    CHECK(f.Think(30).execution_order->target_regiment == RegimentId{2});
+    other.estimated_strength = 2.01f;
+    CHECK(f.Think(40).execution_order->target_regiment == RegimentId{2});
+    other.estimated_strength = 1.f;
+    CHECK(f.Think(50).execution_order->target_regiment == RegimentId{2});
+    CHECK(f.Think(60).execution_order->target_regiment == RegimentId{3});
+
+    f.situation.contacts.pop_back();
+    const auto lost = f.Think(61);
+    CHECK(lost.execution_order->target_regiment == RegimentId{2});
+    CHECK(lost.explanation != original.explanation);
+    f.situation.own.panic = true;
+    const auto panic = f.Think(62);
+    CHECK(panic.execution_order->type == OrderType::Withdraw);
+    CHECK(panic.explanation != lost.explanation);
+}
+
+TEST_CASE("regiment_fsm.generated_station_change_requires_two_consistent_decisions") {
+    BrainFixture f;
+    f.world.scenario.rules.tactical_command = true;
+    const auto own = f.situation.own.pose.position;
+    auto &first = f.tasks.front();
+    first.parent_task = {20};
+    first.action = c::TaskKind::MoveToArea;
+    first.intent.objective_position = own + Vec3{10.f, 0.f, 0.f};
+    REQUIRE(f.Think().source_task == c::TaskId{1});
+
+    auto replacement = first;
+    replacement.id = {2};
+    replacement.intent.objective_position = own + Vec3{10.f, .2f, 0.f};
+    f.tasks.push_back(replacement);
+    CHECK(f.Think(10).source_task == c::TaskId{1});
+    CHECK(f.Think(20).source_task == c::TaskId{1});
+    replacement.id = {3};
+    replacement.intent.objective_position = own + Vec3{10.f, 5.f, 0.f};
+    f.tasks.push_back(replacement);
+    CHECK(f.Think(30).source_task == c::TaskId{1});
+    CHECK(f.Think(40).source_task == c::TaskId{3});
+
+    auto explicit_order = replacement;
+    explicit_order.id = {4};
+    explicit_order.priority = PlayerOrderPriority;
+    explicit_order.intent.objective_position = own + Vec3{5.f, -5.f, 0.f};
+    f.tasks.push_back(explicit_order);
+    CHECK(f.Think(41).source_task == c::TaskId{4});
 }
 
 TEST_CASE("regiment_fsm.approaches_a_new_group_attack_assignment_until_contact") {

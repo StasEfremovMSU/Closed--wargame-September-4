@@ -225,9 +225,10 @@ bool StaffObjectiveCleared(const World &world, const CommandTask &task) {
     return !enemy || enemy->units.empty() || enemy->panic;
 }
 
-void CancelObsoleteAssignments(NodeRuntime &runtime, Tick tick) {
+void CancelObsoleteAssignments(NodeRuntime &runtime, Tick tick, bool keep_current = false) {
     for (auto &old : runtime.orders) {
-        if (!old.issuer || old.status != TaskStatus::Active)
+        if (!old.issuer || old.status != TaskStatus::Active ||
+            (keep_current && old.id == runtime.memory.active_task))
             continue;
         const auto replaced = [&](const auto &assignment) {
             const bool staff_replacement = detail::StaffGroupDirective(assignment.staff_directive) &&
@@ -2225,9 +2226,11 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             schedules.push_back(runtime.schedule);
             continue;
         }
+        const bool tactical_leaf = world.scenario.rules.tactical_command && node->level == Level::Regiment;
         const bool new_order =
             std::any_of(runtime.orders.begin(), runtime.orders.end(), [&](const auto &task) {
-                return task.status == TaskStatus::Active && task.id != runtime.memory.active_task;
+                return task.status == TaskStatus::Active && task.id != runtime.memory.active_task &&
+                    (!tactical_leaf || task.received_tick == world.tick || task.not_before_tick == world.tick);
             });
         const bool new_report =
             std::any_of(runtime.reports.begin(), runtime.reports.end(),
@@ -2253,14 +2256,18 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         const auto *node_ptr = FindNode(state.hierarchy, id);
         if (!runtime || !node_ptr)
             return {StubStatus::InvalidInput, std::nullopt, "Scheduled node is missing."};
-        if (world.scenario.rules.tactical_command && node_ptr->level == Level::Regiment) {
-            if (auto *regiment = FindRegiment(world, node_ptr->regiment);
-                regiment && HasPersonalOrder(*regiment)) {
-                regiment->staff_fire_target = {};
-                continue;
+        const bool tactical_leaf = world.scenario.rules.tactical_command && node_ptr->level == Level::Regiment;
+        if (tactical_leaf) {
+            if (auto *regiment = FindRegiment(world, node_ptr->regiment)) {
+                if (InUnsafeOrderTransition(world, *regiment))
+                    continue;
+                if (HasPersonalOrder(*regiment)) {
+                    regiment->staff_fire_target = {};
+                    continue;
+                }
             }
         }
-        CancelObsoleteAssignments(*runtime, world.tick);
+        CancelObsoleteAssignments(*runtime, world.tick, tactical_leaf);
         for (auto &task : runtime->orders) {
             if (detail::StaffLeafDirective(task.staff_directive) && task.status == TaskStatus::Active &&
                 StaffObjectiveCleared(world, task))
@@ -2573,6 +2580,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             break;
         }
         case Level::Regiment:
+            context.tactical_command = tactical_leaf;
             if (auto *regiment = FindRegiment(world, node.regiment)) {
                 context.current_formation = regiment->formation;
                 context.in_melee_with = [&, regiment](RegimentId enemy) {
@@ -2649,10 +2657,13 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         if (level_audit)
             ++level_audit->brain_decisions;
         auto proposal = std::move(*decision.value);
+        const auto previous_assignment = runtime->memory.active_task;
         runtime->memory = *proposal.next_memory;
         for (auto &task : runtime->orders)
             if (task.id == runtime->memory.active_task)
                 task.status = runtime->memory.task_status;
+        if (tactical_leaf && previous_assignment != runtime->memory.active_task)
+            CancelObsoleteAssignments(*runtime, world.tick);
 
         for (auto &report : proposal.reports) {
             if (!report.recipient || !FindNode(state.hierarchy, report.recipient) ||

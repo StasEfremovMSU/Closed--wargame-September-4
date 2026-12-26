@@ -2,6 +2,7 @@
 #include "PersonalCombatRules.h"
 #include "Heroism.h"
 #include "OfficerOrderRules.h"
+#include "OrderArbitration.h"
 #include "RegimentStandardRules.h"
 #include "battle/Control.h"
 #include "battle/MagicCircle.h"
@@ -606,10 +607,13 @@ Result<World> Restore(const Snapshot &s) {
     std::set<uint64_t> queued;
     std::map<std::pair<Tick, uint64_t>, unsigned> movement;
     for (auto &e : w.commands) {
+        const bool waiting_for_passage = w.scenario.rules.tactical_command && w.scenario.fortress &&
+            command::detail::WaitsForSafeRegimentTransition(e.command) && FindRegiment(w, e.command.regiment);
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::PickUpStandard) ||
+            (e.tick < w.tick && !waiting_for_passage) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::PickUpStandard) ||
             !ValidPersonalCombatCommand(e.command) || !ValidOfficerOrderCommand(e.command) ||
             !ValidStandardPickupCommand(e.command) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||

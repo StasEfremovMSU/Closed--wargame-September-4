@@ -96,6 +96,8 @@ struct BrainMemory {
     std::vector<DecisionRecord> recent_decisions;
     std::vector<TaskId> acknowledged_tasks;
     Tick last_think_tick{};
+    RegimentId pending_attack_target{};
+    TaskId pending_assignment{};
 };
 
 struct ChildStatus {
@@ -152,6 +154,7 @@ struct BrainContext {
     std::function<std::optional<ChildOrderObservation>(const CommandTask &)> observe_order;
     bool meeting_engagement{};
     std::function<void(DecisionProposal &)> shape_front;
+    bool tactical_command{};
 };
 
 enum class FireDiscipline : uint8_t { HoldFire, Volley, AtWill, Conserve };

@@ -1,5 +1,6 @@
 #include "CommandBrainCommon.h"
 #include "FrontPlanInternal.h"
+#include "OrderArbitration.h"
 #include "battle/Formation.h"
 #include "battle/World.h"
 #include <array>
@@ -122,6 +123,7 @@ StubResult<Prepared> Prepare(const BrainContext &c, Level level) {
     if (c.memory)
         p.memory = *c.memory;
     const CommandTask *expired = nullptr;
+    const CommandTask *incumbent = nullptr;
     for (const auto &t : c.orders) {
         if (!ValidTask(t) || t.recipient != c.node->id)
             return invalid();
@@ -137,9 +139,16 @@ StubResult<Prepared> Prepare(const BrainContext &c, Level level) {
         }
         if (t.not_before_tick && *t.not_before_tick > c.tick)
             continue;
+        if (t.id == p.memory.active_task)
+            incumbent = &t;
         if (!p.task || t.priority > p.task->priority ||
             (t.priority == p.task->priority && NewerAssignment(t, *p.task)))
             p.task = &t;
+    }
+    if (level == Level::Regiment && c.tactical_command) {
+        p.task = ArbitrateRegimentAssignment(c, p, incumbent);
+        if (!p.task && !expired)
+            p.memory.active_task = {};
     }
     p.new_task = p.task && p.task->id != p.memory.active_task;
     if (p.new_task) {

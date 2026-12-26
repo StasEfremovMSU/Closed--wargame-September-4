@@ -883,6 +883,8 @@ Status ApplyControlCommand(World &w, const Command &c) {
             return Status::NotFound;
         if (r->wall_detachment)
             return Status::Conflict;
+        if (w.scenario.rules.tactical_command && InUnsafeOrderTransition(w, *r))
+            return Status::Conflict;
         const bool same_mode = r->follow_position == c.follow_position ||
             (r->follow_position == RegimentFollowPosition::FrontRank &&
              c.follow_position == RegimentFollowPosition::BehindOfficer);

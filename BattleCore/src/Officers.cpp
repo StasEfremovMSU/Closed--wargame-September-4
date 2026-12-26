@@ -16,6 +16,7 @@
 #include "MagicRules.h"
 #include "OfficerPresence.h"
 #include "OfficerOrderRules.h"
+#include "OrderArbitration.h"
 #include "RegimentStandardRules.h"
 #include "Routing.h"
 #include <array>
@@ -745,11 +746,20 @@ void ApplyDecision(World &w, OfficerId officer, const Decision &d) {
 void UpdateOfficers(World &w, const NavigationService &nav) {
     const auto controlled_circle = ControlledMagicCircleRegiment(w);
     const bool adaptive = w.scenario.rules.adaptive_battle;
-    std::sort(w.pending_orders.begin(), w.pending_orders.end(), [](auto &a, auto &b) {
+    const bool tactical = w.scenario.rules.tactical_command;
+    std::sort(w.pending_orders.begin(), w.pending_orders.end(), [&](const Order &a, const Order &b) {
+        if (tactical && (a.delivery_tick <= w.tick) != (b.delivery_tick <= w.tick))
+            return a.delivery_tick <= w.tick;
+        if (tactical && a.delivery_tick <= w.tick) {
+            if (a.recipient != b.recipient)
+                return a.recipient < b.recipient;
+            return command::detail::PreferredDelivery(a, b);
+        }
         return a.delivery_tick != b.delivery_tick ? a.delivery_tick < b.delivery_tick : a.id < b.id;
     });
     std::vector<Order> deliveries;
     deliveries.swap(w.pending_orders);
+    std::vector<bool> committed(tactical ? w.regiments.size() : 0);
     for (auto o : deliveries) {
         if (o.delivery_tick > w.tick) {
             w.pending_orders.push_back(o);
@@ -762,7 +772,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             Emit(w, EventKind::CommandRejected, r->id, "order expired before delivery");
             continue;
         }
-        if (w.scenario.rules.tactical_command) {
+        if (tactical) {
+            if (committed[r - w.regiments.data()])
+                continue;
             const auto &personal = r->personal_order;
             if (o.player_revision && personal &&
                 (*o.player_revision < personal->revision ||
@@ -791,6 +803,20 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             (r->order && !AttachedInfantry(*r) && (r->order->status == OrderStatus::Active || standing_fire_order) &&
              r->order->priority > o.priority && !(o.player_revision && r->order->player_direct))) {
             Emit(w, EventKind::CommandRejected, r->id, "lower priority order rejected");
+            continue;
+        }
+        if (tactical && r->order && voice.movement_order != o.id &&
+            command::detail::EquivalentRoutineOrder(*r->order, o) &&
+            std::ranges::none_of(w.siege_equipment, [&](const auto &equipment) {
+                return equipment.approach_order == o.id;
+            })) {
+            r->order->priority = o.priority;
+            if (w.command_state) {
+                for (auto &runtime : w.command_state->nodes)
+                    if (runtime.last_order_id == o.id)
+                        runtime.last_order_id = r->order->id;
+            }
+            committed[r - w.regiments.data()] = true;
             continue;
         }
         if (o.player_direct && o.type == OrderType::MoveTo) {
@@ -861,6 +887,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         r->pursuit_check_tick = 0;
         r->decision_tick = 0;
         r->decision_until = 0;
+        if (tactical)
+            committed[r - w.regiments.data()] = true;
         Emit(w, EventKind::OrderChanged, r->id, "order delivered");
     }
     std::vector<bool> shared_maneuver(w.regiments.size());

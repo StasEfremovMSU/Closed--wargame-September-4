@@ -57,7 +57,8 @@ Status SubmitOrder(World &w, const Order &input) {
         }
         if (!target) {
             o.status = OrderStatus::Failed;
-            if (!r->order || r->order->status != OrderStatus::Active)
+            if ((!r->order || r->order->status != OrderStatus::Active) &&
+                !(w.scenario.rules.tactical_command && InUnsafeOrderTransition(w, *r)))
                 r->order = o;
             return Status::NotFound;
         }

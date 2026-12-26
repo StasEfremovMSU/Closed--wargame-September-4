@@ -792,11 +792,15 @@ TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
     bool cancel = false;
     bool tactical = false;
     bool voice = false;
+    bool follow = false;
+    bool resume = false;
     SUBCASE("autonomous ingress") {}
     SUBCASE("ordered egress") { player_egress = true; }
     SUBCASE("replacement order stops the passage") { player_egress = cancel = true; }
     SUBCASE("first personal order waits for an autonomous crossing") { player_egress = tactical = true; }
     SUBCASE("replacement waits for a voice movement crossing") { player_egress = tactical = voice = true; }
+    SUBCASE("follow waits for an autonomous crossing") { player_egress = tactical = follow = true; }
+    SUBCASE("resume waits for an active voice movement crossing") { player_egress = tactical = voice = resume = true; }
     auto scenario = test::Duel(24);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
     scenario.rules.tactical_command = scenario.rules.local_player_signals = tactical;
@@ -893,12 +897,16 @@ TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
                     regiment.officer_order = {.action = OfficerOrderAction::Advance, .issuer = crossing_officer,
                         .movement_order = crossing, .started_tick = world.tick, .active_until = world.tick + 55};
                     regiment.officer_order.ready_ticks[size_t(OfficerOrderAction::Advance) - 1] = world.tick + 200;
+                    regiment.order->expiry_tick = regiment.officer_order.active_until;
                     regiment.personal_order = PersonalOrder{revision, crossing_officer, crossing,
                         PersonalCompletion::Arrive, PersonalOrderEnd::None, regiment.order->point};
                 }
                 Command hold;
-                hold.kind = CommandKind::IssueOrder;
+                hold.kind = follow ? CommandKind::SetRegimentFollowing :
+                    resume ? CommandKind::ResumeRegimentInitiative : CommandKind::IssueOrder;
                 hold.unit = crossing_officer;
+                hold.regiment = regiment.id;
+                hold.follow_enabled = follow;
                 hold.order = {.issuer = {2}, .recipient = {2}, .type = OrderType::HoldLine,
                     .priority = PlayerOrderPriority, .point = opposite_side.position};
                 const CommandEnvelope replacement{world.tick, 2, hold};
@@ -907,13 +915,31 @@ TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
                 CHECK(regiment.fortress_transit->order == crossing);
                 REQUIRE(regiment.order);
                 CHECK(regiment.order->id == crossing);
-                CHECK(std::ranges::any_of(world.pending_orders, [&](const auto &order) {
-                    return order.recipient == regiment.id && order.type == OrderType::HoldLine;
-                }));
+                if (follow || resume) {
+                    CHECK_FALSE(regiment.following_officer);
+                    CHECK(regiment.order->status == OrderStatus::Active);
+                    if (resume)
+                        CHECK(regiment.officer_order.action == OfficerOrderAction::Advance);
+                    const auto saved_waiting = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+                    CHECK_MESSAGE(saved_waiting, (saved_waiting.diagnostics.empty()
+                        ? "" : saved_waiting.diagnostics.front().message));
+                } else {
+                    CHECK(std::ranges::any_of(world.pending_orders, [&](const auto &order) {
+                        return order.recipient == regiment.id && order.type == OrderType::HoldLine;
+                    }));
+                }
                 for (unsigned wait = 0; wait < 1600 && regiment.fortress_transit; ++wait)
                     REQUIRE(Step(world, {}, {}, nav));
                 CHECK_FALSE(regiment.fortress_transit);
                 CHECK(all_crossed());
+                if (follow || resume) {
+                    REQUIRE(Step(world, {}, {}, nav));
+                    if (follow)
+                        CHECK(regiment.following_officer == crossing_officer);
+                    else
+                        CHECK_FALSE(HasPersonalOrder(regiment));
+                    return;
+                }
                 for (unsigned wait = 0; wait < 20 && regiment.order->id == crossing; ++wait)
                     REQUIRE(Step(world, {}, {}, nav));
                 CHECK(regiment.order->type == OrderType::HoldLine);
