@@ -463,3 +463,89 @@ TEST_CASE("runtime.field_flank_commitment_releases_an_approach_that_has_become_f
     CHECK_FALSE(IsFieldManeuver(turned.candidates[*turned.selected].sector));
     CHECK(FieldOption(turned, FieldSector::RearLeft).rejection == FieldRejection::Commitment);
 }
+
+TEST_CASE("runtime.field_reported_target_survives_hidden_roster_changes_in_planning") {
+    auto scenario = OpenField();
+    scenario.obstacles = {{1.8f, -7.f, 2.4f, 7.f, true, TerrainFeature::StoneWall}};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &live = created.value;
+    const auto &hierarchy = live.command_state->hierarchy;
+    const auto observed = c::BuildSituation(live, hierarchy, {10}, live.tick);
+    REQUIRE(observed.value);
+    REQUIRE(std::ranges::find(observed.value->contacts, RegimentId{2}, &c::KnownContact::regiment) ==
+            observed.value->contacts.end());
+    c::SituationReport delivered;
+    delivered.sender = {11};
+    delivered.recipient = {10};
+    delivered.situation.contacts.push_back(Sight(live, {2}));
+    live.command_state->nodes.front().reports.push_back(delivered);
+    auto casualties = live;
+    auto *hidden = FindRegiment(casualties, RegimentId{2});
+    REQUIRE(hidden);
+    for (const auto id : hidden->units)
+        FindUnit(casualties, id)->alive = false;
+    hidden->units.clear();
+
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 81, 81, {-40, -40, 0});
+    REQUIRE(c::UpdateCommand(live, navigation).status == c::StubStatus::Ready);
+    REQUIRE(c::UpdateCommand(casualties, navigation).status == c::StubStatus::Ready);
+    const auto &expected = live.command_state->nodes.front().sent_tasks;
+    const auto &actual = casualties.command_state->nodes.front().sent_tasks;
+    REQUIRE_FALSE(expected.empty());
+    CHECK(expected == actual);
+}
+
+TEST_CASE("runtime.field_issues_the_scored_hold_when_support_would_overextend") {
+    auto scenario = OpenField();
+    scenario.regiments[1].formation.shape = FormationShape::Square;
+    scenario.regiments[2].pose.position = {2.f, -34.f, 0};
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{3})
+            unit.pose = scenario.regiments[2].pose;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 81, 81, {-40, -40, 0});
+    const std::array observations{Sight(world, {2})};
+    FieldPotentialQuery query;
+    query.mover = {3};
+    query.target = {2};
+    query.front_regiment = {1};
+    query.observations = observations;
+    query.assignment = &scenario.command_setup->missions.front();
+    const auto plan = EvaluateFieldPotential(world, navigation, query);
+    REQUIRE(plan.selected);
+    REQUIRE(plan.candidates[*plan.selected].sector == FieldSector::Hold);
+    REQUIRE(c::UpdateCommand(world, navigation).status == c::StubStatus::Ready);
+    const auto &assignments = world.command_state->nodes.front().sent_tasks;
+    const auto wing = std::ranges::find(assignments, c::NodeId{12}, &c::CommandTask::recipient);
+    REQUIRE(wing != assignments.end());
+    CHECK(wing->action == c::TaskKind::HoldArea);
+    CHECK(wing->intent.objective_position == plan.candidates[*plan.selected].pose.position);
+    const auto readback = InspectFieldPotential(world, navigation, RegimentId{3});
+    REQUIRE(readback.selected);
+    CHECK(readback.candidates[*readback.selected].sector == FieldSector::Hold);
+    CHECK(readback.candidates[*readback.selected].rejection == FieldRejection::None);
+}
+
+TEST_CASE("runtime.field_readback_does_not_select_an_unreachable_dispatched_front") {
+    const auto scenario = OpenField();
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService original(scenario.obstacles, 1.f, 81, 81, {-40, -40, 0});
+    REQUIRE(c::UpdateCommand(world, original).status == c::StubStatus::Ready);
+    const auto &orders = world.command_state->nodes.front().sent_tasks;
+    const auto lead = std::ranges::find(orders, c::NodeId{11}, &c::CommandTask::recipient);
+    REQUIRE(lead != orders.end());
+    REQUIRE(lead->action == c::TaskKind::Attack);
+
+    // Block the flank-most file at the arrival point while leaving the officer's sightline open.
+    world.scenario.obstacles = {{3.05f, 1.70f, 3.40f, 2.50f, false, TerrainFeature::River}};
+    const GridNavigationService closed(world.scenario.obstacles, 1.f, 81, 81, {-40, -40, 0});
+    const auto preview = InspectFieldPotential(world, closed, RegimentId{1});
+    REQUIRE_FALSE(preview.observations.empty());
+    CHECK(FieldOption(preview, FieldSector::Front).rejection != FieldRejection::None);
+    CHECK_FALSE(preview.selected);
+}

@@ -39,13 +39,16 @@ struct FieldPotentialQuery {
     std::span<const command::KnownContact> observations;
     const command::CommandTask *assignment{};
     std::span<const FieldCommitment> reservations;
-    std::optional<Pose> committed;
+    std::optional<Pose> committed, support_goal;
+    std::optional<FieldSector> only_sector;
     float maximum_route_m{35.f};
     bool front_pinned{}, holds_line{}, player_axis{}, maneuver_unavailable{}, previous_failed{};
 };
 
 FieldPotential EvaluateFieldPotential(const World &, const NavigationService &, const FieldPotentialQuery &);
 FieldPotential InspectFieldPotential(const World &, const NavigationService &, RegimentId mover);
+bool CanStageObservedFieldSupport(const World &, const NavigationService &, RegimentId mover, Vec3 goal,
+                                  std::span<const command::KnownContact> observations);
 bool IsFieldManeuver(FieldSector);
 bool FieldApproachStillViable(const World &, const command::KnownContact &, Pose,
                               std::span<const command::KnownContact> observations = {});

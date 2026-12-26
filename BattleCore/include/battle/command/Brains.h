@@ -130,13 +130,19 @@ struct BrainContext {
     std::span<const ChildStatus> children_status;
     std::optional<FormationSpec> current_formation;
     bool formation_ready{true};
+    struct FieldOrder {
+        TaskKind action;
+        Pose approach;
+    };
     bool field_tactics{};
+    std::function<std::optional<FieldOrder>(NodeId, RegimentId, const KnownContact &, const CommandTask &)> choose_field;
     std::function<bool(NodeId, const CommandTask &)> protect_field_line;
     std::function<std::optional<Pose>(NodeId, RegimentId, const KnownContact &, const CommandTask &)> choose_flank;
     std::function<bool(RegimentId)> in_melee_with;
     std::span<const CommandTask> previous_subordinate_tasks;
     std::function<bool(NodeId, const KnownContact &)> can_approach;
     std::function<bool(NodeId, Vec3)> can_stage;
+    std::function<std::optional<FieldOrder>(NodeId, NodeId, const KnownContact &, const CommandTask &)> choose_field_group;
     std::function<std::optional<Pose>(NodeId, const KnownContact &, const CommandTask &)> choose_group_flank;
     std::function<std::optional<Vec3>(NodeId, NodeId, const KnownContact &)> choose_group_support;
     std::optional<Level> parent_level;

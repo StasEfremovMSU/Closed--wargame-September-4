@@ -487,6 +487,8 @@ StubResult<DecisionProposal> ThinkWithFork(const World &world, const CommandStat
         case V::SupportInsteadOfFlank:
             attempt.choose_group_flank = {};
             attempt.choose_flank = {};
+            attempt.choose_field = {};
+            attempt.choose_field_group = {};
             break;
         }
         auto proposed = think(attempt);
@@ -1070,14 +1072,13 @@ bool UsesFieldPotential(const World &world) {
            !world.scenario.fortress && world.scenario.siege_segments.empty();
 }
 
-bool HoldsFieldLine(const CommandNode &node, const NodeRuntime &mover, const CommandTask &assignment) {
+bool HoldsFieldLine(const CommandNode &node, const NodeRuntime &mover) {
     if (node.sector_role == SectorRole::Center || node.sector_role == SectorRole::Vanguard)
         return true;
     const auto current = std::ranges::find(mover.orders, mover.memory.active_task, &CommandTask::id);
     return current != mover.orders.end() && current->status == TaskStatus::Active &&
         (current->action == TaskKind::Defend || current->action == TaskKind::Screen ||
-         (current->action == TaskKind::HoldArea &&
-          (current->priority >= PlayerOrderPriority || current->parent_task == assignment.id)));
+         (current->action == TaskKind::HoldArea && current->priority >= PlayerOrderPriority));
 }
 
 std::vector<FieldCommitment> FieldReservations(const World &world, const CommandState &state,
@@ -1105,11 +1106,19 @@ std::vector<FieldCommitment> FieldReservations(const World &world, const Command
     return reserved;
 }
 
-std::optional<Pose> SelectedFieldManeuver(const FieldPotential &potential) {
+std::optional<BrainContext::FieldOrder> SelectedFieldOrder(const FieldPotential &potential,
+                                                             const RegimentState &mover,
+                                                             std::vector<FieldCommitment> &provisional) {
     if (!potential.selected)
         return {};
     const auto &selected = potential.candidates[*potential.selected];
-    return IsFieldManeuver(selected.sector) ? std::optional<Pose>(selected.pose) : std::nullopt;
+    if (IsFieldManeuver(selected.sector)) {
+        provisional.push_back({mover.id, selected.target, selected.pose, Footprint(mover).width_m});
+        return BrainContext::FieldOrder{TaskKind::Flank, selected.pose};
+    }
+    const auto action = selected.sector == FieldSector::Front ? TaskKind::Attack :
+        selected.sector == FieldSector::Support ? TaskKind::Support : TaskKind::HoldArea;
+    return BrainContext::FieldOrder{action, selected.pose};
 }
 
 FieldPotential ScoreFieldAssignment(const World &world, const NavigationService &navigation,
@@ -1117,7 +1126,8 @@ FieldPotential ScoreFieldAssignment(const World &world, const NavigationService 
                                     const CommandNode &mover_node, const KnownContact &target,
                                     const CommandTask &assignment, RegimentId lead,
                                     std::span<const KnownContact> observations, NodeId recipient = {},
-                                    std::span<const FieldCommitment> provisional = {}) {
+                                    std::span<const FieldCommitment> provisional = {},
+                                    std::optional<Pose> support_goal = {}) {
     const auto *mover = FindRegiment(world, mover_node.regiment);
     const auto *leaf = FindRuntime(state, mover_node.id);
     const auto *receiver = recipient ? FindRuntime(state, recipient) : leaf;
@@ -1141,7 +1151,8 @@ FieldPotential ScoreFieldAssignment(const World &world, const NavigationService 
         front->melee_engaged && front->ai_target == target.regiment &&
         (target.source != ObservationSource::Direct || InMeleeWith(world, *front, target.regiment));
     input.maximum_route_m = recipient ? 65.f : 35.f;
-    input.holds_line = HoldsFieldLine(mover_node, *leaf, assignment);
+    input.holds_line = HoldsFieldLine(mover_node, *leaf);
+    input.support_goal = support_goal;
     input.player_axis = assignment.priority >= PlayerOrderPriority ||
                         ExternalOrder(world, *mover, leaf->last_order_id);
     input.maneuver_unavailable = !mover_node.commander || (!active && mover->melee_engaged);
@@ -1160,23 +1171,12 @@ FieldPotential ScoreFieldAssignment(const World &world, const NavigationService 
 
 std::optional<Pose> GroupFlankRoute(const World &world, const NavigationService &navigation,
                                    const CommandState &state, const NodeRuntime &army, NodeId wing_id,
-                                   const KnownContact &contact, const CommandTask &assignment,
-                                   std::span<const KnownContact> observations, RegimentId center,
-                                   std::vector<FieldCommitment> &provisional) {
+                                   const KnownContact &contact, const CommandTask &assignment) {
     const auto *wing_node = FindNode(state.hierarchy, wing_id);
     const auto *wing = FindRuntime(state, wing_id);
     const auto *lead = GroupLead(world, state.hierarchy, wing_id);
     const auto *mover = lead ? FindRegiment(world, lead->regiment) : nullptr;
     const auto *mover_runtime = lead ? FindRuntime(state, lead->id) : nullptr;
-    if (lead && mover && UsesFieldPotential(world)) {
-        const auto potential = ScoreFieldAssignment(world, navigation, state, army, *lead,
-                                                     contact, assignment, center, observations,
-                                                     wing_id, provisional);
-        const auto selected = SelectedFieldManeuver(potential);
-        if (selected)
-            provisional.push_back({mover->id, contact.regiment, *selected, Footprint(*mover).width_m});
-        return selected;
-    }
     const auto *enemy = FindRegiment(world, contact.regiment);
     if (!wing_node || !wing || !mover || !mover_runtime || !enemy || enemy->units.empty())
         return {};
@@ -2279,15 +2279,18 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             return {StubStatus::InvalidInput, std::nullopt, "Could not build local situation."};
         auto situation = std::move(*perception.value);
         MergeReportedContacts(situation, runtime->reports, world.tick);
-        // A report can outlive the regiment it describes. Only a surviving target
-        // can be pursued to its last known position.
-        const auto alive = [&](RegimentId id) {
+        // Field HQ can act on its last delivered report until it expires. Live
+        // movement and combat resolve any change the scouts have yet to report.
+        const bool observed_field = UsesFieldPotential(world) && node.level != Level::Regiment;
+        const auto available = [&](RegimentId id) {
+            if (observed_field)
+                return true;
             const auto *regiment = FindRegiment(world, id);
             return regiment && !regiment->units.empty();
         };
-        std::erase_if(situation.contacts, [&](const auto &contact) { return !alive(contact.regiment); });
+        std::erase_if(situation.contacts, [&](const auto &contact) { return !available(contact.regiment); });
         const auto tracked = runtime->memory.target;
-        if (tracked && alive(tracked) &&
+        if (tracked && available(tracked) &&
             std::none_of(situation.contacts.begin(), situation.contacts.end(),
                          [&](const auto &contact) { return contact.regiment == tracked; })) {
             const auto &known = runtime->memory.remembered_contacts;
@@ -2361,7 +2364,9 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     const auto *regiment = group_regiment(group);
                     return regiment && (context.meeting_engagement || Dot(goal - regiment->pose.position,
                                             Forward(situation.own.pose.yaw)) > 1.f) &&
-                        FindSupportRoute(navigation, world, *regiment, goal).status == Status::Ok;
+                        (observed_field ? CanStageObservedFieldSupport(world, navigation, regiment->id,
+                                                                       goal, situation.contacts) :
+                                          FindSupportRoute(navigation, world, *regiment, goal).status == Status::Ok);
                 };
                 context.observe_order = [&](const CommandTask &task) -> std::optional<ChildOrderObservation> {
                     const auto *lead = GroupLead(world, state.hierarchy, task.recipient);
@@ -2392,21 +2397,23 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     }
                     return observed;
                 };
-                context.choose_group_flank = [&](NodeId wing, const KnownContact &target,
-                                                 const CommandTask &task) {
-                    RegimentId center;
-                    if (UsesFieldPotential(world))
-                        for (const auto &child : children)
-                            if (child.sector_role != SectorRole::LeftFlank && child.sector_role != SectorRole::RightFlank)
-                                if (const auto *lead = GroupLead(world, state.hierarchy, child.id))
-                                    if (const auto *regiment = FindRegiment(world, lead->regiment);
-                                        regiment && regiment->melee_engaged && regiment->ai_target == target.regiment) {
-                                        center = lead->regiment;
-                                        break;
-                                    }
-                    return GroupFlankRoute(world, navigation, state, *runtime, wing, target, task,
-                                           situation.contacts, center, provisional_flanks);
-                };
+                if (observed_field)
+                    context.choose_field_group = [&](NodeId wing, NodeId center, const KnownContact &target,
+                                                     const CommandTask &task) -> std::optional<BrainContext::FieldOrder> {
+                        const auto *wing_lead = GroupLead(world, state.hierarchy, wing);
+                        const auto *regiment = group_regiment(wing);
+                        const auto *front = group_regiment(center);
+                        if (!wing_lead || !regiment)
+                            return {};
+                        const auto field = ScoreFieldAssignment(world, navigation, state, *runtime, *wing_lead,
+                            target, task, front ? front->id : RegimentId{}, situation.contacts, wing, provisional_flanks);
+                        return SelectedFieldOrder(field, *regiment, provisional_flanks);
+                    };
+                else
+                    context.choose_group_flank = [&](NodeId wing, const KnownContact &target,
+                                                     const CommandTask &task) {
+                        return GroupFlankRoute(world, navigation, state, *runtime, wing, target, task);
+                    };
                 context.choose_group_support = [&](NodeId wing, NodeId center, const KnownContact &target) {
                     return GroupSupportPosition(world, navigation, state.hierarchy, wing, center, target);
                 };
@@ -2447,21 +2454,37 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     const auto *regiment = regiment_of(mover);
                     return regiment ? Footprint(*regiment) : FormationFootprint{};
                 };
-            if (world.scenario.rules.local_melee) {
+            context.field_tactics = observed_field;
+            if (context.field_tactics) {
+                context.choose_field = [&](NodeId mover, RegimentId lead, const KnownContact &target,
+                                           const CommandTask &task) -> std::optional<BrainContext::FieldOrder> {
+                    const auto *leaf = FindNode(state.hierarchy, mover);
+                    const auto *regiment = regiment_of(mover);
+                    if (!leaf || !regiment)
+                        return {};
+                    const auto field = ScoreFieldAssignment(world, navigation, state, *runtime, *leaf,
+                        target, task, lead, situation.contacts, {}, provisional_flanks);
+                    return SelectedFieldOrder(field, *regiment, provisional_flanks);
+                };
+                context.can_approach = [&](NodeId mover, const KnownContact &target) {
+                    const auto *regiment = regiment_of(mover);
+                    if (!regiment)
+                        return false;
+                    FieldPotentialQuery query;
+                    query.mover = regiment->id;
+                    query.target = target.regiment;
+                    query.observations = situation.contacts;
+                    query.only_sector = FieldSector::Front;
+                    return EvaluateFieldPotential(world, navigation, query).selected.has_value();
+                };
+                context.can_stage = [&](NodeId mover, Vec3 goal) {
+                    const auto *regiment = regiment_of(mover);
+                    return regiment && CanStageObservedFieldSupport(world, navigation, regiment->id,
+                                                                    goal, situation.contacts);
+                };
+            } else if (world.scenario.rules.local_melee) {
                 context.choose_flank = [&](NodeId mover, RegimentId lead, const KnownContact &target,
                                            const CommandTask &task) {
-                    if (UsesFieldPotential(world)) {
-                        const auto *leaf = FindNode(state.hierarchy, mover);
-                        const auto *regiment = regiment_of(mover);
-                        if (!leaf || !regiment)
-                            return std::optional<Pose>{};
-                        const auto selected = SelectedFieldManeuver(ScoreFieldAssignment(world, navigation, state,
-                            *runtime, *leaf, target, task, lead, situation.contacts, {}, provisional_flanks));
-                        if (selected)
-                            provisional_flanks.push_back({regiment->id, target.regiment, *selected,
-                                                          Footprint(*regiment).width_m});
-                        return selected;
-                    }
                     return FlankRoute(world, navigation, state, *runtime, mover, lead, target, task);
                 };
                 context.can_approach = [&](NodeId mover, const KnownContact &target) {
@@ -2474,11 +2497,10 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return regiment && FindSupportRoute(navigation, world, *regiment, goal).status == Status::Ok;
                 };
             }
-            context.field_tactics = UsesFieldPotential(world);
-            context.protect_field_line = [&](NodeId mover, const CommandTask &assignment) {
+            context.protect_field_line = [&](NodeId mover, const CommandTask &) {
                 const auto *leaf = FindNode(state.hierarchy, mover);
                 const auto *recipient = FindRuntime(state, mover);
-                return leaf && recipient && HoldsFieldLine(*leaf, *recipient, assignment);
+                return leaf && recipient && HoldsFieldLine(*leaf, *recipient);
             };
             context.group_policy = group_policy;
             context.group_order_commitment = group_order_commitment;
@@ -2827,15 +2849,21 @@ FieldPotential InspectFieldAssignment(const World &world, const NavigationServic
         return recipient && AssignedOrInTransit(state, *recipient, task.id);
     };
     const bool own_live = own != issuer->sent_tasks.end() && live(*own);
-    const RegimentId target = requested->intent.target_regiment ? requested->intent.target_regiment : issuer->memory.target;
+    const auto last_target = own_live && (own->action == TaskKind::Attack || own->action == TaskKind::Flank)
+        ? own->intent.target_regiment : RegimentId{};
+    const RegimentId target = last_target ? last_target :
+        requested->intent.target_regiment ? requested->intent.target_regiment : issuer->memory.target;
     const auto contact = std::ranges::find_if(observations, [&](const auto &entry) {
         return entry.allegiance == Allegiance::Enemy && (!target || target == entry.regiment);
     });
     if (contact == observations.end())
         return empty;
     RegimentId lead;
+    if (own_live && own->action == TaskKind::Support)
+        if (const auto *support = FindNode(state.hierarchy, own->intent.target_command))
+            lead = support->regiment;
     for (const auto &task : issuer->sent_tasks)
-        if (task.recipient != leaf->id && task.intent.target_regiment == contact->regiment &&
+        if (!lead && task.recipient != leaf->id && task.intent.target_regiment == contact->regiment &&
             task.action == TaskKind::Attack) {
             const auto *node = FindNode(state.hierarchy, task.recipient);
             if (node) {
@@ -2843,18 +2871,32 @@ FieldPotential InspectFieldAssignment(const World &world, const NavigationServic
                 break;
             }
         }
+    std::optional<Pose> support_goal;
+    if (own_live && own->action == TaskKind::Support) {
+        const auto *front = FindRegiment(world, lead);
+        support_goal = Pose{own->intent.objective_position, front ? front->pose.yaw : 0.f};
+    }
     auto result = ScoreFieldAssignment(world, navigation, state, *issuer, *leaf, *contact,
-                                       *requested, lead, observations);
-    if (own_live && own->intent.flank_waypoint && own->action == TaskKind::Flank)
+                                       *requested, lead, observations, {}, {}, support_goal);
+    if (!own_live)
         return result;
-
-    if (own_live && own->action == TaskKind::Attack) {
-        for (size_t i = 0; i < result.candidates.size(); ++i) {
-            auto &candidate = result.candidates[i];
-            if (IsFieldManeuver(candidate.sector) && candidate.rejection == FieldRejection::None)
-                candidate.rejection = FieldRejection::HoldsLine;
-            if (candidate.sector == FieldSector::Front)
-                result.selected = i;
+    std::optional<FieldSector> dispatched;
+    switch (own->action) {
+    case TaskKind::Attack: dispatched = FieldSector::Front; break;
+    case TaskKind::Support: dispatched = FieldSector::Support; break;
+    case TaskKind::HoldArea: dispatched = FieldSector::Hold; break;
+    default: break;
+    }
+    if (!dispatched)
+        return result;
+    result.selected.reset();
+    for (size_t i = 0; i < result.candidates.size(); ++i) {
+        auto &candidate = result.candidates[i];
+        if (candidate.sector == *dispatched && candidate.rejection == FieldRejection::None) {
+            if (*dispatched == FieldSector::Hold)
+                candidate.pose.position = own->intent.objective_position;
+            result.selected = i;
+            break;
         }
     }
     return result;

@@ -263,7 +263,9 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
     }
     const auto planned_flank = p.task && action == TaskKind::Flank ? p.task->intent.flank_waypoint
                                                                  : std::nullopt;
-    if (lead && p.task && target && target->source == ObservationSource::Direct &&
+    if (lead && p.task && target &&
+        (target->source == ObservationSource::Direct ||
+         (c.field_tactics && target->source == ObservationSource::Report)) &&
         (action == TaskKind::Attack || action == TaskKind::Exploit) &&
         p.task->priority < PlayerOrderPriority && p.task->authority.may_pursue && c.can_approach &&
         (p.task->authority.initiative == InitiativePolicy::WithinIntent ||
@@ -274,7 +276,9 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
         };
         const auto engaged = [&](const CommandNode *child) {
             const auto &status = status_of(child->id);
-            return eligible(child) && status.melee_engaged && status.attack_target == target->regiment;
+            const auto *old = c.field_tactics ? previous_assignment(child->id) : nullptr;
+            return eligible(child) && status.melee_engaged && status.attack_target == target->regiment &&
+                   (!old || old->action != TaskKind::Flank);
         };
         const auto pinned = std::ranges::find_if(children, engaged);
         if (pinned != children.end()) {
@@ -591,6 +595,30 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                 kind = TaskKind::HoldArea;
                 goal = s.pose.position;
                 child_target = {};
+            } else if (child != lead && c.choose_field && can_plan_support && child->commander &&
+                       !player_assigned(child) && !planned_flank) {
+                if (previous && s.melee_engaged && s.attack_target == previous->intent.target_regiment &&
+                    (previous->action == TaskKind::Attack || previous->action == TaskKind::Flank) &&
+                    observable_assignment(previous) && c.observe_order(*previous)) {
+                    out.subordinate_tasks.push_back(*previous);
+                    continue;
+                }
+                const auto chosen = c.choose_field(child->id, lead->regiment, *target, *p.task);
+                kind = chosen ? chosen->action : TaskKind::HoldArea;
+                goal = chosen ? chosen->approach.position : s.pose.position;
+                child_target = {};
+                if (kind == TaskKind::Flank) {
+                    flank = chosen->approach;
+                    goal = p.task->intent.objective_position;
+                    child_target = target->regiment;
+                    ordered_flank = true;
+                } else if (kind == TaskKind::Attack) {
+                    child_target = target->regiment;
+                } else if (kind == TaskKind::Support) {
+                    supported = lead->id;
+                    child_target = lead->regiment;
+                    support_goals.push_back(goal);
+                }
             } else if (child != lead) {
                 supported = lead->id;
                 child_target = lead->regiment;
@@ -615,12 +643,12 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                 if (audit && player_wing)
                     ++(shadow ? audit->shadow_wings_player_protected : audit->wings_player_protected);
                 if (can_plan_support && child->commander && !player_wing) {
-                    const bool use_policy = !c.field_tactics && c.group_policy && (children.size() == 2 || multiple_wings) &&
+                    const bool use_policy = c.group_policy && (children.size() == 2 || multiple_wings) &&
                         !reserve && !s.melee_engaged && !planned_flank;
                     if (audit && use_policy)
                         ++(shadow ? audit->shadow_wings_eligible : audit->wings_eligible);
-                    const bool flank_taken = !c.field_tactics && (ordered_flank ||
-                        reserved_by_other(TaskKind::Flank, target->regiment, child->id));
+                    const bool flank_taken = ordered_flank ||
+                        reserved_by_other(TaskKind::Flank, target->regiment, child->id);
                     const auto retain = [&] {
                         retained_order = true;
                         if (audit)
@@ -699,7 +727,7 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                     const float flank_share = lead_pins ? .15f : .30f;
                     const bool enough_to_flank = target->estimated_strength &&
                         float(s.living) >= flank_share * *target->estimated_strength;
-                    if (enough_to_flank && (!secondary || use_policy || commitment || c.field_tactics) &&
+                    if (enough_to_flank && (!secondary || use_policy || commitment) &&
                         !flank_taken && !planned_flank && c.choose_flank) {
                         attempted_flank |= !secondary;
                         flank = c.choose_flank(child->id, lead_pins ? lead->regiment : RegimentId{},
@@ -709,11 +737,11 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                     }
                     if (multiple_wings)
                         std::erase_if(reservations, [&](const auto *task) { return task->recipient == child->id; });
-                    if (flank && (c.field_tactics || !secondary))
-                        kind = TaskKind::Flank;
-                    else if (secondary)
+                    if (secondary)
                         kind = TaskKind::Attack;
-                    if (!c.field_tactics && (use_policy || commitment) && (secondary || flank || observation)) {
+                    else if (flank)
+                        kind = TaskKind::Flank;
+                    if ((use_policy || commitment) && (secondary || flank || observation)) {
                         staged_support = support_goal(reuse_support_goal);
                         auto score_context = c;
                         if (!use_policy)

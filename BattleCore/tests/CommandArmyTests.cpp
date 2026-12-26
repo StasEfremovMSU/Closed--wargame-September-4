@@ -1058,3 +1058,23 @@ TEST_CASE("army_fsm.six_regiments_per_side_contest_all_three_fronts") {
             }
         }
 }
+
+TEST_CASE("army_fsm.tactical_field_holds_the_wing_when_every_approach_overextends") {
+    auto scenario = ThreeGroups(false);
+    scenario.rules.tactical_command = true;
+    scenario.regiments[2].pose.position.x = -58.f;
+    scenario.regiments[3].formation.shape = FormationShape::Square;
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{3})
+            unit.pose = scenario.regiments[2].pose;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 113, 81, {-72, -40, 0});
+    REQUIRE(Step(world, {}, {}, navigation));
+    const auto &army = world.command_state->nodes.back();
+    const auto *wing = Assignment(army.sent_tasks, {15});
+    REQUIRE(wing);
+    CHECK(wing->action == c::TaskKind::HoldArea);
+    CHECK(wing->intent.objective_position == scenario.regiments[2].pose.position);
+}

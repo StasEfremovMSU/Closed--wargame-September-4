@@ -496,6 +496,27 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
                     out.subordinate_tasks.push_back(std::move(task));
                     continue;
                 }
+                if (c.choose_field_group && is_wing(*child)) {
+                    const auto chosen = c.choose_field_group(child->id, center->id, *target, task);
+                    task.action = chosen ? chosen->action : TaskKind::HoldArea;
+                    if (task.action == TaskKind::Flank) {
+                        task.intent.flank_waypoint = chosen->approach;
+                        task.authority.may_change_target = false;
+                        planned_flank = true;
+                    } else {
+                        task.intent.objective_position = chosen ? chosen->approach.position : child_status.pose.position;
+                        if (task.action != TaskKind::Attack)
+                            task.intent.target_regiment = {};
+                        if (task.action == TaskKind::Support) {
+                            task.intent.target_command = center->id;
+                            planned_support = true;
+                        } else if (task.action == TaskKind::HoldArea) {
+                            holding_outer_sector = true;
+                        }
+                    }
+                    out.subordinate_tasks.push_back(std::move(task));
+                    continue;
+                }
                 if (c.choose_group_flank && is_wing(*child)) {
                     task.intent.flank_waypoint = c.choose_group_flank(child->id, *target, task);
                 }

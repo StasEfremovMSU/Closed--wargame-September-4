@@ -59,6 +59,20 @@ bool FacingFront(Pose target, Vec3 point) {
     return Dot(Forward(target.yaw), offset) > .57f * Length(offset);
 }
 
+std::vector<FormationBlock> FriendlyFieldBlocks(const World &world, const RegimentState &mover) {
+    std::vector<FormationBlock> blocks;
+    for (const auto &ally : world.regiments)
+        if (ally.id != mover.id && ally.team == mover.team && !ally.units.empty() && !FlightSeparates(mover, ally))
+            blocks.push_back({ally.pose, Footprint(ally)});
+    return blocks;
+}
+
+bool EnemyFieldBlock(const World &world, const RegimentState &mover, const KnownContact &contact) {
+    return Fresh(world, contact) && contact.allegiance == command::Allegiance::Enemy &&
+           (!contact.team || *contact.team != mover.team) &&
+           std::abs(contact.estimated_pose.position.z - mover.pose.position.z) <= 4.f;
+}
+
 bool IsScreeningRear(const KnownContact &primary, const ObservedFormation &target,
                      const ObservedFormation &screen) {
     const auto delta = screen.block.pose.position - primary.estimated_pose.position;
@@ -120,6 +134,19 @@ float RouteTime(const World &world, const RegimentState &mover, std::span<const 
 }
 } // namespace
 
+bool CanStageObservedFieldSupport(const World &world, const NavigationService &navigation, RegimentId id,
+                                  Vec3 goal, std::span<const KnownContact> observations) {
+    const auto *mover = FindRegiment(world, id);
+    if (!mover)
+        return false;
+    auto occupied = FriendlyFieldBlocks(world, *mover);
+    for (const auto &contact : observations)
+        if (EnemyFieldBlock(world, *mover, contact))
+            occupied.push_back(EstimateFormation(world, contact).block);
+    return FindObservedFlankRoute(navigation, world, *mover, {goal, mover->pose.yaw},
+                                  occupied, occupied).status == Status::Ok;
+}
+
 bool IsFieldManeuver(FieldSector sector) {
     return IsRear(sector) || sector == FieldSector::LeftFlank || sector == FieldSector::RightFlank;
 }
@@ -178,17 +205,12 @@ FieldPotential EvaluateFieldPotential(const World &world, const NavigationServic
     const auto target = has_target ? EstimateFormation(world, *primary) : ObservedFormation{};
     const auto size = Footprint(*mover);
 
-    std::vector<FormationBlock> occupied;
-    for (const auto &ally : world.regiments)
-        if (ally.id != mover->id && ally.team == mover->team && !ally.units.empty() && !FlightSeparates(*mover, ally))
-            occupied.push_back({ally.pose, Footprint(ally)});
+    auto occupied = FriendlyFieldBlocks(world, *mover);
     auto padded = occupied;
     bool rear_screened = false;
     std::vector<std::pair<FormationBlock, float>> threats;
     for (const auto &contact : result.observations) {
-        if (contact.allegiance != command::Allegiance::Enemy ||
-            (contact.team && *contact.team == mover->team) ||
-            std::abs(contact.estimated_pose.position.z - mover->pose.position.z) > 4.f)
+        if (!EnemyFieldBlock(world, *mover, contact))
             continue;
         auto known = EstimateFormation(world, contact);
         occupied.push_back(known.block);
@@ -227,6 +249,8 @@ FieldPotential EvaluateFieldPotential(const World &world, const NavigationServic
 
     for (FieldSector sector : {FieldSector::Hold, FieldSector::Support, FieldSector::Front, FieldSector::LeftFlank,
                               FieldSector::RightFlank, FieldSector::RearLeft, FieldSector::RearRight}) {
+        if (query.only_sector && sector != *query.only_sector)
+            continue;
         FieldCandidate candidate;
         candidate.sector = sector;
         candidate.pose = mover->pose;
@@ -245,6 +269,8 @@ FieldPotential EvaluateFieldPotential(const World &world, const NavigationServic
         if (sector != FieldSector::Hold && sector != FieldSector::Support) {
             candidate.pose = {contact + outward * (.5f * size.depth_m + ContactGap), aim};
             candidate.pose.position.z = mover->pose.position.z;
+        } else if (sector == FieldSector::Support && query.support_goal) {
+            candidate.pose = *query.support_goal;
         } else if (sector == FieldSector::Support && lead && lead->id != mover->id) {
             const auto back = Forward(lead->pose.yaw) * -1.f;
             const auto spacing = .5f * (Footprint(*lead).depth_m + size.depth_m) + 2.5f;
