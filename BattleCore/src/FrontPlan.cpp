@@ -100,6 +100,35 @@ std::optional<GridNavigationService> FrontNavigation(const World &world, const F
         uint32_t(std::ceil(span.x / cell)) + 1, uint32_t(std::ceil(span.y / cell)) + 1, lower};
 }
 
+struct FieldSeparator {
+    float begin{}, end{};
+    bool on_x{};
+
+    bool Separates(Vec3 source, Vec3 first, Vec3 last) const {
+        const float from = on_x ? source.x : source.y;
+        const float a = on_x ? first.x : first.y;
+        const float b = on_x ? last.x : last.y;
+        return (from < begin && std::min(a, b) > end) ||
+            (from > end && std::max(a, b) < begin);
+    }
+};
+
+std::vector<FieldSeparator> FieldSeparators(const World &world) {
+    std::vector<FieldSeparator> result;
+    const auto &bounds = world.scenario.field_bounds;
+    if (!bounds)
+        return result;
+    for (const auto &obstacle : world.scenario.obstacles) {
+        if (!TerrainBlocksMovement(obstacle))
+            continue;
+        if (obstacle.min_y <= -bounds->half_height_m && obstacle.max_y >= bounds->half_height_m)
+            result.push_back({obstacle.min_x, obstacle.max_x, true});
+        if (obstacle.min_x <= -bounds->half_width_m && obstacle.max_x >= bounds->half_width_m)
+            result.push_back({obstacle.min_y, obstacle.max_y, false});
+    }
+    return result;
+}
+
 std::pair<float, float> Project(const Segment &segment, Vec3 point) {
     const Vec3 offset = point - segment.begin;
     const Vec3 delta = segment.end - segment.begin;
@@ -293,6 +322,12 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
     }
 
     const auto navigation = FrontNavigation(world, order, points, members);
+    const auto separators = FieldSeparators(world);
+    const auto separated = [&](Vec3 source, Vec3 begin, Vec3 end) {
+        return std::ranges::any_of(separators, [&](const auto &separator) {
+            return separator.Separates(source, begin, end);
+        });
+    };
     const auto reachable = [&](Pose from, Pose goal, FormationFootprint footprint, bool detour = true) {
         if (!navigation || navigation->CanTraverse(from, goal, footprint))
             return true;
@@ -347,27 +382,15 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
 
     for (auto &run : runs) {
         const auto &segment = segments[run.segment];
-        if (!run.reason && navigation) {
-            const Pose middle{segment.At(.5f * (run.begin + run.end)), segment.yaw};
-            const FormationFootprint probe{std::min(1.f, run.end - run.begin), .75f};
-            if (std::ranges::none_of(members, [&](const auto &member) {
-                    return reachable(member.regiment->pose, middle, probe, false);
-                })) {
-                std::vector<const Member *> nearest;
-                for (const auto &member : members)
-                    nearest.push_back(&member);
-                std::ranges::sort(nearest, {}, [&](const Member *member) {
-                    return std::pair(Distance(member->regiment->pose.position, middle.position),
-                                     member->regiment->id);
-                });
-                const auto candidates = std::span{nearest}.first(std::min<size_t>(4, nearest.size()));
-                if (std::ranges::none_of(candidates, [&](const auto *member) {
-                        return reachable(member->regiment->pose, middle, probe);
-                    }))
-                    run.reason = "No approach from this command";
-            }
-        }
-        result.intervals.push_back({run.segment, segment.At(run.begin), segment.At(run.end),
+        const auto begin = segment.At(run.begin);
+        const auto end = segment.At(run.end);
+        // Only a proven field divider can disqualify an entire passable interval.
+        // Ordinary terrain detours are checked for the regiment seeking a post.
+        if (!run.reason && !separators.empty() && std::ranges::all_of(members, [&](const auto &member) {
+                return separated(member.regiment->pose.position, begin, end);
+            }))
+            run.reason = "No approach from this command";
+        result.intervals.push_back({run.segment, begin, end,
                                     !run.reason, run.reason ? run.reason : ""});
         if (!run.reason)
             result.uncovered_m += run.end - run.begin;
@@ -453,7 +476,8 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
                 if (member.placement && std::abs(along - preferred) > order.tolerance_m)
                     return;
                 const float cost = retain ? -1.f : std::abs(along - preferred) + offset;
-                if (cost >= best_cost)
+                if (cost >= best_cost ||
+                    separated(member.regiment->pose.position, post.position, post.position))
                     return;
                 if (!reachable(member.regiment->pose, post, member.footprint, false) &&
                     (++detours > 4 || !reachable(member.regiment->pose, post, member.footprint)))
@@ -478,7 +502,7 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         }
         if (!assignment) {
             if (member.placement)
-                return reject("The designated regiment cannot reach and fit on its requested interval.");
+                return reject("No verified approach fits the designated regiment on its requested interval.");
             second_line.push_back(&member);
             continue;
         }
@@ -490,7 +514,7 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
 
     if (result.assignments.empty() && navigation &&
         std::ranges::any_of(members, [](const auto &member) { return !member.reserve; }))
-        return reject("No regiment-sized approach reaches the available frontage.");
+        return reject("No regiment-sized approach was verified for the available frontage.");
     for (const auto *member : second_line) {
         const auto segment = std::ranges::find_if(segments, [&](const auto &part) {
             return member->projection <= part.start_m + part.length_m;

@@ -2,6 +2,7 @@
 #include "ReplayIo.h"
 #include "doctest.h"
 #include "battle/command/FrontPlan.h"
+#include "battle/Formation.h"
 
 using namespace battle;
 namespace c = battle::command;
@@ -483,4 +484,62 @@ TEST_CASE("front_plan.a_group_executes_its_arrow_with_one_reserve_waiting") {
              " status ", own->order ? int(own->order->status) : -1);
         CHECK(executed(slot));
     }
+}
+
+TEST_CASE("front_plan.explicit_placement_considers_a_detour_beyond_nearer_isolated_regiments") {
+    auto scenario = FrontScenario();
+    scenario.field_bounds = TerrainFieldBounds{60.f, 24.f};
+    scenario.obstacles = {
+        {-16.f, -26.f, -12.f, 26.f, true, TerrainFeature::River},
+        {5.f, -4.f, 9.f, 4.f, true, TerrainFeature::Barrier},
+    };
+    auto &hierarchy = scenario.command_setup->hierarchy;
+    for (unsigned index = 0; index < 3; ++index) {
+        const RegimentId regiment{4 + index};
+        const UnitId soldier{10 + index};
+        const OfficerId officer{soldier.value};
+        const c::NodeId node{15 + index};
+        const Vec3 position = index == 2 ? Vec3{27.f, 0.f, 0.f} : Vec3{-23.f, index ? 1.f : -2.f, 0.f};
+        auto setup = scenario.regiments.front();
+        setup.id = regiment;
+        setup.pose.position = position;
+        setup.formation.columns = 1;
+        scenario.regiments.push_back(setup);
+        auto unit = scenario.units.front();
+        unit.id = soldier;
+        unit.regiment = regiment;
+        unit.pose = setup.pose;
+        scenario.units.push_back(unit);
+        scenario.officers.push_back({officer, soldier, 2});
+        hierarchy.nodes.push_back({.id=node, .parent={12}, .level=c::Level::Regiment,
+                                   .commander=officer, .regiment=regiment});
+        hierarchy.nodes[1].children.push_back(node);
+        hierarchy.officers.push_back({.officer=officer, .command_radius_m=80.f});
+    }
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService nav(scenario.obstacles, 2.f, 61, 25, {-60.f,-24.f,0.f});
+    FrontStep(world, nav, 1, Command{.kind=CommandKind::AcquireControl, .unit={1}});
+    const auto *selected = FindRegiment(world, {6});
+    REQUIRE(selected);
+    const Pose post{{-7.f, 0.f, 0.f}, 0.f};
+    const auto footprint = Footprint(*selected);
+    CHECK_FALSE(nav.CanTraverse(selected->pose, post, footprint));
+    REQUIRE(nav.FindPath({.start=selected->pose, .goal=post.position, .footprint=footprint,
+                          .arrival_yaw=post.yaw, .prefer_direct=true, .face_travel=true}).status == Status::Ok);
+
+    c::FrontOrder order{.vertices={{-7,-11,0},{-7,11,0}}, .enemy_side=c::FrontSide::Right};
+    order.placements.push_back({selected->id, 0, .5f});
+    const auto preview = c::PreviewFrontOrder(world, {1}, order);
+    INFO(preview.reason);
+    REQUIRE(preview.accepted);
+    const auto assigned = std::ranges::find(preview.assignments, selected->id, &c::FrontAssignment::regiment);
+    REQUIRE(assigned != preview.assignments.end());
+    CHECK(assigned->explicit_address);
+    CHECK(assigned->post.position == post.position);
+    const auto packet = c::MakeFrontOrder(world, {1}, order);
+    REQUIRE(packet);
+    const auto submitted = c::SubmitTask(world, packet->command_task, c::IssueRevision{world.tick, 2});
+    CHECK(submitted.status == c::StubStatus::Ready);
 }
