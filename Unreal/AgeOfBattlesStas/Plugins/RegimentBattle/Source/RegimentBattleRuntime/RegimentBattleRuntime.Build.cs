@@ -8,7 +8,7 @@ public class RegimentBattleRuntime : ModuleRules
         CppStandard = CppStandardVersion.Cpp20;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "MassEntity" });
         PrivateDependencyModuleNames.AddRange(new[] { "BattleCoreExternal", "MassCore", "Slate", "SlateCore", "InputCore", "Json",
-            "GeometryCore", "GeometryFramework", "MeshDescription", "StaticMeshDescription" });
+            "GeometryCore", "GeometryFramework", "MeshDescription", "StaticMeshDescription", "Sockets" });
         if (Target.bBuildEditor)
             PrivateDependencyModuleNames.Add("ToolMenus");
         if (Target.Platform == UnrealTargetPlatform.Win64)
