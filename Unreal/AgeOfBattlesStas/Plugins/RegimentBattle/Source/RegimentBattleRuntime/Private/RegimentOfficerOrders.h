@@ -72,6 +72,7 @@ struct FManeuverRoute
     bool bFortressTransit = false;
     bool bFrontageBlocked = false;
     bool bFixedFrontage = false;
+    uint32 CorridorColumns = 0;
 };
 
 battle::FormationFootprint ManeuverArrivalFootprint(const battle::RegimentState&, const FManeuverRoute&);

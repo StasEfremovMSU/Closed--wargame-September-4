@@ -6,6 +6,7 @@
 #include "RegimentMergon.h"
 #include "RegimentMissionIndividuals.h"
 #include "Math/Box.h"
+#include <iterator>
 #include <map>
 #include <tuple>
 
@@ -1643,6 +1644,9 @@ FText DescribeManeuver(const battle::World& World, const battle::RegimentState& 
         else if (!Route.bReachable)
             Detail = Route.bRedoubtStation ? LOCTEXT("RedoubtUnavailable", "Для этого строя нет свободной доступной позиции в редуте.")
                 : LOCTEXT("ManeuverBlocked", "Для выбранного строя нет прохода.");
+        else if (Route.CorridorColumns)
+            Detail = FText::Format(LOCTEXT("ManeuverCorridor", "В теснине полк пойдёт колонной · бойцов по фронту {0}"),
+                Route.CorridorColumns);
         else if (Route.bFixedFrontage)
             Detail = LOCTEXT("BatteryWidth", "Батарея разворачивается в одну шеренгу");
         else if (Route.Columns && Files == Regiment.units.size())
@@ -1657,10 +1661,49 @@ FText DescribeManeuver(const battle::World& World, const battle::RegimentState& 
 
 namespace
 {
-battle::PathResult PlottedMarch(const battle::NavigationService& Navigation, const battle::World& World,
-    const battle::RegimentState& Regiment, battle::Pose Goal, bool bFallback, bool bGrouped)
+std::optional<battle::World> FieldManeuverPlanningWorld(const battle::World& World,
+    const battle::RegimentState& Mover, bool bGrouped)
 {
-    if (!bFallback && !bGrouped && battle::CanPlanAlliedGroundPassage(World, Regiment, Goal.position))
+    if (!World.scenario.rules.tactical_command || World.scenario.fortress || bGrouped)
+        return {};
+
+    // A plotting officer knows the terrain and friendly traffic. Live enemy poses
+    // are used only by the simulation when the order reaches the regiment.
+    battle::World Planning;
+    Planning.tick = World.tick;
+    Planning.scenario.rules = World.scenario.rules;
+    Planning.scenario.field_bounds = World.scenario.field_bounds;
+    Planning.scenario.hill = World.scenario.hill;
+    Planning.scenario.obstacles = World.scenario.obstacles;
+    const auto Friendly = [&](const auto& Regiment) { return Regiment.team == Mover.team; };
+    std::ranges::copy_if(World.scenario.regiments, std::back_inserter(Planning.scenario.regiments), Friendly);
+    std::ranges::copy_if(World.regiments, std::back_inserter(Planning.regiments), Friendly);
+    // Keep the mover's roster for reform checks. The other regiments need their
+    // footprints plus their lead and any bodies with special passage rules.
+    std::vector<battle::UnitId> Leads;
+    for (const auto& Regiment : Planning.regiments)
+        if (!Regiment.units.empty())
+            Leads.push_back(Regiment.units.front());
+    std::ranges::sort(Leads);
+    for (const auto& Unit : World.units)
+    {
+        if (Unit.regiment == Mover.id || std::ranges::binary_search(Leads, Unit.id) ||
+            ((Unit.platform != battle::BattlePlatform::None || Unit.dragon_body_wound_limit || Unit.time_skiff) &&
+                battle::FindRegiment(Planning, Unit.regiment)))
+            Planning.units.push_back(Unit);
+    }
+    return Planning;
+}
+
+battle::PathResult PlottedMarch(const battle::NavigationService& Navigation, const battle::World& World,
+    const battle::RegimentState& Regiment, battle::Pose Goal, bool bFallback, bool bGrouped, bool bExplicitFrontage)
+{
+    const bool bPassAllies = !bFallback && !bGrouped &&
+        battle::CanPlanAlliedGroundPassage(World, Regiment, Goal.position);
+    if (World.scenario.rules.tactical_command && !World.scenario.fortress &&
+        !bFallback && !bGrouped && !bExplicitFrontage)
+        return battle::FindCorridorMarchRoute(Navigation, World, Regiment, Goal.position, Goal.yaw, bPassAllies);
+    if (bPassAllies)
         return battle::FindGroundMarchRoute(Navigation, World, Regiment, Goal.position, Goal.yaw);
     return battle::FindFormationRoute(Navigation, World, Regiment, Goal,
         bFallback && battle::PreserveFallbackFacing(World, Regiment, Goal.position));
@@ -1775,9 +1818,12 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
             continue;
         }
         Route.bRedoubtStation = Redoubt != nullptr;
+        const auto Field = FieldManeuverPlanningWorld(World, *Regiment, bGroup || Redoubt != nullptr);
+        const auto& Planning = Field ? *Field : World;
         auto Path = Redoubt ? battle::FindRedoubtRoute(Navigation, World, *Regiment, *Redoubt,
             Destination.position, Stations, Route.Columns) :
-            PlottedMarch(Navigation, World, *Regiment, Goal, bPreserveFacing, bGroup && !bSeparateRoutes);
+            PlottedMarch(Navigation, Planning, *Regiment, Goal, bPreserveFacing,
+                bGroup && !bSeparateRoutes, Route.Columns.has_value());
         if ((Path.status != battle::Status::Ok || Path.waypoints.empty()) &&
             bAllowFortressTransit && !bGroup && !bPreserveFacing && !Redoubt)
         {
@@ -1785,7 +1831,10 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
             Route.bFortressTransit = Path.status == battle::Status::Ok;
         }
         if (Path.status != battle::Status::Ok || Path.waypoints.empty())
+        {
+            Route.bFrontageBlocked = bool(Field) && Route.Columns.has_value();
             continue;
+        }
         if (Redoubt)
             Route.Goal = Goal = Path.waypoints.back();
         battle::RegimentState AtGoal;
@@ -1797,12 +1846,13 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
         AtGoal.units = Regiment->units;
         if (!Redoubt && (Route.Columns || Route.bFortressTransit) &&
             ((Route.Columns && Regiment->wall_detachment) ||
-                battle::FindFormationRoute(Navigation, World, AtGoal, Goal).status != battle::Status::Ok ||
-                !battle::FormationRouteSegmentClear(World, AtGoal, Goal)))
+                battle::FindFormationRoute(Navigation, Planning, AtGoal, Goal).status != battle::Status::Ok ||
+                !battle::FormationRouteSegmentClear(Planning, AtGoal, Goal)))
         {
             Route.bFrontageBlocked = Route.Columns.has_value();
             continue;
         }
+        Route.CorridorColumns = Path.corridor_columns;
         Route.Path = std::move(Path.waypoints);
         Route.bReachable = true;
         if (Redoubt)
@@ -2012,8 +2062,9 @@ std::vector<FReservedPath> PendingManeuverPaths(const battle::World& World, cons
                 R.bFortressTransit = Regiment.fortress_transit && Regiment.order && &Order == &*Regiment.order;
                 if (!R.bFortressTransit)
                 {
-                    auto Path = PlottedMarch(Navigation, World, Regiment, Goal,
-                        Order.type == battle::OrderType::FallBack, Order.maneuver_group != 0);
+                    const auto Field = FieldManeuverPlanningWorld(World, Regiment, Order.maneuver_group != 0);
+                    auto Path = PlottedMarch(Navigation, Field ? *Field : World, Regiment, Goal,
+                        Order.type == battle::OrderType::FallBack, Order.maneuver_group != 0, Order.move_columns.has_value());
                     if ((Path.status != battle::Status::Ok || Path.waypoints.empty()) &&
                         Order.type == battle::OrderType::MoveTo && !Order.maneuver_group)
                         R.bFortressTransit = battle::FindFortressTransitRoute(World, Regiment, Goal).status == battle::Status::Ok;
@@ -2184,6 +2235,9 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
             }
         if (std::ranges::any_of(Routes, [](const auto& R) { return R.bRedoubtStation && !R.bReachable; }))
             return LOCTEXT("RedoubtUnavailable", "Для этого строя нет свободной доступной позиции в редуте.");
+        if (World.scenario.rules.tactical_command &&
+            std::ranges::any_of(Routes, [](const auto& R) { return R.bFrontageBlocked; }))
+            return LOCTEXT("ManeuverFrontageBlocked", "Маршрут или точка развёртывания не подходят для заданной ширины.");
         return LOCTEXT("ManeuverBlocked", "Для выбранного строя нет прохода.");
     }
     const auto* Officer = LivingBlueUnit(World, World.controlled);

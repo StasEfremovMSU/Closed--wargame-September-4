@@ -3,6 +3,11 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "RegimentTacticalOrders.h"
+#include "RegimentOfficerOrders.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "battle/Simulation.h"
+THIRD_PARTY_INCLUDES_END
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerTargetInputTest,
     "RegimentBattle.Officer.TargetInput",
@@ -94,6 +99,101 @@ bool FRegimentTacticalFrontGeometryTest::RunTest(const FString&)
     const auto Right = SideToward(Order, 1, {15, 5, 0});
     TestTrue(TEXT("Direction is computed from the selected segment, including right-angled fronts"),
         Left == battle::command::FrontSide::Left && Right == battle::command::FrontSide::Right);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTacticalCorridorPreviewTest,
+    "RegimentBattle.Tactical.CorridorPreview",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTacticalCorridorPreviewTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    battle::Scenario Scenario;
+    Scenario.rules.tactical_command = true;
+    Scenario.rules.regiment_tactics = Scenario.rules.local_melee = true;
+    Scenario.field_bounds = battle::TerrainFieldBounds{22.f, 8.f};
+    Scenario.obstacles = {{-2.f, -8.f, 2.f, -1.7f}, {-2.f, 1.7f, 2.f, 8.f}};
+
+    battle::RegimentSpec March;
+    March.id = {1};
+    March.pose.position = {-13.f, -1.6f, 0.f};
+    March.formation = {6, 1.f, .25f};
+    Scenario.regiments.push_back(March);
+    for (uint64 Id = 1; Id <= 12; ++Id)
+    {
+        battle::UnitSpec Soldier;
+        Soldier.id = {Id};
+        Soldier.regiment = March.id;
+        Soldier.pose = March.pose;
+        Scenario.units.push_back(Soldier);
+    }
+    Scenario.officers.push_back({{1}, {1}, 1});
+
+    battle::RegimentSpec Enemy;
+    Enemy.id = {2};
+    Enemy.team = 1;
+    Enemy.pose.position = {-19.f, 6.f, 0.f};
+    Enemy.formation = {1, 1.f, .25f};
+    Scenario.regiments.push_back(Enemy);
+    battle::UnitSpec EnemySoldier;
+    EnemySoldier.id = {13};
+    EnemySoldier.regiment = Enemy.id;
+    EnemySoldier.pose = Enemy.pose;
+    Scenario.units.push_back(EnemySoldier);
+
+    auto Created = battle::CreateWorld(Scenario, 2);
+    if (!TestTrue(TEXT("Create the field"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    if (!TestTrue(TEXT("Take command of the marching regiment"), battle::AcquireControl(World, {1}) == battle::Status::Ok))
+        return false;
+    const battle::GridNavigationService Navigation(Scenario.obstacles, .5f, 89, 33, {-22.f, -8.f, 0.f});
+    const battle::Vec3 Destination{13.f, .8f, 0.f};
+    const auto Plot = [&] { return PreviewManeuver(World, Navigation, March.id, Destination, {}, false); };
+    const auto Routes = Plot();
+    if (!TestTrue(TEXT("An ungrouped click previews the pass"), Routes.size() == 1 && Routes.front().bReachable))
+        return false;
+
+    auto* Adversary = battle::FindRegiment(World, Enemy.id);
+    auto* Scout = battle::FindUnit(World, EnemySoldier.id);
+    Adversary->pose.position = {0.f, 0.f, 0.f};
+    Scout->pose.position = Adversary->pose.position;
+    const auto Occupied = Plot();
+    TestTrue(TEXT("Changing an enemy position does not change the plotted route"),
+        Occupied.size() == 1 && Occupied.front().bReachable && Occupied.front().Path == Routes.front().Path);
+    Adversary->pose = Enemy.pose;
+    Scout->pose = EnemySoldier.pose;
+
+    const auto Drag = PreviewManeuver(World, Navigation, March.id, Destination - battle::Vec3{0.f, 2.75f, 0.f},
+        Destination + battle::Vec3{0.f, 2.75f, 0.f}, false);
+    std::vector<battle::CommandEnvelope> Commands;
+    uint64 Sequence = 1;
+    if (!TestTrue(TEXT("The drag preserves the chosen six-file width and explains that it cannot reach the post"),
+        Drag.size() == 1 && Drag.front().Columns == 6u && Drag.front().bFrontageBlocked && !Drag.front().bReachable))
+        return false;
+    QueueManeuver(World, Drag, battle::OrderType::MoveTo, battle::MovementPace::March, Commands, Sequence, Navigation);
+    TestTrue(TEXT("A blocked explicit width does not queue a different order"), Commands.empty());
+
+    QueueManeuver(World, Routes, battle::OrderType::MoveTo, battle::MovementPace::March, Commands, Sequence, Navigation);
+    if (!TestTrue(TEXT("The click queues a move without prescribing columns"),
+        Commands.size() == 1 && !Commands.front().command.order.move_columns))
+        return false;
+
+    const auto* Regiment = battle::FindRegiment(World, March.id);
+    bool bSawColumn = false;
+    for (int32 Tick = 0; Tick < 600; ++Tick)
+    {
+        if (!TestTrue(TEXT("Execute the queued maneuver"), bool(battle::Step(World, Commands, {}, Navigation))))
+            return false;
+        Commands.clear();
+        bSawColumn |= Regiment->formation.columns < March.formation.columns;
+        if (Regiment->order && Regiment->order->status == battle::OrderStatus::Completed)
+            break;
+    }
+    TestTrue(TEXT("The previewed move passes in column and deploys at the selected point"),
+        bSawColumn && Regiment->order && Regiment->order->status == battle::OrderStatus::Completed &&
+        Regiment->formation == March.formation && battle::Distance(Regiment->pose.position, Destination) < .02f);
     return !HasAnyErrors();
 }
 #endif
