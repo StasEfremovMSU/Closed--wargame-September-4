@@ -2419,7 +2419,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
              !(u.platform == BattlePlatform::Catapult && IsSiegeAttacker(w, UnitTeam(w, u)))))
             continue;
         const auto *r = u.ranged_attack ? secondary_regiment : may_volley ? volley_regiment : FindRegiment(w, u.regiment);
-        if (r && (r->panic || IsDeploying(w, *r)))
+        if (r && (r->panic || IsDeploying(w, *r) ||
+                  (r->march_corridor && r->march_corridor->forming && !r->melee_engaged)))
             continue;
         const bool siege = IsSiegeEngine(u.platform);
         const bool assault = !tower_archer && r && r->order && r->order->status == OrderStatus::Active &&

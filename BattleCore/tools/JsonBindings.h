@@ -934,6 +934,9 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j["slots"] = r.slots;
     j["route"] = r.route;
     j["waypoint"] = r.waypoint;
+    if (r.march_corridor)
+        j["march_corridor"] = {{"deploy_columns", r.march_corridor->deploy_columns},
+                               {"forming", r.march_corridor->forming}};
     if (r.march_lane)
         j["march_lane"] = *r.march_lane;
     if (r.fortress_transit)
@@ -1074,6 +1077,11 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.slots = j.at("slots").get<std::vector<Pose>>();
     r.route = j.at("route").get<std::vector<Pose>>();
     r.waypoint = j.at("waypoint").get<size_t>();
+    r.march_corridor.reset();
+    if (const auto corridor = j.find("march_corridor"); corridor != j.end())
+        r.march_corridor = MarchCorridor{
+            uint32_t(ReadJsonUnsigned(corridor->at("deploy_columns"), UINT32_MAX, "invalid corridor deployment width")),
+            corridor->at("forming").get<bool>()};
     r.march_lane.reset();
     if (const auto lane = j.find("march_lane"); lane != j.end())
         r.march_lane = lane->get<MarchLane>();

@@ -156,6 +156,9 @@ TEST_CASE("navigation.opposing_allied_marches_leave_a_single_occupied_bridge") {
     scenario.rules.regiment_tactics = true;
     SUBCASE("with swept body contact") { scenario.rules.local_melee = true; }
     SUBCASE("with formation movement only") {}
+    SUBCASE("with tactical command and swept body contact") {
+        scenario.rules.local_melee = scenario.rules.tactical_command = true;
+    }
     scenario.field_bounds = TerrainFieldBounds{24.f, 12.f};
     scenario.obstacles = {{-4.f, -12.f, 4.f, -1.25f}, {-4.f, 1.25f, 4.f, 12.f},
                           {-4.f, -1.25f, 4.f, 1.25f, false, TerrainFeature::Bridge}};
@@ -821,4 +824,143 @@ TEST_CASE("navigation.soldiers_from_the_same_formation_can_swap_posts") {
     }
     CHECK(Distance(a.pose.position, a.slot.position) < .06f);
     CHECK(Distance(b.pose.position, b.slot.position) < .06f);
+}
+
+TEST_CASE("navigation.corridor_reform") {
+    bool explicit_column = false;
+    SUBCASE("the line assembles beyond the corridor") {}
+    SUBCASE("a new personal width assignment keeps the column") { explicit_column = true; }
+
+    auto scenario = test::Duel(12);
+    scenario.rules.tactical_command = true;
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{22.f, 8.f};
+    scenario.regiments[0].pose = {{-13.f, -1.6f, 0.f}, 0.f};
+    scenario.regiments[0].formation = {6, 1.f, .25f};
+    scenario.regiments[1].pose = {{-15.f, 4.f, 0.f}, 0.f};
+    scenario.regiments[1].formation = {2, .8f, .2f};
+    scenario.regiments[1].team = scenario.regiments[0].team;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.obstacles = {{-2.f, -8.f, 2.f, -1.7f}, {-2.f, 1.7f, 2.f, 8.f}};
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &march = world.regiments.front();
+    const GridNavigationService navigation(scenario.obstacles, .5f, 89, 33, {-22.f, -8.f, 0.f});
+    Order hold;
+    hold.recipient = world.regiments.back().id;
+    hold.type = OrderType::Hold;
+    hold.point = world.regiments.back().pose.position;
+    hold.facing = 0.f;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    Order move;
+    move.recipient = march.id;
+    move.type = OrderType::MoveTo;
+    move.point = {13.f, .8f, 0.f};
+    move.facing = 0.f;
+    move.player_direct = true;
+    REQUIRE(SubmitOrder(world, move) == Status::Ok);
+
+    bool saw_narrow = false;
+    bool saw_wide_again = false;
+    std::optional<World> replay;
+    bool new_width = false;
+    float minimum_clearance = 10.f;
+    float previous_x = march.pose.position.x;
+    for (int tick = 0; tick < 600 && (!march.order || march.order->status != OrderStatus::Completed); ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        CHECK(march.pose.position.x >= previous_x - .025f);
+        previous_x = march.pose.position.x;
+        if (replay) {
+            REQUIRE(Step(*replay, {}, {}, navigation));
+            REQUIRE(StateHash(*replay) == StateHash(world));
+        }
+        if (!saw_narrow && march.formation.columns < 6u) {
+            saw_narrow = true;
+            const auto saved = Capture(world);
+            REQUIRE(saved.schema_version == 4);
+            const nlohmann::json serialized = saved;
+            auto reloaded = Restore(serialized.get<Snapshot>());
+            REQUIRE(reloaded);
+            REQUIRE(StateHash(reloaded.value) == StateHash(world));
+            replay = std::move(reloaded.value);
+        }
+        if (saw_narrow && march.formation.columns == 6u)
+            saw_wide_again = true;
+        if (march.march_corridor && march.march_corridor->forming) {
+            for (size_t i = 0; i < march.units.size(); ++i)
+                for (size_t j = i + 1; j < march.units.size(); ++j)
+                    minimum_clearance = std::min(minimum_clearance,
+                        Distance(FindUnit(world, march.units[i])->pose.position,
+                                 FindUnit(world, march.units[j])->pose.position));
+        }
+        if (explicit_column && saw_narrow && !new_width && march.pose.position.x > -8.f) {
+            auto adjusted = move;
+            adjusted.move_columns = march.formation.columns;
+            REQUIRE(SubmitOrder(world, adjusted) == Status::Ok);
+            REQUIRE(SubmitOrder(*replay, adjusted) == Status::Ok);
+            new_width = true;
+        }
+        for (const auto &unit : world.units) {
+            if (unit.regiment != march.id)
+                continue;
+            const auto p = unit.pose.position;
+            if (std::abs(p.x) < 2.2f)
+                CHECK(std::abs(p.y) < 1.5f);
+        }
+    }
+    REQUIRE(march.order);
+    CAPTURE(march.pose.position.x);
+    CAPTURE(march.pose.position.y);
+    CAPTURE(march.pose.yaw);
+    CAPTURE(march.waypoint);
+    CAPTURE(march.route.size());
+    CHECK(saw_narrow);
+    CHECK(saw_wide_again == !explicit_column);
+    CHECK(new_width == explicit_column);
+    CHECK(minimum_clearance >= .499f);
+    CHECK(march.order->status == OrderStatus::Completed);
+    CHECK(Distance(march.pose.position, move.point) < .02f);
+    if (explicit_column) {
+        REQUIRE(march.order->move_columns);
+        for (int tick = 0; tick < 90; ++tick)
+            REQUIRE(Step(world, {}, {}, navigation));
+        CHECK(march.formation.columns == *march.order->move_columns);
+        CHECK_FALSE(march.march_corridor);
+    }
+}
+
+TEST_CASE("navigation.tactical_wheel_advances_during_a_clear_turn") {
+    auto scenario = test::Duel(6);
+    scenario.rules.tactical_command = scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose = {{-10.f, -6.f, 0.f}, 0.f};
+    scenario.regiments[1].pose = {{-20.f, -19.f, 0.f}, 0.f};
+    scenario.regiments[1].team = scenario.regiments[0].team;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &march = world.regiments.front();
+    const GridNavigationService navigation({}, 1.f, 49, 49, {-24.f, -24.f, 0.f});
+    Order move;
+    move.recipient = march.id;
+    move.type = OrderType::MoveTo;
+    move.point = {3.f, 7.f, 0.f};
+    move.facing = Pi / 4.f;
+    move.player_direct = true;
+    REQUIRE(SubmitOrder(world, move) == Status::Ok);
+
+    int coupled_steps = 0;
+    for (int tick = 0; tick < 300 && (!march.order || march.order->status != OrderStatus::Completed); ++tick) {
+        const auto previous = march.pose;
+        REQUIRE(Step(world, {}, {}, navigation));
+        if (Distance(previous.position, march.pose.position) > .005f &&
+            std::abs(previous.yaw - march.pose.yaw) > .001f)
+            ++coupled_steps;
+    }
+    CHECK(coupled_steps >= 4);
+    CHECK(Distance(march.pose.position, move.point) < .02f);
+    CHECK(march.pose.yaw == doctest::Approx(*move.facing));
 }

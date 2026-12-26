@@ -21,10 +21,12 @@ struct PathRequest {
     std::function<bool(Pose, Pose)> segment_clear{};
     bool face_travel{};
     bool smooth_fallback{};
+    bool rolling_wheel{};
 };
 struct PathResult {
     Status status{Status::Ok};
     std::vector<Pose> waypoints;
+    uint32_t corridor_columns{};
 };
 class NavigationService {
   public:
@@ -95,12 +97,15 @@ PathResult FindFormationRoute(const NavigationService &, const World &, const Re
                               Pose goal, bool preserve_facing = false, bool ram_escort = false);
 PathResult FindGroundMarchRoute(const NavigationService &, const World &, const RegimentState &,
                                 Vec3 goal, std::optional<float> facing);
+PathResult FindCorridorMarchRoute(const NavigationService &, const World &, const RegimentState &,
+                                  Vec3 goal, std::optional<float> facing, bool allied_ground_passage);
 // Eligibility for a new ungrouped MoveTo, before the order is active.
 bool CanPlanAlliedGroundPassage(const World &, const RegimentState &, Vec3 goal);
 bool UsesAlliedGroundPassage(const World &, const RegimentState &, bool rejoining = false);
 bool CanPassAlliedFormation(const World &, const RegimentState &moving, const RegimentState &other);
 bool FormationMarchArrivalClear(const World &, const RegimentState &, Pose);
 bool FormationTerrainFits(const World &, Pose, FormationFootprint);
+bool CanRefileMarchHere(const World &, const RegimentState &, FormationSpec next);
 bool FormationRouteSegmentClear(const World &, const RegimentState &, Pose goal);
 bool CanContinueFormationMarch(const World &, const RegimentState &, Pose waypoint,
                                std::optional<Pose> player_destination = std::nullopt);

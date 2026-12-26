@@ -447,7 +447,7 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
                                Perception &perception, Decision &decision, bool active_order,
                                bool free_to_halt) {
     const bool open_order = r.formation.shape == FormationShape::OpenOrder;
-    if ((!open_order && r.formation.shape != FormationShape::Rectangle) ||
+    if (r.march_corridor || (!open_order && r.formation.shape != FormationShape::Rectangle) ||
         (open_order && decision.action == OrderType::MeleeAssault) || !UsesLinearInfantry(w, r) || r.panic ||
         (!IsHolding(decision.action) && !IsAttacking(decision.action) && !free_to_halt))
         return false;
@@ -712,6 +712,15 @@ void ApplyDecision(World &w, OfficerId officer, const Decision &d) {
     auto *r = FindRegiment(w, d.regiment);
     if (!r || (officer && Commander(w, r->id) != officer))
         return;
+    if (!d.keep_route && d.path.corridor_columns) {
+        const auto deploy_columns = r->formation.columns;
+        auto compact = r->formation;
+        compact.columns = d.path.corridor_columns;
+        if (ReformRegiment(w, r->id, compact) != Status::Ok)
+            return;
+        r->march_corridor = MarchCorridor{deploy_columns, true};
+        Emit(w, EventKind::FormationReformed, r->id, "forming column for a narrow march corridor");
+    }
     if (auto *observer = command::CurrentExecutionObserver())
         observer->Decision(r->id, r->order ? r->order->id : OrderId{}, d.reason);
     const bool changed = r->ai_action != d.action || r->ai_target != d.target ||
@@ -878,6 +887,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     ClearRegimentFollowing(w, r->following_officer);
             }
         }
+        if (tactical && o.move_columns)
+            r->march_corridor.reset();
         r->order = o;
         if (UpdateFortressTransit(w, *r, &nav))
             r->order->maneuver_group = 0;
@@ -1079,6 +1090,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
              r.order->type == OrderType::FallBack) &&
             Distance(r.pose.position, ordered_point) < .01f &&
             (!r.order->facing || std::abs(std::remainder(r.pose.yaw - *r.order->facing, 2 * Pi)) < .01f);
+        const bool corridor_pending = r.march_corridor && r.order && !r.order->move_columns;
         const bool at_attack_point = personal_attack && r.waypoint >= r.route.size() &&
             Distance(r.pose.position, ordered_point) < .25f;
         if (adaptive && !emergency && !completing_move && !at_attack_point && w.tick < r.decision_tick)
@@ -1090,6 +1102,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         const bool positional_support = task && task->action == command::TaskKind::Support &&
                                          task->intent.target_command;
         const bool allied_ground_passage = UsesAlliedGroundPassage(w, r);
+        if (completing_move && !flank &&
+            (corridor_pending || (tactical && r.ai_action == OrderType::MoveTo &&
+             r.waypoint < r.route.size() && r.route.back().position == ordered_point)))
+            continue;
         if (!flank && completing_move && r.order->status == OrderStatus::Active &&
             (!allied_ground_passage || FormationMarchArrivalClear(w, r, r.pose))) {
             bool fits = true;
@@ -1637,18 +1653,27 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                         d.path = {Status::Ok, {}};
                 }
             } else if (active && d.action == OrderType::MoveTo && !positional_support &&
-                       (resolved.facing || resolved.move_columns)) {
+                       (resolved.facing || resolved.move_columns ||
+                        (tactical && !w.scenario.fortress && !resolved.maneuver_group))) {
                 const auto delta = d.point - r.pose.position;
                 const float yaw = resolved.facing.value_or(Length(delta) > .01f
                                       ? std::atan2(delta.y, delta.x) : r.pose.yaw);
                 const Pose end{d.point, yaw};
                 const auto player_destination = resolved.player_direct ? std::optional<Pose>{end} : std::nullopt;
+                const bool detouring = tactical && r.march_lane && r.march_lane->order == resolved.id &&
+                    !r.march_lane->detour.empty();
                 existing_route = existing_route && (!resolved.facing || r.route.back() == end) &&
-                                 (r.waypoint == r.route.size() ||
+                                 (detouring || r.waypoint == r.route.size() ||
                                   CanContinueFormationMarch(w, r, r.route[r.waypoint], player_destination));
-                if (!existing_route)
-                    d.path = allied_ground_passage ? FindGroundMarchRoute(nav, w, r, end.position, end.yaw)
-                                                   : FindFormationRoute(nav, w, r, end);
+                if (!existing_route) {
+                    if (tactical && !resolved.move_columns && !resolved.maneuver_group) {
+                        d.path = FindCorridorMarchRoute(nav, w, r, end.position, resolved.facing, allied_ground_passage);
+                        if (d.path.corridor_columns)
+                            d.reason = "march through a narrow corridor in column";
+                    } else
+                        d.path = allied_ground_passage ? FindGroundMarchRoute(nav, w, r, end.position, end.yaw)
+                                                       : FindFormationRoute(nav, w, r, end);
+                }
             } else if (const auto &lane = r.march_lane;
                        existing_route && active && d.action == OrderType::MoveTo && !resolved.player_direct &&
                        w.scenario.field_bounds && w.tick >= r.decision_tick && lane && lane->order == resolved.id &&

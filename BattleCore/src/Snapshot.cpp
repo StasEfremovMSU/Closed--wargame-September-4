@@ -492,6 +492,12 @@ Result<World> Restore(const Snapshot &s) {
                 }))
                 return bad("invalid artillery supply wagon");
         }
+        if (r.march_corridor &&
+            (s.schema_version != 4 || w.scenario.fortress || !r.march_corridor->deploy_columns ||
+             r.formation.shape != FormationShape::Rectangle ||
+             r.march_corridor->deploy_columns < r.formation.columns ||
+             (!r.march_corridor->forming && r.march_corridor->deploy_columns == r.formation.columns)))
+            return bad("invalid march corridor");
         if (r.march_lane) {
             const auto &lane = *r.march_lane;
             if (lane.yield_to) {
@@ -1122,6 +1128,11 @@ uint64_t StateHash(const World &w) {
             h.pose(transit->destination);
             h.f(transit->best_remaining_m);
             h.n(transit->progress_tick);
+        }
+        if (r.march_corridor) {
+            h.text("march corridor");
+            h.n(r.march_corridor->deploy_columns);
+            h.n(r.march_corridor->forming);
         }
         if (r.march_lane) {
             const auto &lane = *r.march_lane;

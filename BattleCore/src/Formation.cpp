@@ -2835,6 +2835,55 @@ void AdvanceFormations(World &w, float dt) {
     } else
         AdvanceFortressGateWatch(w, nullptr);
 }
+namespace {
+void UpdateCorridorFormation(World &world, RegimentState &r) {
+    if (!r.march_corridor)
+        return;
+
+    const auto gathered = [&] {
+        return std::ranges::all_of(r.units, [&](UnitId id) {
+            const auto &unit = *FindUnit(world, id);
+            return !unit.alive || unit.control == ControlMode::PlayerControlled || unit.skirmisher ||
+                   unit.skirmisher_returning || IsAtFormationPost(r, unit);
+        });
+    };
+    auto &corridor = *r.march_corridor;
+    if (corridor.forming) {
+        if (!gathered())
+            return;
+        if (r.formation.columns == corridor.deploy_columns) {
+            r.march_corridor.reset();
+            return;
+        }
+        corridor.forming = false;
+    }
+
+    if (r.march_lane || r.melee_engaged || r.panic || r.disordered ||
+        (r.order && r.order->status == OrderStatus::Active && r.order->move_columns) ||
+        (r.waypoint < r.route.size() && world.tick % 10 != r.id.value % 10))
+        return;
+
+    const auto columns = corridor.deploy_columns;
+    auto deployment = r;
+    deployment.formation.columns = columns;
+    if (!CanRefileMarchHere(world, r, deployment.formation) || !gathered())
+        return;
+    // Deploy only after the remaining waypoints also fit the wide layout.
+    for (size_t i = r.waypoint; i < r.route.size(); ++i) {
+        const auto to = r.route[i];
+        if (!CanContinueFormationMarch(world, deployment, to) ||
+            !FormationRouteSegmentClear(world, deployment, to))
+            return;
+        deployment.pose = to;
+    }
+    if (ReformRegiment(world, r.id, deployment.formation) == Status::Ok) {
+        r.march_corridor = MarchCorridor{columns, true};
+        world.events.push_back({{world.next_event_id++}, world.tick + 1, EventKind::FormationReformed,
+            {}, {}, r.id, 0.f, "deploying ranks beyond the narrow march corridor"});
+    }
+}
+} // namespace
+
 void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     const auto controlled_circle = ControlledMagicCircleRegiment(w);
     const auto *controlled = FindUnit(w, w.controlled);
@@ -2945,6 +2994,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             AdvanceFortressTransit(w, r, dt * mobility, contact, speed_terrain, mobility == 0.f);
             continue;
         }
+        UpdateCorridorFormation(w, r);
+        const bool refiling_corridor = r.march_corridor && r.march_corridor->forming;
         const bool deploying = IsDeploying(w, r);
         const bool disordered = regiment_tactics && r.disordered;
         const auto &lead = *FindUnit(w, r.units.front());
@@ -2967,7 +3018,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const bool withdrawing = ordered_retreat || evading;
         const bool chariot = regiment_tactics && lead.platform == BattlePlatform::ScythedChariot;
         const bool driving_past = chariot && IsAttacking(r.ai_action) && r.waypoint < r.route.size();
-        const bool closing_gap = !chariot && !deploying && contact && !r.panic && !withdrawing &&
+        const bool closing_gap = !chariot && !deploying && !refiling_corridor && contact && !r.panic && !withdrawing &&
             !contact->Engaged(r) && !r.following_officer && !r.march_lane && r.waypoint >= r.route.size() &&
             !IsRecoveringFromMelee(w, r) && contact->CanCloseAssaultGap(r);
         // Long defensive weapons can register contact before a charging wedge can strike.
@@ -3059,7 +3110,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         }
         if (evading) {
             r.pose.position = r.pose.position + escape;
-        } else if (!waiting_in_pocket && !shared_step[index] && (!deploying || r.panic) && !locked &&
+        } else if (!waiting_in_pocket && !shared_step[index] &&
+            ((!deploying && !refiling_corridor) || r.panic) && !locked &&
             (!reassembling || driving_past) && (r.retreat_waypoint || has_waypoint || can_back_out)) {
             Pose next = r.pose;
             const bool detouring = r.march_lane && r.march_lane->next < r.march_lane->detour.size();
@@ -3101,8 +3153,18 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             }
             const float turn = std::clamp(requested_turn, -turn_limit, turn_limit);
             next.yaw = Angle(r.pose.yaw + turn);
-            if (std::abs(Angle(target.yaw - next.yaw)) < .01f) {
-                if (wheel_radius > 0.f)
+            const auto delta = target.position - r.pose.position;
+            const float distance = Length(delta);
+            const bool rolling = w.scenario.rules.tactical_command && regiment_tactics &&
+                !w.scenario.fortress && !r.flight_capable && !r.panic && !withdrawing &&
+                r.formation.shape == FormationShape::Rectangle && distance > .001f &&
+                std::abs(requested_turn) > .00001f && std::abs(requested_turn) < Pi * .6f;
+            if (rolling || std::abs(Angle(target.yaw - next.yaw)) < .01f) {
+                if (rolling) {
+                    const float travel = rank_budget / (distance + wheel_radius * std::abs(requested_turn));
+                    const float wheel = turn_limit / std::abs(requested_turn);
+                    movement_budget = distance * std::min({travel, wheel, 1.f});
+                } else if (wheel_radius > 0.f)
                     movement_budget = std::max(0.f, rank_budget - wheel_radius * std::abs(turn));
                 next.position = Towards(r.pose.position, target.position, movement_budget);
                 if (w.scenario.hill && !high_flight) {
@@ -3114,13 +3176,17 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 const float terrain = high_flight ? 1.f : TerrainSpeedMultiplier(r.pose.position, next.position,
                     speed_terrain, troop, speed);
                 next.position = Towards(r.pose.position, target.position, Length(step) * terrain);
+                if (rolling)
+                    next.yaw = Angle(r.pose.yaw + requested_turn *
+                        std::min(1.f, Distance(r.pose.position, next.position) / distance));
             }
             const auto footprint = Footprint(r);
             const auto sweep = [&](Pose destination) {
                 return FormationMotionLimit(w, r, r.pose, destination, footprint);
             };
             const RegimentState *blocker = nullptr;
-            const auto *march_arrival = contact && can_detour && !detouring && UsesAlliedGroundPassage(w, r)
+            const auto *march_arrival = contact && can_detour && !detouring && !r.march_corridor &&
+                UsesAlliedGroundPassage(w, r)
                 ? &r.route.back() : nullptr;
             const float fraction = r.retreat_waypoint || has_waypoint
                 ? FormationMotionLimit(w, r, r.pose, next, footprint, can_detour ? &blocker : nullptr,
@@ -3193,6 +3259,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                     RecordHeroMovement(w, r, before_step);
                 const bool arrived = Distance(next.position, target.position) < .001f &&
                     std::abs(Angle(next.yaw - target.yaw)) < .001f;
+                if (arrived && rolling && fraction >= .99999f)
+                    r.pose = target;
                 if (r.retreat_waypoint) {
                     if (arrived || fraction < .001f) {
                         r.retreat_waypoint.reset();

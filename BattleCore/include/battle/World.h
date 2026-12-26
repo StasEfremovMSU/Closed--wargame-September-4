@@ -94,6 +94,10 @@ struct MarchLane {
     uint8_t recovery_attempts{};
     RegimentId yield_to{};
 };
+struct MarchCorridor {
+    uint32_t deploy_columns{};
+    bool forming{};
+};
 struct FortressTransit {
     uint32_t segment{};
     OrderId order{};
@@ -141,6 +145,7 @@ struct RegimentState : RegimentSpec {
     std::vector<Pose> route;
     size_t waypoint{};
     std::optional<MarchLane> march_lane;
+    std::optional<MarchCorridor> march_corridor;
     std::optional<FortressTransit> fortress_transit;
     std::optional<Vec3> retreat_waypoint;
     std::optional<Order> order;

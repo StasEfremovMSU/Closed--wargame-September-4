@@ -18,7 +18,7 @@ class OccupiedNoPath {
     struct Key {
         std::array<uint32_t, 14> coordinates;
         uint32_t width, height;
-        bool arrival, direct, preserve, face_travel;
+        bool arrival, direct, preserve, face_travel, rolling_wheel;
 
         bool operator==(const Key &) const = default;
     };
@@ -60,7 +60,7 @@ class OccupiedNoPath {
                  Bits(request.footprint.width_m), Bits(request.footprint.depth_m),
                  Bits(request.arrival_yaw.value_or(0.f))},
                 grid.width, grid.height, request.arrival_yaw.has_value(), request.prefer_direct,
-                request.preserve_facing, request.face_travel};
+                request.preserve_facing, request.face_travel, request.rolling_wheel};
         // The hash chooses a slot only. Matching requires the entire request and obstacle snapshot.
         uint32_t hash = 2166136261u;
         for (const auto bits : key_.coordinates)
@@ -402,6 +402,32 @@ void RelaxFixedFacingRoute(Pose start, std::vector<Pose> &route, const auto &tra
 }
 
 PathResult DirectPath(const PathRequest &request, const auto &traversable) {
+    if (request.rolling_wheel && !request.preserve_facing && !request.face_travel) {
+        const auto delta = request.goal - request.start.position;
+        const float distance = std::hypot(delta.x, delta.y);
+        if (distance > .25f) {
+            const float travel = std::atan2(delta.y, delta.x);
+            const float radius = std::hypot(request.footprint.width_m, request.footprint.depth_m) * .5f;
+            const float end_yaw = request.arrival_yaw.value_or(travel);
+            const float entry_turn = std::abs(std::remainder(travel - request.start.yaw, 2 * Pi));
+            const float exit_turn = std::abs(std::remainder(end_yaw - travel, 2 * Pi));
+            const float entry = std::min(distance * .45f, radius * entry_turn);
+            const float exit = std::min(distance * .45f, radius * exit_turn);
+            // Keep the middle of a long march straight and test the full wheels at both ends.
+            const std::array legs{
+                Pose{request.start.position + delta * (entry / distance), travel},
+                Pose{request.goal - delta * (exit / distance), travel},
+                Pose{request.goal, end_yaw}};
+            // Backing out of a lane can keep the existing frontage. Do not prescribe
+            // a near-about-face that cannot be executed as a travelling wheel.
+            if (entry_turn < Pi * .6f && exit_turn < Pi * .6f &&
+                TravelLegClear(request.start, legs, traversable)) {
+                PathResult route;
+                AppendTravelLeg(route.waypoints, request.start, legs);
+                return route;
+            }
+        }
+    }
     if (request.face_travel && !request.preserve_facing) {
         const auto leg = TravelLeg(request.start, request.goal, request.arrival_yaw);
         if (!TravelLegClear(request.start, leg, traversable) ||
@@ -1259,8 +1285,11 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
         (moving.panic || (lead && lead->troop == UnitTroop::Mounted));
     // Infantry can keep the swept orientation of a narrow column while its figures turn to walk.
     // Keep the grid staging poses used by fortress gate traffic.
+    const bool rolling = world.scenario.rules.tactical_command && world.scenario.rules.regiment_tactics &&
+        !world.scenario.fortress && !moving.wall_detachment && !moving.flight_capable &&
+        moving.formation.shape == FormationShape::Rectangle && !ContainsSpecialGroundBody(world, moving);
     const PathRequest request{moving.pose, point, footprint, facing, occupied,
-                              true, preserve_facing, slope, face_travel, !world.scenario.fortress};
+                              true, preserve_facing, slope, face_travel, !world.scenario.fortress, rolling};
     auto route = navigation.FindPath(request);
     if (route.status == Status::NoPath && !preserve_facing && !face_travel)
         route = FindTurnPocket(navigation, world, moving, request);
@@ -1318,6 +1347,73 @@ PathResult FindGroundMarchRoute(const NavigationService &navigation, const World
                                 const RegimentState &moving, Vec3 goal, std::optional<float> facing) {
     return FindFormationPath(navigation, world, moving, goal, facing, false, false,
                              !ContainsSpecialGroundBody(world, moving));
+}
+
+PathResult FindCorridorMarchRoute(const NavigationService &navigation, const World &world,
+                                  const RegimentState &moving, Vec3 goal, std::optional<float> facing,
+                                  bool allied_ground_passage) {
+    auto route = FindFormationPath(navigation, world, moving, goal, facing, false, false, allied_ground_passage);
+    if (route.status != Status::NoPath || !world.scenario.rules.tactical_command ||
+        !world.scenario.rules.local_melee || !world.scenario.rules.regiment_tactics ||
+        world.scenario.fortress || world.scenario.obstacles.empty() || moving.fortress_transit ||
+        moving.panic || moving.melee_engaged || moving.disordered || moving.flight_capable ||
+        moving.wall_detachment || moving.loose_skirmish || moving.formation.shape != FormationShape::Rectangle ||
+        moving.march_corridor || moving.following_officer || IsDeploying(world, moving) ||
+        moving.units.size() < 3 || ContainsSpecialGroundBody(world, moving))
+        return route;
+
+    auto compact = moving;
+    auto deployment = moving;
+    const auto full_size = Footprint(moving);
+    const auto *lead = FindUnit(world, moving.units.front());
+    if (!lead || lead->troop == UnitTroop::Mounted)
+        return route;
+    const auto clear = [&](Pose from, Pose to) {
+        return ClearTerrain(from, to, full_size, world);
+    };
+    // A missing full-width route caused solely by temporarily occupied ground does not justify refiling.
+    const auto wide_terrain = navigation.FindPath({moving.pose, goal, full_size, facing, {},
+                                                   true, false, clear, false, true, true});
+    if (wide_terrain.status == Status::Ok)
+        return route;
+
+    for (uint32_t columns = std::min(moving.formation.columns, uint32_t(moving.units.size())) / 2;
+         columns; columns /= 2) {
+        compact.formation.columns = columns;
+        if (!CanRefileMarchHere(world, moving, compact.formation))
+            continue;
+        auto candidate = FindFormationPath(navigation, world, compact, goal, facing, false, false, false);
+        if (candidate.status != Status::Ok || candidate.waypoints.empty())
+            continue;
+        deployment.pose = candidate.waypoints.back();
+        deployment.formation = compact.formation;
+        if (!CanRefileMarchHere(world, deployment, moving.formation))
+            continue;
+        candidate.corridor_columns = columns;
+        return candidate;
+    }
+    return route;
+}
+
+bool CanRefileMarchHere(const World &world, const RegimentState &r, FormationSpec next) {
+    if (next.spacing_m < 2.f * next.body_radius_m || !CanReformRegimentHere(world, r, next))
+        return false;
+    auto candidate = r;
+    candidate.formation = next;
+    const auto old_size = Footprint(r);
+    const auto new_size = Footprint(candidate);
+    const FormationFootprint bay{std::max(old_size.width_m, new_size.width_m),
+                                 std::max(old_size.depth_m, new_size.depth_m)};
+    if (world.scenario.field_bounds) {
+        const auto limits = TerrainFieldInset(*world.scenario.field_bounds, r.pose.yaw,
+                                               bay.depth_m * .5f, bay.width_m * .5f);
+        if (std::abs(r.pose.position.x) > limits.x || std::abs(r.pose.position.y) > limits.y)
+            return false;
+    }
+    // The rank change can travel anywhere inside the combined bay, including
+    // corners between the current long column and the future wide line.
+    return ClearTerrain(r.pose, r.pose, bay, world) &&
+           ClearFormationBlocks(r.pose, r.pose, bay, FormationBlocks(world, r));
 }
 
 bool FormationTerrainFits(const World &world, Pose pose, FormationFootprint size) {

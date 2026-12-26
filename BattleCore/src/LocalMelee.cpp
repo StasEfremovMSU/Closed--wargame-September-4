@@ -953,7 +953,8 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     // At rest, tightly packed ranks may leave less than a body width through
     // a file. Squeeze only along the return to a distinct post and keep every
     // other formation and ineligible figure at full clearance.
-    if (refiling && !open_pair && HoldsContact(*formation) && !formation->melee_engaged &&
+    if (refiling && !open_pair && !formation->march_corridor &&
+        HoldsContact(*formation) && !formation->melee_engaged &&
         UnitTerrainLimit(world_, from, destination, BodyRadius(u)) >= 1.f &&
         UnitTerrainLimit(world_, u.slot.position, u.slot.position, BodyRadius(u)) >= 1.f &&
         ClearMove(u, destination, nearby_, nullptr, false, {}, .30f, escorts))
