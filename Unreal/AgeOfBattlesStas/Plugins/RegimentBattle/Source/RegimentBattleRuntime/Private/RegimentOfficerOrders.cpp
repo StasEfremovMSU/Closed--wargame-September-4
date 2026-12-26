@@ -1435,7 +1435,9 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
                     bLine || Shape == ShapeType::OpenOrder);
             Formation.shape = Shape;
         }
-        if (Formation == Current)
+        const bool bPinAutomaticFormation = World.scenario.rules.tactical_command &&
+            Regiment->march_corridor && !PendingReform;
+        if (Formation == Current && !bPinAutomaticFormation)
             return LOCTEXT("FormationAlreadySet", "Этот строй уже выбран.");
         if (!battle::CanReformRegimentHere(World, *Regiment, Formation))
             return LOCTEXT("FormationObstructed", "Здесь недостаточно места для выбранного строя.");

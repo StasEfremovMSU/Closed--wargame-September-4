@@ -827,11 +827,12 @@ TEST_CASE("navigation.soldiers_from_the_same_formation_can_swap_posts") {
 }
 
 TEST_CASE("navigation.corridor_reform") {
-    enum class Replacement { None, ArrivalWidth, ReformWidth, ReformShape, Casualties };
+    enum class Replacement { None, ArrivalWidth, ReformWidth, KeepWidth, ReformShape, Casualties };
     auto replacement = Replacement::None;
     SUBCASE("the line assembles beyond the corridor") {}
     SUBCASE("a new personal width assignment keeps the column") { replacement = Replacement::ArrivalWidth; }
     SUBCASE("an immediate width change keeps the selected formation") { replacement = Replacement::ReformWidth; }
+    SUBCASE("an explicit command to keep the current width pins the column") { replacement = Replacement::KeepWidth; }
     SUBCASE("an immediate shape change leaves a valid snapshot") { replacement = Replacement::ReformShape; }
     SUBCASE("a casualty refill preserves the deploy frontage") { replacement = Replacement::Casualties; }
 
@@ -929,14 +930,22 @@ TEST_CASE("navigation.corridor_reform") {
                 auto formation = march.formation;
                 if (replacement == Replacement::ReformShape)
                     formation.shape = FormationShape::Square;
-                else
+                else if (replacement == Replacement::ReformWidth)
                     formation.columns = 2;
+                else
+                    REQUIRE(formation.columns == 3u);
                 Command command{CommandKind::ReformRegiment};
                 command.regiment = march.id;
                 command.formation = formation;
                 const CommandEnvelope envelope{world.tick, 1, command};
+                std::vector<uint32_t> previous_posts;
+                if (replacement == Replacement::KeepWidth)
+                    for (const auto id : march.units)
+                        previous_posts.push_back(FindUnit(world, id)->slot_index);
                 REQUIRE(Step(world, std::span{&envelope, 1u}, {}, navigation));
                 CHECK(march.formation == formation);
+                for (size_t i = 0; i < previous_posts.size(); ++i)
+                    CHECK(FindUnit(world, march.units[i])->slot_index == previous_posts[i]);
                 const nlohmann::json snapshot = Capture(world);
                 auto restored = Restore(snapshot.get<Snapshot>());
                 REQUIRE(restored);
@@ -969,7 +978,8 @@ TEST_CASE("navigation.corridor_reform") {
     CHECK(march.order->status == OrderStatus::Completed);
     CHECK(Distance(march.pose.position, move.point) < .02f);
     if (replacement != Replacement::None) {
-        const auto frontage = replacement == Replacement::ArrivalWidth ? march.order->move_columns : std::optional{2u};
+        const auto frontage = replacement == Replacement::ArrivalWidth ? march.order->move_columns :
+            std::optional{replacement == Replacement::KeepWidth ? 3u : 2u};
         REQUIRE(frontage);
         for (int tick = 0; tick < 90; ++tick)
             REQUIRE(Step(world, {}, {}, navigation));

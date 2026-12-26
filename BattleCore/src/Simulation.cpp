@@ -467,14 +467,18 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                     continue;
                 }
             }
-            status = ReformRegiment(w, e.command.regiment, e.command.formation);
+            auto *regiment = FindRegiment(w, packet.regiment);
+            // Keeping the automatic column makes its current layout explicit.
+            // There is no need to reassign soldiers already in those files.
+            const bool keep_column = regiment && regiment->march_corridor && regiment->formation == packet.formation;
+            status = keep_column ? Status::Ok : ReformRegiment(w, packet.regiment, packet.formation);
             if (status == Status::Ok) {
-                auto &regiment = *FindRegiment(w, e.command.regiment);
-                if (UsesLinearInfantry(w, regiment)) {
-                    regiment.manual_frontage = true;
-                    regiment.decision_tick = 0;
-                    regiment.route.clear();
-                    regiment.waypoint = 0;
+                regiment->march_corridor.reset();
+                if (UsesLinearInfantry(w, *regiment)) {
+                    regiment->manual_frontage = true;
+                    regiment->decision_tick = 0;
+                    regiment->route.clear();
+                    regiment->waypoint = 0;
                 }
             }
         } else if (e.command.kind == CommandKind::SetSkirmishers)

@@ -194,6 +194,41 @@ bool FRegimentTacticalCorridorPreviewTest::RunTest(const FString&)
     TestTrue(TEXT("The previewed move passes in column and deploys at the selected point"),
         bSawColumn && Regiment->order && Regiment->order->status == battle::OrderStatus::Completed &&
         Regiment->formation == March.formation && battle::Distance(Regiment->pose.position, Destination) < .02f);
+
+    // With no spare room between figures, the authored column has the same
+    // file count and spacing as the automatic corridor layout.
+    Scenario.regiments.front().formation.body_radius_m = .5f;
+    auto Pinned = battle::CreateWorld(Scenario, 2);
+    if (!TestTrue(TEXT("Start a second crossing with the matching authored column"),
+        Pinned && battle::AcquireControl(Pinned.value, {1}) == battle::Status::Ok))
+        return false;
+    auto& PinWorld = Pinned.value;
+    const auto PinRoutes = PreviewManeuver(PinWorld, Navigation, March.id, Destination, {}, false);
+    QueueManeuver(PinWorld, PinRoutes, battle::OrderType::MoveTo, battle::MovementPace::March, Commands, Sequence, Navigation);
+    if (!TestEqual(TEXT("Queue the second crossing"), Commands.size(), size_t(1)))
+        return false;
+    const auto* PinRegiment = battle::FindRegiment(PinWorld, March.id);
+    for (int32 Tick = 0; Tick < 80 && !PinRegiment->march_corridor; ++Tick)
+    {
+        if (!battle::Step(PinWorld, Commands, {}, Navigation))
+            return false;
+        Commands.clear();
+    }
+    const auto AuthoredColumn = battle::TravelColumnFormation(Scenario.regiments.front().formation);
+    if (!TestTrue(TEXT("The automatic column matches the authored selection"),
+        PinRegiment->march_corridor && PinRegiment->formation == AuthoredColumn))
+        return false;
+
+    QueueOrder(PinWorld, Navigation, March.id, ERegimentPlayerOrder::Column, {}, Commands, Sequence);
+    if (!TestTrue(TEXT("Selecting the current automatic formation queues an explicit reform"),
+        Commands.size() == 1 && Commands.front().command.kind == battle::CommandKind::ReformRegiment &&
+        Commands.front().command.formation == AuthoredColumn))
+        return false;
+    QueueOrder(PinWorld, Navigation, March.id, ERegimentPlayerOrder::Column, {}, Commands, Sequence);
+    TestEqual(TEXT("Selecting the same pending reform does not queue a duplicate"), Commands.size(), size_t(1));
+    TestTrue(TEXT("The explicit choice fixes the selected column"),
+        battle::Step(PinWorld, Commands, {}, Navigation) &&
+        PinRegiment->formation == AuthoredColumn && !PinRegiment->march_corridor);
     return !HasAnyErrors();
 }
 #endif
