@@ -9,6 +9,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "RegimentGroupPolicy.h"
+#include "RegimentMergon.h"
 #include "RegimentMissionProgress.h"
 #include "RegimentMissionScenario.h"
 
@@ -18,8 +19,8 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
 #include "battle/Magic.h"
 #include "battle/Simulation.h"
+#include "battle/Terrain.h"
 #include <functional>
-#include <limits>
 #include <map>
 #include <sstream>
 #include <tuple>
@@ -43,7 +44,7 @@ const FCommandValidationCase CommandValidationCases[] =
     {TEXT("GoldenLion"), FGuid(0x18627BCD, 0x68974E3C, 0xA25685F0, 0x263244F1)},
     {TEXT("HastingsDefense"), FGuid(0xB1CED0D3, 0xC76848B1, 0xB8AAEEA9, 0x1E6E501A), true},
     {TEXT("CopperRoadCrossing"), MissionLargeCopperRoadBridgeId, true},
-    {TEXT("Palaepaphos"), MissionPalaepaphosId, true},
+    {TEXT("Palaepaphos"), MissionPalaepaphosId},
     {TEXT("MagicalEncounter"), MissionFirstEncounterId, true},
     {TEXT("Gaugamela"), FGuid(0x7A83238C, 0xB3734E18, 0x96F84565, 0xA8C2ACD1), true},
 };
@@ -106,8 +107,20 @@ bool FRegimentCommandScenarioTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Full-scale Eastern Daykan deploys over 10000 figures and a fortress"),
             Preset.Terrain == MarchTerrain::EasternDaykan && ScenarioSpec.units.size() >= 10000 && ScenarioSpec.fortress.has_value());
     else if (Parameters == TEXT("GoldenLion"))
-        TestTrue(TEXT("Golden Lion uses its fortress and magical roster"),
-            ScenarioSpec.fortress.has_value() && Preset.Era.Id == TEXT("magical_medieval"));
+        TestTrue(TEXT("Golden Lion fields the royal army and Decker's Legion by the Umbrelstadt crossing"),
+            Preset.Terrain == MarchTerrain::OpenField && Preset.Objective.Goal == EMissionGoal::Eliminate &&
+            Preset.Era.Id == MagicalMedievalEraId && Preset.Era.BlueFaction == TEXT("humans") &&
+            Preset.Era.OrangeFaction == TEXT("undead") && RegimentMergon::FindFortress(Preset.Id) &&
+            ScenarioSpec.rules.automatic_magic &&
+            std::ranges::any_of(ScenarioSpec.obstacles, [](const auto& Area) { return Area.feature == TerrainFeature::Bridge; }) &&
+            std::ranges::any_of(ScenarioSpec.officers, [](const auto& Officer) { return Officer.magic_school == MagicSchool::Grave; }));
+    else if (Parameters == TEXT("Palaepaphos"))
+        TestTrue(TEXT("Palaepaphos deploys the Cypriot garrison against the Persian siege"),
+            Preset.Terrain == MarchTerrain::Palaepaphos && Preset.Era.BlueFaction == TEXT("greece") &&
+            Preset.Era.OrangeFaction == TEXT("persia") && ScenarioSpec.fortress &&
+            ScenarioSpec.fortress->defending_team == 0 &&
+            std::ranges::any_of(ScenarioSpec.siege_segments,
+                [](const auto& Segment) { return Segment.kind == SiegeSegmentKind::Gate; }));
     else if (Parameters == TEXT("Waterloo"))
         TestTrue(TEXT("Waterloo uses line infantry on its authored terrain"),
             Preset.Terrain == MarchTerrain::Waterloo && ScenarioSpec.rules.linear_infantry);
@@ -372,19 +385,6 @@ void UpdateCommandValidationMission(FRegimentMissionProgress& Mission, World& Wo
         ExpireTimeReturns(World);
 }
 
-Tick FirstCommandValidationReinforcement(const FMissionPreset& Preset, const World& World,
-    const FRegimentMissionProgress& Mission)
-{
-    Tick Earliest = std::numeric_limits<Tick>::max();
-    for (const auto& Regiment : World.regiments)
-    {
-        const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
-        if (Slot != INDEX_NONE && Mission.AwaitsReinforcement(Regiment.id))
-            Earliest = FMath::Min(Earliest, Tick(Preset.Roster[Slot].ArrivalSeconds) * 20);
-    }
-    return Earliest;
-}
-
 bool RunCommandValidation(FAutomationTestBase& Test, const FCommandValidationCase& Entry,
     const FMissionPreset& Preset, Scenario ScenarioSpec, int32 TickBudget, bool bTactical,
     bool bCheckCheckpoint, bool bRepeat, const FString& Output, FCommandValidationRun& Run)
@@ -421,8 +421,18 @@ bool RunCommandValidation(FAutomationTestBase& Test, const FCommandValidationCas
     io::BattleTraceWriter Trace;
     FString TraceDirectory;
     std::filesystem::path TracePath;
-    bool bRecording = !Output.IsEmpty();
-    const auto FirstReinforcement = FirstCommandValidationReinforcement(Preset, World, Mission);
+    bool bTracePending = !Output.IsEmpty();
+    bool bRecording = false;
+    std::vector<RegimentId> WaitingRegiments;
+    if (bTracePending)
+    {
+        for (const auto& Regiment : World.regiments)
+            if (Mission.AwaitsReinforcement(Regiment.id))
+                WaitingRegiments.push_back(Regiment.id);
+        if (!WaitingRegiments.empty())
+            Test.AddInfo(FString::Printf(TEXT("%s trace waits for %llu host-scheduled reinforcement regiments"),
+                *Label, uint64(WaitingRegiments.size())));
+    }
     uint64 RecordedNextOrder = World.next_order_id;
     std::vector<Order> HostOrders;
     const auto CollectHostOrders = [&]
@@ -447,8 +457,16 @@ bool RunCommandValidation(FAutomationTestBase& Test, const FCommandValidationCas
             Replayed.value.complete && Replayed.value.tick == World.tick && Replayed.value.hash == StateHash(World));
     };
 
-    if (bRecording)
+    const auto OpenTrace = [&]
     {
+        // The campaign owns deferred figures, command nodes and their arrival times outside BattleCore.
+        std::erase_if(WaitingRegiments, [&](RegimentId Id) { return !Mission.AwaitsReinforcement(Id); });
+        if (!WaitingRegiments.empty())
+            return true;
+
+        bTracePending = false;
+        bRecording = true;
+        RecordedNextOrder = World.next_order_id;
         const auto Subdirectory = FString::Printf(TEXT("%s-%s-%s"), Entry.Name, bTactical ? TEXT("tactical") : TEXT("legacy"),
             *FGuid::NewGuid().ToString(EGuidFormats::Digits));
         TraceDirectory = FPaths::ConvertRelativePathToFull(FPaths::Combine(Output, Subdirectory));
@@ -469,18 +487,13 @@ bool RunCommandValidation(FAutomationTestBase& Test, const FCommandValidationCas
                     Config.detailed_regiments.push_back({Id});
             }
         }
-        if (!CheckCommandValidationResult(Test, Label + TEXT(" could not open trace"), Trace.Begin(TracePath, World, Config)))
-            return false;
-    }
+        return CheckCommandValidationResult(Test, Label + TEXT(" could not open trace"), Trace.Begin(TracePath, World, Config));
+    };
 
     while (World.tick < Tick(TickBudget) && World.outcome == BattleOutcome::Running)
     {
-        if (bRecording && World.tick + 1 == FirstReinforcement)
-        {
-            Test.AddInfo(Label + TEXT(" trace ends before the first host reinforcement"));
-            if (!FinishTrace())
-                return false;
-        }
+        if (bTracePending && !OpenTrace())
+            return false;
         if (bRecording)
             CollectHostOrders();
 
@@ -589,6 +602,8 @@ bool RunCommandValidation(FAutomationTestBase& Test, const FCommandValidationCas
         }
     }
 
+    if (bTracePending)
+        Test.AddInfo(Label + TEXT(" no trace in this interval because campaign reinforcements are still parked"));
     if (bRecording && !FinishTrace())
         return false;
     if (!Test.TestTrue(Label + TEXT(" sampled real simulation steps"), World.tick > 0 && Metrics.StepMs.size() == World.tick &&
