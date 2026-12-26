@@ -128,6 +128,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/FieldPotential.h"
 #include "battle/Magic.h"
 #include "battle/MagicCircle.h"
 #include "battle/OfficerPresence.h"
@@ -8668,6 +8669,8 @@ bool ARegimentBattleField::StartBattle()
     Scenario.rules.local_player_signals = true;
     if (!bCampaign)
         Scenario.rules.close_ranged_casualty_gaps = Scenario.rules.regiment_tactics;
+    const TCHAR* CommandLine = FCommandLine::Get();
+    Scenario.rules.tactical_command = RegimentSiegePotential::UseTacticalCommand(CommandLine);
     auto Created = battle::CreateWorld(Scenario, 42);
     if (!Created)
     {
@@ -8690,13 +8693,12 @@ bool ARegimentBattleField::StartBattle()
     Created.value.paced_playback = true;
     Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain, PresetId));
     Session->Units.Reserve(int32(Session->Simulation.units.size()));
-    const TCHAR* CommandLine = FCommandLine::Get();
     FString PotentialMode;
     if (FParse::Value(CommandLine, TEXT("-RegimentSiegePotential="), PotentialMode))
     {
         using namespace RegimentSiegePotential;
         const EMode Mode = ParseMode(PotentialMode);
-        if (Mode == EMode::Motion || (Session->Simulation.scenario.fortress && !Session->Simulation.siege_segments.empty()))
+        if (IsModeAvailable(Mode, Session->Simulation.scenario.fortress && !Session->Simulation.siege_segments.empty()))
             Session->SiegePotential.Mode = Mode;
     }
 #if WITH_DEV_AUTOMATION_TESTS
@@ -13135,6 +13137,29 @@ void ARegimentBattleField::UpdateSiegePotential()
             : View.Mode == EMode::Motion ? EMode::Off : EMode::Motion;
         View = FView{};
         View.Mode = Mode;
+    }
+    if (View.Mode == EMode::Field)
+    {
+        const auto* Regiment = battle::FindRegiment(World, {GetSelectedRegimentCard()});
+        if (!Regiment)
+            if (const auto* Unit = battle::FindUnit(World, World.controlled); Unit && Unit->alive)
+                Regiment = battle::FindRegiment(World, Unit->regiment);
+        const uint64 RegimentId = Regiment ? Regiment->id.value : 0;
+        if (!ShouldSampleField(View, World.tick, RegimentId))
+            return;
+
+        View.LastPotentialTick = World.tick;
+        View.LastFieldRegiment = RegimentId;
+        const bool bFieldEnabled = World.scenario.rules.tactical_command && World.scenario.rules.local_melee &&
+            !World.scenario.fortress && World.siege_segments.empty();
+        // Simulation is the game-thread publication. The worker steps a separate world using
+        // the same read-only navigation service, whose pathfinding caches are thread local.
+        const auto Potential = bFieldEnabled && Regiment && !Regiment->units.empty()
+            ? battle::InspectFieldPotential(World, *Session->Navigation, Regiment->id) : battle::FieldPotential{};
+        const FVector Origin = GetBattleOrigin();
+        BuildFieldView(View, Potential, Regiment ? Regiment->pose.position : battle::Vec3{}, bFieldEnabled,
+            [&](const battle::Vec3& Position) { return Session->WorldLocation(Position, Origin); });
+        return;
     }
     if (View.Mode == EMode::Off || !bSiege)
     {

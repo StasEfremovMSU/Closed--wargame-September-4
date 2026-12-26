@@ -4,11 +4,11 @@
 #include "RegimentBattlePlayback.h"
 #include <vector>
 
-namespace battle { struct SiegeGateRoofManning; struct SiegePotentialPoint; struct Vec3; struct World; }
+namespace battle { struct FieldPotential; struct SiegeGateRoofManning; struct SiegePotentialPoint; struct Vec3; struct World; }
 
 namespace RegimentSiegePotential
 {
-enum class EMode : uint8 { Off, Motion, Walls, Attack, Defense };
+enum class EMode : uint8 { Off, Motion, Walls, Attack, Defense, Field };
 
 const TCHAR* DeviceSourceLabel(EMode Mode, const battle::World& World, const battle::SiegePotentialPoint& Point);
 FString GateRoofSourceLabel(EMode Mode, const std::vector<battle::SiegeGateRoofManning>& Gates,
@@ -58,6 +58,16 @@ struct FJamMarker
     TOptional<FClimbJam> Climb;
 };
 
+struct FFieldMarker
+{
+    FVector Location;
+    FText Sector;
+    FText Reason;
+    FLinearColor Color;
+    bool bPreferred;
+    bool bRejected;
+};
+
 struct FView
 {
     EMode Mode = EMode::Off;
@@ -69,6 +79,9 @@ struct FView
     TArray<TArray<FVector>> Routes;
     TOptional<uint64> LastMotionTick;
     TOptional<uint64> LastPotentialTick;
+    uint64 LastFieldRegiment = 0;
+    FText FieldStatus;
+    TArray<FFieldMarker> FieldMarkers;
     double NextSample = 0.0;
 };
 
@@ -154,10 +167,40 @@ inline bool PlaceCourtLabel(FVector2D Anchor, FVector2D LabelSize, const FBox2D&
     return bPlaced;
 }
 
+inline bool ShouldSampleField(const FView& View, uint64 Tick, uint64 Regiment)
+{
+    return View.Mode == EMode::Field &&
+        (!View.LastPotentialTick.IsSet() || View.LastPotentialTick.GetValue() != Tick || View.LastFieldRegiment != Regiment);
+}
+
+inline bool IsModeAvailable(EMode Mode, bool bSiege)
+{
+    return Mode == EMode::Off || Mode == EMode::Motion || (bSiege ? IsMapMode(Mode) : Mode == EMode::Field);
+}
+
+bool UseTacticalCommand(const TCHAR* CommandLine);
+
+void BuildFieldView(FView& View, const battle::FieldPotential& Potential, const battle::Vec3& MoverAt,
+    bool bFieldEnabled, TFunctionRef<FVector(const battle::Vec3&)> WorldLocation);
+
+inline FLinearColor FieldHeatColor(float Heat)
+{
+    const FLinearColor Green(FColor(78, 201, 127));
+    const FLinearColor Orange(FColor(255, 164, 47));
+    const FLinearColor Red(FColor(255, 65, 46));
+    return Heat < .65f ? FMath::Lerp(Green, Orange, Heat / .65f)
+        : FMath::Lerp(Orange, Red, (Heat - .65f) / .35f);
+}
+
+inline FLinearColor FieldRejectedColor()
+{
+    return FLinearColor(FColor(174, 174, 174));
+}
+
 inline EMode NextMode(EMode Mode, bool bSiege)
 {
     if (!bSiege)
-        return Mode == EMode::Off ? EMode::Motion : EMode::Off;
+        return Mode == EMode::Off ? EMode::Field : Mode == EMode::Field ? EMode::Motion : EMode::Off;
     switch (Mode)
     {
     case EMode::Walls: return EMode::Attack;
@@ -169,6 +212,8 @@ inline EMode NextMode(EMode Mode, bool bSiege)
 
 inline EMode ParseMode(const FString& Value)
 {
+    if (Value.Equals(TEXT("field"), ESearchCase::IgnoreCase))
+        return EMode::Field;
     if (Value.Equals(TEXT("motion"), ESearchCase::IgnoreCase))
         return EMode::Motion;
     if (Value.Equals(TEXT("attack"), ESearchCase::IgnoreCase) || Value.Equals(TEXT("ground"), ESearchCase::IgnoreCase))

@@ -14,6 +14,7 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
+#include "battle/FieldPotential.h"
 #include "battle/FortressSiege.h"
 #include "battle/Magic.h"
 #include "battle/MarchMission.h"
@@ -31,7 +32,6 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     TestFalse(TEXT("Motion preserves floating battle labels"), IsMapMode(EMode::Motion));
     TestFalse(TEXT("Off preserves floating battle labels"), IsMapMode(EMode::Off));
     TestTrue(TEXT("Disabled by default"), FView{}.Mode == EMode::Off);
-    TestTrue(TEXT("The open-field shortcut enables motion"), NextMode(EMode::Off, false) == EMode::Motion);
     TestTrue(TEXT("The open-field cycle ends after motion"), NextMode(EMode::Motion, false) == EMode::Off);
     TestTrue(TEXT("The siege cycle starts with ramparts"), NextMode(EMode::Off, true) == EMode::Walls);
     TestTrue(TEXT("Attack follows ramparts"), NextMode(EMode::Walls, true) == EMode::Attack);
@@ -121,6 +121,85 @@ bool FRegimentSiegePotentialViewTest::RunTest(const FString&)
     World.gate_jams.clear();
     RefreshMarkers();
     TestTrue(TEXT("A reset removes the previous gate markers"), View.JamMarkers.IsEmpty());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldPotentialViewTest, "RegimentBattle.Eras.FieldPotentialView",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFieldPotentialViewTest::RunTest(const FString&)
+{
+    using namespace RegimentSiegePotential;
+    using battle::FieldRejection;
+    using battle::FieldSector;
+    TestTrue(TEXT("Ctrl+F8 enters field opportunities before motion"), NextMode(EMode::Off, false) == EMode::Field);
+    TestTrue(TEXT("Motion follows field opportunities"), NextMode(EMode::Field, false) == EMode::Motion);
+    TestTrue(TEXT("Field launch option is case independent"), ParseMode(TEXT("FIELD")) == EMode::Field);
+    TestTrue(TEXT("Field launch is only available outside siege"),
+        IsModeAvailable(EMode::Field, false) && !IsModeAvailable(EMode::Field, true));
+    TestFalse(TEXT("Field opportunities leave regiment selection enabled"), IsMapMode(EMode::Field));
+
+    TestFalse(TEXT("New battles default to established command rules"), UseTacticalCommand(TEXT("")));
+    TestTrue(TEXT("New battles can opt into tactical command"), UseTacticalCommand(TEXT("-RegimentTacticalCommand")));
+    TestFalse(TEXT("The legacy override takes precedence"),
+        UseTacticalCommand(TEXT("-RegimentTacticalCommand -RegimentLegacyCommand")));
+
+    FView View;
+    TestFalse(TEXT("Off skips field scoring"), ShouldSampleField(View, 41, 5));
+    View.Mode = EMode::Field;
+    TestTrue(TEXT("Opening field opportunities samples the current selection"), ShouldSampleField(View, 41, 5));
+    View.LastPotentialTick = 41;
+    View.LastFieldRegiment = 5;
+    TestFalse(TEXT("The same snapshot and selection are reused"), ShouldSampleField(View, 41, 5));
+    TestTrue(TEXT("A paused selection change is sampled"), ShouldSampleField(View, 41, 6));
+    TestTrue(TEXT("A newly published tick is sampled"), ShouldSampleField(View, 42, 5));
+
+    const auto SlopedGround = [](const battle::Vec3& Point) { return FVector(100. * Point.x, 100. * Point.y, 13. * Point.x); };
+    const battle::Vec3 MoverAt{-2.f, -1.f, 0.f};
+    battle::FieldPotential Potential;
+    BuildFieldView(View, Potential, MoverAt, true, SlopedGround);
+    const auto NoSelection = View.FieldStatus;
+    TestFalse(TEXT("An empty selection has an instruction"), NoSelection.IsEmpty());
+    Potential.mover = {5};
+    BuildFieldView(View, Potential, MoverAt, true, SlopedGround);
+    TestFalse(TEXT("No observed enemy is explained separately"), View.FieldStatus.EqualTo(NoSelection));
+    const auto NoEnemy = View.FieldStatus;
+    Potential.observations.push_back({.regiment = {3}, .allegiance = battle::command::Allegiance::Enemy});
+    BuildFieldView(View, Potential, MoverAt, true, SlopedGround);
+    TestFalse(TEXT("A known enemy without a maneuver is explained separately"), View.FieldStatus.EqualTo(NoEnemy));
+
+    Potential.target = {3};
+    Potential.candidates = {
+        {.sector = FieldSector::Front, .pose = {{1.f, 2.f, 0.f}, 1.57f}, .score = 7.f, .target = {3}},
+        {.sector = FieldSector::LeftFlank, .pose = {{3.f, 2.f, 0.f}, 0.f}, .score = 12.f,
+            .route = {{{0.f, 1.f, 0.f}, 0.f}, {{3.f, 2.f, 0.f}, 0.f}}, .target = {3}},
+        {.sector = FieldSector::RearLeft, .rejection = FieldRejection::RearScreened,
+            .pose = {{5.f, 2.f, 0.f}, -1.57f}, .target = {3}},
+    };
+    Potential.selected = 1;
+    BuildFieldView(View, Potential, MoverAt, true, SlopedGround);
+    if (TestEqual(TEXT("Each observed contact approach has a region"), View.Patches.Num(), 3) &&
+        TestEqual(TEXT("Each region carries diagnostics"), View.FieldMarkers.Num(), 3))
+    {
+        TestTrue(TEXT("The indicated winner follows the planner"), View.FieldMarkers[1].bPreferred);
+        TestTrue(TEXT("A higher score is visibly warmer"), View.Patches[1].Color.R > View.Patches[0].Color.R);
+        TestTrue(TEXT("A screened rear is neutral"), FMath::IsNearlyEqual(View.Patches[2].Color.R, View.Patches[2].Color.G) &&
+            FMath::IsNearlyEqual(View.Patches[2].Color.G, View.Patches[2].Color.B));
+        TestTrue(TEXT("A screened rear identifies the rejection"), View.FieldMarkers[2].bRejected &&
+            !View.FieldMarkers[2].Reason.IsEmpty());
+        for (const auto& Point : View.Patches[1].Rim)
+            TestTrue(TEXT("Patch corners follow the slope"), FMath::IsNearlyEqual(Point.Z, .13 * Point.X + FieldLiftCm));
+    }
+    if (TestEqual(TEXT("Only the preferred route is shown"), View.Routes.Num(), 1))
+        TestEqual(TEXT("The route starts at the selected regiment"), View.Routes[0][0].X, -200.);
+    Potential.observations[0].regiment = {4};
+    BuildFieldView(View, Potential, MoverAt, true, SlopedGround);
+    TestTrue(TEXT("A target without a matching observation reveals no positions"),
+        View.Patches.IsEmpty() && View.Routes.IsEmpty());
+    BuildFieldView(View, Potential, MoverAt, false, SlopedGround);
+    TestFalse(TEXT("Inactive command rules are explained separately"), View.FieldStatus.EqualTo(NoEnemy));
+    BuildFieldView(View, {}, MoverAt, true, SlopedGround);
+    TestTrue(TEXT("Clearing the selection removes stale regions and routes"), View.Patches.IsEmpty() && View.Routes.IsEmpty());
     return !HasAnyErrors();
 }
 

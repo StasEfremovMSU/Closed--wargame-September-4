@@ -225,6 +225,90 @@ int32 PaintSiegePotential(const FGeometry& Geometry, FSlateWindowElementList& El
     return Layer + 7;
 }
 
+int32 PaintFieldPotential(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer,
+    const RegimentSiegePotential::FView& View, double Bottom, TArray<FBox2D, TInlineAllocator<12>>& Used,
+    TFunctionRef<bool(FVector, FVector2D&)> Project)
+{
+    using namespace RegimentSiegePotential;
+    static const FSlateRoundedBoxBrush Surface(FLinearColor(.018f, .026f, .038f, .95f), 5.f,
+        FLinearColor(.29f, .38f, .46f, .9f), 1.f);
+    const auto Font = FCoreStyle::GetDefaultFontStyle("Regular", 11);
+    const auto Bold = FCoreStyle::GetDefaultFontStyle("Bold", 12);
+    const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+    const auto* White = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
+    const FLinearColor Ink(FColor(245, 240, 218));
+    const FLinearColor RouteInk(FColor(255, 242, 180));
+    const double Width = Geometry.GetLocalSize().X;
+    const auto Text = [&](const FText& Value, const FSlateFontInfo& Style, FVector2D At, FLinearColor Color)
+    {
+        FSlateDrawElement::MakeText(Elements, Layer + 7, Geometry.ToPaintGeometry(Measure->Measure(Value, Style),
+            FSlateLayoutTransform(At)), Value, Style, ESlateDrawEffect::None, Color);
+    };
+
+    const FText Title = LOCTEXT("FieldPotentialTitle", "ПОЛЕ · ВОЗМОЖНОСТИ");
+    const FText Key = LOCTEXT("FieldPotentialShortcut", "Ctrl+F8");
+    const FText Scale[] = {LOCTEXT("FieldHot", "Высокий"), LOCTEXT("FieldCool", "Низкий"), LOCTEXT("FieldRejected", "Закрыт")};
+    const FLinearColor Swatch[] = {FieldHeatColor(1.f), FieldHeatColor(0.f), FieldRejectedColor()};
+    const double TitleHeight = Measure->Measure(Title, Bold).Y;
+    const double FontHeight = Measure->Measure(Key, Font).Y;
+    const double KeyWidth = Measure->Measure(Key, Font).X;
+    double ScaleWidth = 0.;
+    for (const FText& Entry : Scale)
+        ScaleWidth += Measure->Measure(Entry, Font).X + 27.;
+    const FVector2D PanelSize(20. + FMath::Max3(ScaleWidth, Measure->Measure(View.FieldStatus, Font).X,
+        Measure->Measure(Title, Bold).X + KeyWidth + 18.), TitleHeight + FontHeight * 2. + 24.);
+    const FVector2D PanelAt(FMath::Max(8., Width * .43 - PanelSize.X * .5), 16.);
+    double MarkerTop = 16.;
+    if (PanelAt.X + PanelSize.X <= Width - 8. && PanelAt.Y + PanelSize.Y <= Bottom)
+    {
+        Used.Emplace(PanelAt, PanelAt + PanelSize);
+        FSlateDrawElement::MakeBox(Elements, Layer + 6, Geometry.ToPaintGeometry(PanelSize, FSlateLayoutTransform(PanelAt)),
+            &Surface, ESlateDrawEffect::None, Surface.GetTint(FWidgetStyle()));
+        Text(Title, Bold, PanelAt + FVector2D(10., 6.), Ink);
+        Text(Key, Font, PanelAt + FVector2D(PanelSize.X - KeyWidth - 10., 7.), FLinearColor(FColor(160, 202, 232)));
+        FVector2D At = PanelAt + FVector2D(10., TitleHeight + 10.);
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Scale); ++Index)
+        {
+            FSlateDrawElement::MakeBox(Elements, Layer + 7, Geometry.ToPaintGeometry(FVector2D(9., 7.),
+                FSlateLayoutTransform(At + FVector2D(0., (FontHeight - 7.) * .5))),
+                White, ESlateDrawEffect::None, Swatch[Index]);
+            Text(Scale[Index], Font, At + FVector2D(14., 0.), Ink);
+            At.X += Measure->Measure(Scale[Index], Font).X + 27.;
+        }
+        Text(View.FieldStatus, Font, PanelAt + FVector2D(10., TitleHeight + FontHeight + 15.), RouteInk);
+        MarkerTop = PanelAt.Y + PanelSize.Y + 4.;
+    }
+
+    const FBox2D LabelArea(FVector2D(6., MarkerTop), FVector2D(Width - 6., Bottom));
+    for (int32 Priority = 0; Priority < 3; ++Priority)
+        for (const auto& Marker : View.FieldMarkers)
+        {
+            const int32 MarkerPriority = Marker.bPreferred ? 0 : Marker.bRejected ? 1 : 2;
+            if (MarkerPriority != Priority)
+                continue;
+            FVector2D At;
+            if (!Project(Marker.Location, At) || !LabelArea.IsInside(At))
+                continue;
+            const auto& Style = Marker.bPreferred ? Bold : Font;
+            const FText Label = Marker.bRejected
+                ? FText::Format(LOCTEXT("FieldMarkerReason", "{0} · {1}"), Marker.Sector, Marker.Reason) : Marker.Sector;
+            const auto Size = FVector2D(Measure->Measure(Label, Style)) + FVector2D(14., 7.);
+            FBox2D Bounds;
+            if (!PlaceCourtLabel(At, Size, LabelArea, Used, Bounds) || (Bounds.GetCenter() - At).SizeSquared() > FMath::Square(115.))
+                continue;
+            Used.Add(Bounds);
+            const auto Tint = Marker.bPreferred ? RouteInk : Marker.Color;
+            const FVector2D Tail(FMath::Clamp(At.X, Bounds.Min.X + 4., Bounds.Max.X - 4.),
+                At.Y > Bounds.Max.Y ? Bounds.Max.Y : Bounds.Min.Y);
+            FSlateDrawElement::MakeLines(Elements, Layer + 5, Geometry.ToPaintGeometry(),
+                {At, Tail}, ESlateDrawEffect::None, Tint, true, Marker.bPreferred ? 1.8f : 1.f);
+            FSlateDrawElement::MakeBox(Elements, Layer + 6, Geometry.ToPaintGeometry(Size, FSlateLayoutTransform(Bounds.Min)),
+                Marker.bPreferred ? &SelectedFlag : &Surface, ESlateDrawEffect::None, FLinearColor::White);
+            Text(Label, Style, Bounds.Min + FVector2D(7., 3.), Tint);
+        }
+    return Layer + 7;
+}
+
 FLinearColor LineColor(ERegimentFieldLineKind Kind)
 {
     switch (Kind)
@@ -385,8 +469,11 @@ void PaintFieldPatches(const FGeometry& Geometry, FSlateWindowElementList& Eleme
     }
     Flush();
 
-    const FLinearColor RouteInk(FColor(166, 244, 241, 150));
+    const bool bField = View.Mode == EMode::Field;
+    const FLinearColor RouteInk(bField ? FColor(255, 242, 180) : FColor(166, 244, 241, 150));
     for (const auto& Route : View.Routes)
+    {
+        double SinceArrow = 0.;
         for (int32 Index = 1; Index < Route.Num(); ++Index)
         {
             FVector FromWorld = Route[Index - 1];
@@ -407,9 +494,23 @@ void PaintFieldPatches(const FGeometry& Geometry, FSlateWindowElementList& Eleme
             const FVector2D End = FMath::Lerp(From, To, Finish);
             if (Start.Equals(End, .05))
                 continue;
-            FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), {Start, End},
-                ESlateDrawEffect::None, RouteInk, true, 1.55f);
+            if (bField)
+                FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), {Start, End},
+                    ESlateDrawEffect::None, FLinearColor(.06f, .05f, .03f, .87f), true, 4.6f);
+            FSlateDrawElement::MakeLines(Elements, Layer + (bField ? 2 : 1), Geometry.ToPaintGeometry(), {Start, End},
+                ESlateDrawEffect::None, RouteInk, true, bField ? 2.6f : 1.55f);
+            SinceArrow += (End - Start).Size();
+            if (bField && SinceArrow >= 8. && (SinceArrow > 62. || (Index == Route.Num() - 1 && Finish == 1.)))
+            {
+                const auto Direction = (End - Start).GetSafeNormal();
+                const FVector2D Side(-Direction.Y, Direction.X);
+                const FVector2D Base = End - Direction * 8.;
+                FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(),
+                    {Base + Side * 4., End, Base - Side * 4.}, ESlateDrawEffect::None, RouteInk, true, 2.4f);
+                SinceArrow = 0.;
+            }
         }
+    }
 }
 }
 
@@ -711,10 +812,12 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
 
     auto Used = PaintRegimentMarkers(Geometry, Elements, Layer, Units, Field ? Field->GetSelectedRegimentCard() : 0,
         Field && Field->CanSelectBattleMarker(), Project);
-    if (SpellStatuses.IsEmpty() && !SiegePotential)
-        return Layer + 3;
+    const bool bFieldPotential = SiegePotential && SiegePotential->Mode == RegimentSiegePotential::EMode::Field;
+    const int32 FieldLayer = bFieldPotential
+        ? PaintFieldPotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project) : Layer + 3;
     if (SpellStatuses.IsEmpty())
-        return PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project);
+        return SiegePotential && !bFieldPotential
+            ? PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project) : FieldLayer;
 
     const auto Font = FCoreStyle::GetDefaultFontStyle("Regular", 11);
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
@@ -758,8 +861,8 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             TextY += TextSize.Y + 1.0;
         }
     }
-    return SiegePotential ? FMath::Max(Layer + 5,
-        PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project)) : Layer + 5;
+    return SiegePotential && !bFieldPotential ? FMath::Max(Layer + 5,
+        PaintSiegePotential(Geometry, Elements, Layer, *SiegePotential, Bottom, Used, Project)) : FMath::Max(FieldLayer, Layer + 5);
 }
 
 TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers(
