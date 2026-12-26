@@ -81,6 +81,10 @@ PathResult FindRedoubtRoute(const NavigationService &, const World &, const Regi
                             std::optional<uint32_t> arrival_columns = {});
 PathResult FindFlankRoute(const NavigationService &, const World &, const RegimentState &, Pose goal,
                           RegimentId target);
+// Planning uses only the formation blocks supplied by the observing command node.
+PathResult FindObservedFlankRoute(const NavigationService &, const World &, const RegimentState &,
+                                  Pose goal, std::span<const FormationBlock> occupied,
+                                  std::span<const FormationBlock> padded);
 bool UsesPegasusMelee(const World &, const RegimentState &);
 std::optional<Pose> PegasusRearLanding(const World &, const RegimentState &, const RegimentState &enemy);
 PathResult FindAttackRoute(const NavigationService &, const World &, const RegimentState &,

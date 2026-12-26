@@ -1,8 +1,10 @@
 #include "TestSupport.h"
 #include "battle/Formation.h"
+#include "battle/FieldPotential.h"
 #include "battle/Snapshot.h"
 #include "battle/command/Services.h"
 #include "doctest.h"
+#include <array>
 using namespace battle;
 namespace c = battle::command;
 namespace {
@@ -177,4 +179,287 @@ TEST_CASE("runtime.a_lost_flank_order_does_not_hold_the_wing_on_a_nonexistent_de
         return;
     }
     FAIL("the open bridgehead did not send a flank order");
+}
+
+namespace {
+Scenario OpenField() {
+    auto scenario = BridgeheadFlank(false);
+    scenario.rules.tactical_command = true;
+    scenario.obstacles.clear();
+    scenario.regiments[0].pose = {{4.3f, 0, 0}, Pi};
+    scenario.regiments[1].pose = {{0, 0, 0}, 0};
+    scenario.regiments[2].pose = {{-6.f, -11.f, 0}, Pi / 2.f};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.command_setup->missions.front().intent.objective_position = {0, 0, 0};
+    return scenario;
+}
+
+void AddFieldRegiment(Scenario &scenario, RegimentId source, RegimentId id, Pose pose) {
+    auto regiment = scenario.regiments[source.value - 1];
+    regiment.id = id;
+    regiment.pose = pose;
+    scenario.regiments.push_back(regiment);
+    const auto existing = scenario.units.size();
+    for (size_t i = 0; i < existing; ++i)
+        if (scenario.units[i].regiment == source) {
+            auto unit = scenario.units[i];
+            unit.id = {id.value * 100 + unit.id.value % 100};
+            unit.regiment = id;
+            unit.pose = pose;
+            scenario.units.push_back(unit);
+        }
+}
+
+c::KnownContact Sight(const World &world, RegimentId id) {
+    const auto *seen = FindRegiment(world, id);
+    REQUIRE(seen);
+    c::KnownContact contact;
+    contact.regiment = id;
+    contact.team = seen->team;
+    contact.allegiance = c::Allegiance::Enemy;
+    contact.estimated_pose = seen->pose;
+    contact.estimated_strength = float(seen->units.size());
+    contact.observed_tick = world.tick;
+    contact.confidence = 1.f;
+    return contact;
+}
+
+const FieldCandidate &FieldOption(const FieldPotential &potential, FieldSector sector) {
+    const auto candidate = std::ranges::find(potential.candidates, sector, &FieldCandidate::sector);
+    REQUIRE(candidate != potential.candidates.end());
+    return *candidate;
+}
+} // namespace
+
+TEST_CASE("runtime.field_attack_sectors_prefers_the_open_rear") {
+    const auto scenario = OpenField();
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 61, 61, {-30, -30, 0});
+    std::optional<Pose> ordered_approach;
+    bool rear_hit = false;
+    for (int tick = 0; tick < 330 && !rear_hit; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        for (const auto &task : world.command_state->nodes.front().sent_tasks)
+            if (task.recipient == c::NodeId{12} && task.action == c::TaskKind::Flank &&
+                task.intent.target_regiment == RegimentId{2}) {
+                REQUIRE(task.intent.flank_waypoint);
+                if (!ordered_approach) {
+                    ordered_approach = task.intent.flank_waypoint;
+                    CHECK(ordered_approach->position.x < -2.f);
+                    CHECK(std::abs(ordered_approach->yaw) < .3f);
+                    const auto overlay = InspectFieldPotential(world, navigation, RegimentId{3});
+                    REQUIRE(overlay.selected);
+                    CHECK(overlay.candidates[*overlay.selected].pose == *ordered_approach);
+                }
+            }
+        for (const auto &event : world.events)
+            rear_hit |= ordered_approach && event.kind == EventKind::Hit && !event.projectile &&
+                        event.source.value > 300 && event.source.value < 400 &&
+                        event.target.value > 200 && event.target.value < 300 &&
+                        event.aspect == AttackAspect::Rear;
+    }
+    REQUIRE(ordered_approach);
+    CHECK(rear_hit);
+}
+
+TEST_CASE("runtime.field_attack_sectors_respects_known_rear_cover_and_fog") {
+    auto scenario = OpenField();
+    AddFieldRegiment(scenario, {2}, {4}, {{-8.f, 0, 0}, 0});
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 61, 61, {-30, -30, 0});
+    auto reserve = Sight(world, {4});
+    reserve.source = c::ObservationSource::Report;
+    const std::array observations{Sight(world, {2}), reserve};
+    FieldPotentialQuery query;
+    query.mover = {3};
+    query.target = {2};
+    query.front_regiment = {1};
+    query.front_pinned = true;
+    query.observations = std::span(observations).first(1);
+    const auto unseen = EvaluateFieldPotential(world, navigation, query);
+    REQUIRE(unseen.selected);
+    CHECK(unseen.observations.size() == 1);
+    CHECK(unseen.candidates[*unseen.selected].sector == FieldSector::RearLeft);
+    query.observations = observations;
+    const auto reported = EvaluateFieldPotential(world, navigation, query);
+    REQUIRE(reported.selected);
+    CHECK(FieldOption(reported, FieldSector::RearLeft).rejection == FieldRejection::RearScreened);
+    CHECK(FieldOption(reported, FieldSector::RearRight).rejection == FieldRejection::RearScreened);
+    CHECK(reported.candidates[*reported.selected].sector == FieldSector::LeftFlank);
+}
+
+TEST_CASE("runtime.field_attack_sectors_handles_terrain_outward_ranks_and_rotated_lines") {
+    auto scenario = OpenField();
+    enum class Obstruction { River, Square, Circle, Rotated };
+    auto obstruction = Obstruction::River;
+    SUBCASE("a river closes the rear") {
+        scenario.obstacles = {{-5.8f, -32.f, -1.6f, 32.f, false, TerrainFeature::River}};
+        scenario.regiments[2].pose.position.x = 2.f;
+    }
+    SUBCASE("square has outward ranks") {
+        obstruction = Obstruction::Square;
+        scenario.regiments[1].formation.shape = FormationShape::Square;
+    }
+    SUBCASE("circle has outward ranks") {
+        obstruction = Obstruction::Circle;
+        scenario.regiments[1].formation.shape = FormationShape::Circle;
+    }
+    SUBCASE("the field is rotated by 17 degrees") {
+        obstruction = Obstruction::Rotated;
+        const float turn = 17.f * Pi / 180.f;
+        for (auto &regiment : scenario.regiments) {
+            auto &pose = regiment.pose;
+            pose.position = Forward(turn) * pose.position.x + Right(turn) * pose.position.y;
+            pose.yaw += turn;
+        }
+    }
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    const auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 61, 61, {-30, -30, 0});
+    const std::array observations{Sight(world, {2})};
+    FieldPotentialQuery query;
+    query.mover = {3};
+    query.target = {2};
+    query.front_regiment = {1};
+    query.front_pinned = true;
+    query.observations = observations;
+    const auto potential = EvaluateFieldPotential(world, navigation, query);
+    REQUIRE(potential.selected);
+    const auto &selected = potential.candidates[*potential.selected];
+    switch (obstruction) {
+    case Obstruction::River:
+        CHECK(FieldOption(potential, FieldSector::RearLeft).rejection != FieldRejection::None);
+        CHECK(FieldOption(potential, FieldSector::RearRight).rejection != FieldRejection::None);
+        CHECK(selected.sector != FieldSector::RearLeft);
+        CHECK(selected.sector != FieldSector::RearRight);
+        break;
+    case Obstruction::Square:
+    case Obstruction::Circle:
+        CHECK(FieldOption(potential, FieldSector::RearLeft).rejection == FieldRejection::OutwardRanks);
+        CHECK(FieldOption(potential, FieldSector::LeftFlank).rejection == FieldRejection::OutwardRanks);
+        CHECK_FALSE(IsFieldManeuver(selected.sector));
+        break;
+    case Obstruction::Rotated:
+        CHECK(selected.sector == FieldSector::RearLeft);
+        CHECK(selected.pose.yaw == doctest::Approx(17.f * Pi / 180.f));
+        CHECK_FALSE(selected.route.empty());
+        break;
+    }
+}
+
+TEST_CASE("runtime.field_flank_commitment_preserves_lanes_and_critical_assignments") {
+    auto scenario = OpenField();
+    AddFieldRegiment(scenario, {3}, {4}, {{1.f, -13.f, 0}, Pi / 2.f});
+    AddFieldRegiment(scenario, {3}, {5}, {{4.5f, 8.f, 0}, Pi});
+    auto &setup = *scenario.command_setup;
+    for (unsigned i = 0; i < 2; ++i) {
+        const c::OfficerProfile profile{.officer = {4 + i}, .command_radius_m = 60.f};
+        setup.hierarchy.officers.push_back(profile);
+        scenario.officers.push_back({{4 + i}, {(4 + i) * 100u + 1}, 2});
+        c::CommandNode leaf;
+        leaf.id = {13 + i};
+        leaf.parent = {10};
+        leaf.level = c::Level::Regiment;
+        leaf.commander = {4 + i};
+        leaf.regiment = {4 + i};
+        leaf.sector_role = i == 1 ? c::SectorRole::Center : c::SectorRole::LeftFlank;
+        setup.hierarchy.nodes.front().children.push_back(leaf.id);
+        setup.hierarchy.nodes.push_back(leaf);
+    }
+    bool player_axis = false;
+    SUBCASE("the wing commits once and the seam stays") {}
+    SUBCASE("the player commands an attack along the front") {
+        player_axis = true;
+        setup.missions.front().priority = PlayerOrderPriority;
+    }
+    const auto seam_start = scenario.regiments[4].pose.position;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 61, 61, {-30, -30, 0});
+    std::optional<Pose> initial_approach;
+    unsigned commitment_tick = 0;
+    for (unsigned tick = 0; tick < 140; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        std::vector<std::pair<Pose, FormationFootprint>> assigned_lanes;
+        for (const auto &task : world.command_state->nodes.front().sent_tasks) {
+            if (task.recipient == c::NodeId{14})
+                CHECK(task.action == c::TaskKind::HoldArea);
+            if (task.action != c::TaskKind::Flank)
+                continue;
+            REQUIRE(task.intent.flank_waypoint);
+            const auto pose = *task.intent.flank_waypoint;
+            const auto *wing = FindRegiment(world, RegimentId{task.recipient.value - 9});
+            REQUIRE(wing);
+            for (const auto &[prior, size] : assigned_lanes)
+                CHECK_FALSE(RectanglesOverlap(pose, Footprint(*wing), prior, size));
+            assigned_lanes.push_back({pose, Footprint(*wing)});
+            if (!initial_approach) {
+                initial_approach = task.intent.flank_waypoint;
+                commitment_tick = tick;
+            }
+            if (tick - commitment_tick < 25 && task.recipient == c::NodeId{12})
+                CHECK(task.intent.flank_waypoint == initial_approach);
+        }
+        CHECK(assigned_lanes.size() <= 2);
+        CHECK(Distance(world.regiments[4].pose.position, seam_start) < .75f);
+        if (!player_axis && initial_approach && tick - commitment_tick < 25)
+            world.regiments[1].pose.yaw = tick % 2 ? .015f : -.015f;
+    }
+    CHECK(initial_approach.has_value() == !player_axis);
+}
+
+TEST_CASE("runtime.field_flank_commitment_uses_only_unreserved_attack_width") {
+    const auto scenario = OpenField();
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    const auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 61, 61, {-30, -30, 0});
+    const std::array observations{Sight(world, {2})};
+    const std::array allocated{FieldCommitment{{4}, {2}, {{-3.25f, -.8f, 0}, 0}, 3.8f}};
+    FieldPotentialQuery query;
+    query.mover = {3};
+    query.target = {2};
+    query.front_regiment = {1};
+    query.front_pinned = true;
+    query.observations = observations;
+    query.reservations = allocated;
+    const auto potential = EvaluateFieldPotential(world, navigation, query);
+    REQUIRE(potential.selected);
+    CHECK(FieldOption(potential, FieldSector::RearLeft).rejection == FieldRejection::ReservedWidth);
+    CHECK(FieldOption(potential, FieldSector::RearRight).rejection == FieldRejection::ReservedWidth);
+    CHECK(potential.candidates[*potential.selected].sector == FieldSector::LeftFlank);
+}
+
+TEST_CASE("runtime.field_flank_commitment_releases_an_approach_that_has_become_frontal") {
+    const auto scenario = OpenField();
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 61, 61, {-30, -30, 0});
+    std::array observations{Sight(world, {2})};
+    FieldPotentialQuery query;
+    query.mover = {3};
+    query.target = {2};
+    query.front_regiment = {1};
+    query.front_pinned = true;
+    query.observations = observations;
+    const auto before = EvaluateFieldPotential(world, navigation, query);
+    REQUIRE(before.selected);
+    REQUIRE(before.candidates[*before.selected].sector == FieldSector::RearLeft);
+    query.committed = before.candidates[*before.selected].pose;
+    world.regiments[1].pose.yaw = Pi;
+    observations.front() = Sight(world, {2});
+    const auto turned = EvaluateFieldPotential(world, navigation, query);
+    REQUIRE(turned.selected);
+    CHECK_FALSE(IsFieldManeuver(turned.candidates[*turned.selected].sector));
+    CHECK(FieldOption(turned, FieldSector::RearLeft).rejection == FieldRejection::Commitment);
 }

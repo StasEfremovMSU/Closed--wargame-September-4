@@ -610,16 +610,16 @@ std::optional<Pose> PegasusRearLanding(const World &world, const RegimentState &
     return landing;
 }
 
-PathResult FindFlankRoute(const NavigationService &navigation, const World &world,
-                          const RegimentState &moving, Pose goal, RegimentId target) {
-    if (HighFlight(moving))
-        return FindFlightRoute(world, moving, goal.position, goal.yaw);
+namespace {
+PathResult PlanFlankRoute(const NavigationService &navigation, const World &world,
+                          const RegimentState &moving, Pose goal,
+                          std::span<const FormationBlock> occupied,
+                          std::span<const FormationBlock> padded, bool observed) {
     const auto size = Footprint(moving);
     const float radius = std::hypot(size.width_m, size.depth_m) * .5f;
     const bool sinena = !moving.wall_detachment && size.width_m > 0.f && size.depth_m > 0.f &&
         moving.pose.position.z == goal.position.z && HasSinenaSpan(world.scenario) &&
         UsesSinenaLanes(moving.pose.position, goal.position, radius) && HasStockSinenaTopology(world.scenario);
-    const auto occupied = FormationBlocks(world, moving);
     const bool has_fire_wall = std::ranges::any_of(world.magic_effects, [](const MagicEffectState &effect) {
         return effect.spell == SpellKind::BookFireWall;
     });
@@ -646,7 +646,6 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
     const Pose staging{goal.position - forward * FlankStagingDistance(size), goal.yaw};
     if (!clear(staging, goal))
         return {Status::NoPath, {}};
-    const auto padded = FormationBlocks(world, moving, target);
     const auto padded_clear = [&](Pose from, Pose to) {
         return ClearFormationBlocks(from, to, size, padded) && terrain(from, to);
     };
@@ -661,7 +660,8 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
         if (!clear(turn, staging))
             continue;
         const PathRequest request{moving.pose, turn.position, size, turn.yaw, padded,
-                                  world.scenario.rules.adaptive_battle, false, segment_clear};
+                                  world.scenario.rules.adaptive_battle || observed, false,
+                                  observed ? std::function<bool(Pose, Pose)>(terrain) : segment_clear};
         auto route = sinena ? FindSinenaLane(request, radius, padded_clear) : navigation.FindPath(request);
         if (sinena && has_fire_wall && route.status == Status::NoPath)
             route = navigation.FindPath(request);
@@ -684,6 +684,24 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
             break;
     }
     return best;
+}
+
+} // namespace
+
+PathResult FindFlankRoute(const NavigationService &navigation, const World &world,
+                          const RegimentState &moving, Pose goal, RegimentId target) {
+    if (HighFlight(moving))
+        return FindFlightRoute(world, moving, goal.position, goal.yaw);
+    const auto occupied = FormationBlocks(world, moving);
+    const auto padded = FormationBlocks(world, moving, target);
+    return PlanFlankRoute(navigation, world, moving, goal, occupied, padded, false);
+}
+
+PathResult FindObservedFlankRoute(const NavigationService &navigation, const World &world,
+                                 const RegimentState &moving, Pose goal,
+                                 std::span<const FormationBlock> occupied,
+                                 std::span<const FormationBlock> padded) {
+    return PlanFlankRoute(navigation, world, moving, goal, occupied, padded, true);
 }
 
 PathResult FindAttackRoute(const NavigationService &navigation, const World &world,

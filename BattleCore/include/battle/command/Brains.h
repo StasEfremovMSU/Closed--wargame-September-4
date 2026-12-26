@@ -130,6 +130,8 @@ struct BrainContext {
     std::span<const ChildStatus> children_status;
     std::optional<FormationSpec> current_formation;
     bool formation_ready{true};
+    bool field_tactics{};
+    std::function<bool(NodeId, const CommandTask &)> protect_field_line;
     std::function<std::optional<Pose>(NodeId, RegimentId, const KnownContact &, const CommandTask &)> choose_flank;
     std::function<bool(RegimentId)> in_melee_with;
     std::span<const CommandTask> previous_subordinate_tasks;

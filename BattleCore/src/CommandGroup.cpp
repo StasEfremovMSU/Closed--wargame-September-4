@@ -581,7 +581,17 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
         } else if (lead && state == FsmState::Attacking && option.target_regiment) {
             kind = child == lead ? (action == TaskKind::Flank ? TaskKind::Flank : TaskKind::Attack)
                                  : TaskKind::Support;
-            if (child != lead) {
+            if (child != lead && c.field_tactics && p.task && c.protect_field_line &&
+                c.protect_field_line(child->id, *p.task)) {
+                if (previous && (previous->action == TaskKind::HoldArea || previous->action == TaskKind::Defend ||
+                                 previous->action == TaskKind::Screen)) {
+                    out.subordinate_tasks.push_back(*previous);
+                    continue;
+                }
+                kind = TaskKind::HoldArea;
+                goal = s.pose.position;
+                child_target = {};
+            } else if (child != lead) {
                 supported = lead->id;
                 child_target = lead->regiment;
                 goal = s.pose.position;
@@ -605,12 +615,12 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                 if (audit && player_wing)
                     ++(shadow ? audit->shadow_wings_player_protected : audit->wings_player_protected);
                 if (can_plan_support && child->commander && !player_wing) {
-                    const bool use_policy = c.group_policy && (children.size() == 2 || multiple_wings) &&
+                    const bool use_policy = !c.field_tactics && c.group_policy && (children.size() == 2 || multiple_wings) &&
                         !reserve && !s.melee_engaged && !planned_flank;
                     if (audit && use_policy)
                         ++(shadow ? audit->shadow_wings_eligible : audit->wings_eligible);
-                    const bool flank_taken = ordered_flank ||
-                        reserved_by_other(TaskKind::Flank, target->regiment, child->id);
+                    const bool flank_taken = !c.field_tactics && (ordered_flank ||
+                        reserved_by_other(TaskKind::Flank, target->regiment, child->id));
                     const auto retain = [&] {
                         retained_order = true;
                         if (audit)
@@ -689,7 +699,7 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                     const float flank_share = lead_pins ? .15f : .30f;
                     const bool enough_to_flank = target->estimated_strength &&
                         float(s.living) >= flank_share * *target->estimated_strength;
-                    if (enough_to_flank && (!secondary || use_policy || commitment) &&
+                    if (enough_to_flank && (!secondary || use_policy || commitment || c.field_tactics) &&
                         !flank_taken && !planned_flank && c.choose_flank) {
                         attempted_flank |= !secondary;
                         flank = c.choose_flank(child->id, lead_pins ? lead->regiment : RegimentId{},
@@ -699,11 +709,11 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                     }
                     if (multiple_wings)
                         std::erase_if(reservations, [&](const auto *task) { return task->recipient == child->id; });
-                    if (secondary)
-                        kind = TaskKind::Attack;
-                    else if (flank)
+                    if (flank && (c.field_tactics || !secondary))
                         kind = TaskKind::Flank;
-                    if ((use_policy || commitment) && (secondary || flank || observation)) {
+                    else if (secondary)
+                        kind = TaskKind::Attack;
+                    if (!c.field_tactics && (use_policy || commitment) && (secondary || flank || observation)) {
                         staged_support = support_goal(reuse_support_goal);
                         auto score_context = c;
                         if (!use_policy)
