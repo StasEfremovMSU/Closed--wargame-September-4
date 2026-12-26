@@ -255,7 +255,7 @@ int32 PaintFieldPotential(const FGeometry& Geometry, FSlateWindowElementList& El
     double ScaleWidth = 0.;
     for (const FText& Entry : Scale)
         ScaleWidth += Measure->Measure(Entry, Font).X + 27.;
-    const FVector2D PanelSize(20. + FMath::Max3(ScaleWidth, Measure->Measure(View.FieldStatus, Font).X,
+    const FVector2D PanelSize(20. + FMath::Max3<double>(ScaleWidth, Measure->Measure(View.FieldStatus, Font).X,
         Measure->Measure(Title, Bold).X + KeyWidth + 18.), TitleHeight + FontHeight * 2. + 24.);
     const FVector2D PanelAt(FMath::Max(8., Width * .43 - PanelSize.X * .5), 16.);
     double MarkerTop = 16.;
