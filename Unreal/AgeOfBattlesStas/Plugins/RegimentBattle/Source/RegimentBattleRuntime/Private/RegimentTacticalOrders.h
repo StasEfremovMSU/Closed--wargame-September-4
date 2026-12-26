@@ -1,7 +1,6 @@
 #pragma once
 
 #include "RegimentBattleField.h"
-#include "RegimentOfficerOrders.h"
 THIRD_PARTY_INCLUDES_START
 #include "battle/command/FrontPlan.h"
 THIRD_PARTY_INCLUDES_END
@@ -31,6 +30,12 @@ struct FLocalAttack
     battle::UnitId Unit;
 };
 
+struct FManeuverSelection
+{
+    battle::Vec3 Begin;
+    std::optional<battle::Vec3> End;
+};
+
 struct FDraft
 {
     ERegimentPlayerOrder Order = ERegimentPlayerOrder::TacticalPlan;
@@ -42,7 +47,7 @@ struct FDraft
     battle::command::FrontOrder Front;
     TOptional<battle::Vec3> MouseOrigin;
     battle::RegimentId DragRegiment;
-    TOptional<RegimentOfficerOrders::FManeuverRoute> LocalRoute;
+    TOptional<FManeuverSelection> LocalManeuver;
     TOptional<FLocalAttack> LocalAttack;
     bool IsStaff() const { return Tier >= 2; }
 };

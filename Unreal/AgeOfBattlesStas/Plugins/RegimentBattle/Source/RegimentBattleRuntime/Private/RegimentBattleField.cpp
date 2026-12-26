@@ -2776,6 +2776,11 @@ struct FRegimentBattleSession
     float SpellTargetWheel = 0.f;
     FVector2D SpellTargetMovement = FVector2D::ZeroVector;
     TOptional<battle::Vec3> DragAnchor;
+    void StageLocalManeuver(RegimentTacticalOrders::FManeuverSelection Selection)
+    {
+        DragAnchor.Reset();
+        TacticalDraft->LocalManeuver = MoveTemp(Selection);
+    }
     battle::MovementPace Pace = battle::MovementPace::Walk;
     double NextFieldRefresh = 0.0;
     bool bFireSector = false;
@@ -6797,6 +6802,24 @@ struct FRegimentCrisisAutomationFixture
     FRegimentBattleSession& Session() const { return *Field->Session; }
     FVector Origin() const { return Field->GetBattleOrigin(); }
 
+    void PrepareRegimentDraft(battle::World&& Simulation) const
+    {
+        Field->Session.Reset(new FRegimentBattleSession(MoveTemp(Simulation), false, {}, battle::MarchTerrain::OpenField));
+        Session().Opening.Reset();
+        Field->OfficerHudState = {};
+        Field->OfficerHudState.bActive = true;
+        Field->OfficerHudState.bCanCommand = true;
+        Field->SelectedOfficerRegiment = 1;
+    }
+
+    void SampleInput(const FKey& Key, EInputEvent Edge) const
+    {
+        Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Edge,
+            Edge == IE_Pressed ? 1.f : 0.f, 0, INPUTDEVICEID_NONE));
+        Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
+        Field->ProcessOfficerInput(Controller, FRegimentOfficerSettings{}, true);
+    }
+
     UMaterialInterface* SetStandardTestPaint() const
     {
         auto* Base = UMaterial::GetDefaultMaterial(MD_Surface);
@@ -7242,6 +7265,105 @@ bool FRegimentTacticalControllerTest::RunTest(const FString&)
     Field->ProcessOfficerInput(Controller, FRegimentOfficerSettings{}, true);
     TestFalse(TEXT("Death cancels the draft without an added input"), Field->HasTacticalDraft());
     TestEqual(TEXT("Only the confirmed front was submitted"), Session.NextCommandSequence, Sequence + 1);
+    return !HasAnyErrors();
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMovingDraftTest, "RegimentBattle.Tactical.ConfirmMovingRegiment",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMovingDraftTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Fixture;
+    if (!TestTrue(TEXT("Battlefield fixture"), Fixture.Start()))
+        return false;
+    Fixture.Controller->PlayerInput = NewObject<UPlayerInput>(Fixture.Controller);
+    for (bool bWithdraw : {false, true})
+    {
+        battle::Scenario Scenario;
+        Scenario.rules.tactical_command = true;
+        Scenario.field_bounds = battle::TerrainFieldBounds{100.f, 100.f};
+        for (const uint32 Team : {0u, 1u})
+        {
+            auto& Regiment = Scenario.regiments.emplace_back();
+            Regiment.id = {Team + 1};
+            Regiment.team = int32(Team);
+            Regiment.pose.position.x = Team == 0 ? -25.f : 75.f;
+            Regiment.formation.columns = 3;
+            for (uint32 Index = 1; Index <= 6; ++Index)
+            {
+                auto& Unit = Scenario.units.emplace_back();
+                Unit.id = {Team * 6 + Index};
+                Unit.regiment = Regiment.id;
+                Unit.pose = Regiment.pose;
+            }
+        }
+        Scenario.officers.push_back({.id = {1}, .unit = {1}, .role = 3});
+        auto Created = battle::CreateWorld(Scenario, 42);
+        if (!TestTrue(TEXT("The two regiments spawn"), bool(Created)) ||
+            !TestTrue(TEXT("The officer takes command"), battle::AcquireControl(Created.value, {1}) == battle::Status::Ok))
+            return false;
+        Fixture.PrepareRegimentDraft(MoveTemp(Created.value));
+        auto& Session = Fixture.Session();
+        auto& World = Session.Simulation;
+        battle::Order March;
+        March.issuer = {1};
+        March.recipient = {1};
+        March.type = battle::OrderType::MoveTo;
+        March.priority = battle::PlayerOrderPriority;
+        March.point = {-5, 0, 0};
+        March.facing = 0.f;
+        March.player_direct = true;
+        if (!TestTrue(TEXT("The earlier march is submitted"), battle::SubmitOrder(World, March) == battle::Status::Ok))
+            return false;
+
+        const FKey Shortcut = bWithdraw ? EKeys::Five : EKeys::M;
+        Fixture.SampleInput(Shortcut, IE_Pressed);
+        Fixture.SampleInput(Shortcut, IE_Released);
+        if (!TestTrue(TEXT("The regimental hotkey starts a draft"), Fixture.Field->HasTacticalDraft()))
+            return false;
+        const float DestinationX = bWithdraw ? -40.f : 10.f;
+        const battle::Vec3 Begin{DestinationX, bWithdraw ? 0.f : -2.5f, 0.f};
+        const auto End = bWithdraw ? std::nullopt : std::optional{battle::Vec3{DestinationX, 2.5f, 0.f}};
+        const auto Type = bWithdraw ? battle::OrderType::FallBack : battle::OrderType::MoveTo;
+        const auto ReleasedRoutes = RegimentOfficerOrders::PreviewManeuver(World, *Session.Navigation, {1},
+            Begin, End, false, bWithdraw, Session.PendingCommands, !bWithdraw);
+        if (!TestTrue(TEXT("The plotted frontage is initially reachable"),
+            ReleasedRoutes.size() == 1 && ReleasedRoutes.front().bReachable))
+            return false;
+        // The release handler receives an already projected line from the game viewport.
+        Session.StageLocalManeuver({Begin, End});
+        if (!TestTrue(TEXT("Staging the frontage keeps the order in the draft"),
+            Fixture.Field->HasTacticalDraft() && Session.PendingCommands.empty()))
+            return false;
+
+        const auto Start = battle::FindRegiment(World, {1})->pose;
+        for (int32 Tick = 0; Tick < 40 && battle::FindRegiment(World, {1})->pose == Start; ++Tick)
+            if (!TestTrue(TEXT("The live battle advances while the player edits"), bool(battle::Step(World, {}, {}, *Session.Navigation))))
+                return false;
+        if (!TestTrue(TEXT("The earlier order moves the regiment after the mouse release"),
+            battle::FindRegiment(World, {1})->pose.position.x > Start.position.x))
+            return false;
+
+        std::vector<battle::CommandEnvelope> StaleCommands;
+        uint64 StaleSequence = 0;
+        RegimentOfficerOrders::QueueManeuver(World, ReleasedRoutes, Type, Session.Pace,
+            StaleCommands, StaleSequence, *Session.Navigation);
+        TestTrue(TEXT("The release-frame route is no longer valid"), StaleCommands.empty());
+
+        Fixture.SampleInput(EKeys::Enter, IE_Pressed);
+        Fixture.SampleInput(EKeys::Enter, IE_Released);
+        if (!TestTrue(TEXT("Enter queues the replacement once, even though its starting pose changed"),
+            !Fixture.Field->HasTacticalDraft() && Session.PendingCommands.size() == 1))
+            return false;
+        const auto& Command = Session.PendingCommands.front().command;
+        const auto& Order = Command.order;
+        TestTrue(TEXT("The replacement keeps the player's chosen arrival frontage"),
+            Command.kind == battle::CommandKind::IssueOrder && Order.recipient == battle::RegimentId{1} &&
+            Order.type == (bWithdraw ? battle::OrderType::FallBack : battle::OrderType::MoveTo) &&
+            FMath::IsNearlyEqual(Order.point.x, float(DestinationX), .25f) &&
+            (bWithdraw ? !Order.move_columns : Order.move_columns.value_or(0) > 1));
+    }
     return !HasAnyErrors();
 }
 
@@ -10685,12 +10807,36 @@ void ARegimentBattleField::ConfirmTacticalDraft()
         if (const auto Command = battle::command::MakeFrontOrder(World, Draft.Officer, Draft.Front))
             Session->QueueCommand(*Command);
     }
-    else if (Draft.LocalRoute)
+    else if (Draft.LocalManeuver)
     {
-        const auto Type = Draft.Order == ERegimentPlayerOrder::TacticalWithdraw
-            ? battle::OrderType::FallBack : battle::OrderType::MoveTo;
-        ShowOfficerNotice(RegimentOfficerOrders::QueueManeuver(World, std::span(&*Draft.LocalRoute, 1),
-            Type, Session->Pace, Session->PendingCommands, Session->NextCommandSequence, *Session->Navigation));
+        const auto* Regiment = battle::FindRegiment(World, Draft.Regiment);
+        if (!Regiment || Draft.Regiment.value != SelectedOfficerRegiment ||
+            !battle::CanCommandRegiment(World, Draft.Officer, Draft.Regiment))
+        {
+            CancelTacticalDraft();
+            return;
+        }
+        if (Session->MissionProgress && Session->MissionProgress->AwaitsReserveRelease(Draft.Regiment))
+        {
+            ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalReserveProtected", "Полк остаётся в резерве до разрешения сценария."),
+                LOCTEXT("TacticalReserveProtectedEn", "The regiment remains in reserve until the scenario releases it.")));
+            return;
+        }
+        const bool bWithdraw = Draft.Order == ERegimentPlayerOrder::TacticalWithdraw;
+        const auto& Selection = *Draft.LocalManeuver;
+        if (bWithdraw && battle::Dot(Selection.Begin - Regiment->pose.position, battle::Forward(Regiment->pose.yaw)) >= 0.f)
+        {
+            ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalWithdrawBehindRegiment", "Укажите рубеж позади текущего строя."),
+                LOCTEXT("TacticalWithdrawBehindRegimentEn", "Select a fallback line behind the regiment's current position.")));
+            return;
+        }
+        // The regiment keeps moving while the draft is open. The drag fixes the arrival geometry;
+        // the route and its traffic checks use the regiment's pose from the confirmation frame.
+        const auto Routes = RegimentOfficerOrders::PreviewManeuver(World, *Session->Navigation, Draft.Regiment,
+            Selection.Begin, Selection.End, false, bWithdraw, Session->PendingCommands, !bWithdraw);
+        const auto Type = bWithdraw ? battle::OrderType::FallBack : battle::OrderType::MoveTo;
+        ShowOfficerNotice(RegimentOfficerOrders::QueueManeuver(World, Routes, Type,
+            Session->Pace, Session->PendingCommands, Session->NextCommandSequence, *Session->Navigation));
     }
     else if (Draft.Order == ERegimentPlayerOrder::TacticalAttack)
     {
@@ -11763,7 +11909,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     const bool bStart = Session->PlotOrder && !Session->DragAnchor &&
         Controller.WasInputKeyJustPressed(EKeys::LeftMouseButton);
     auto* Draft = HasTacticalDraft() && !Session->TacticalDraft->IsStaff() ? &*Session->TacticalDraft : nullptr;
-    if (Draft && (Draft->LocalRoute || Draft->LocalAttack) && !bStart && !bRelease && !Session->DragAnchor)
+    if (Draft && (Draft->LocalManeuver || Draft->LocalAttack) && !bStart && !bRelease && !Session->DragAnchor)
         return;
     if ((bStart || bRelease) && (IsPointerOverBattleCrisis() ||
         (Draft && BattleHud && BattleHud->IsPointerOverTacticalDraftActions())))
@@ -12114,17 +12260,16 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         if (bStart)
         {
             if (Draft)
-                Draft->LocalRoute.Reset();
+                Draft->LocalManeuver.Reset();
             Session->DragAnchor = Point;
             ShowOfficerNotice(FText::GetEmpty());
         }
-        const auto Begin = Session->DragAnchor.Get(Point);
+        using O = ERegimentPlayerOrder;
+        const bool bPointTarget = Mode == O::Withdraw || Mode == O::Cover;
+        const auto Begin = bPointTarget ? Point : Session->DragAnchor.Get(Point);
+        const auto End = Session->DragAnchor && !bPointTarget ? std::optional{Point} : std::nullopt;
         auto Routes = RegimentOfficerOrders::PreviewManeuver(World, *Session->Navigation, Regiment->id,
-            Mode == ERegimentPlayerOrder::Withdraw || Mode == ERegimentPlayerOrder::Cover ? Point : Begin,
-            Session->DragAnchor && Mode != ERegimentPlayerOrder::Withdraw && Mode != ERegimentPlayerOrder::Cover
-                ? std::optional{Point} : std::nullopt,
-            Mode == ERegimentPlayerOrder::GroupManeuver, Mode == ERegimentPlayerOrder::Withdraw, Session->PendingCommands,
-            Mode == ERegimentPlayerOrder::Maneuver);
+            Begin, End, Mode == O::GroupManeuver, Mode == O::Withdraw, Session->PendingCommands, Mode == O::Maneuver);
         if (Routes.empty() && Target == ERegimentOrderTarget::Frontage)
             OfficerHudState.TargetPreview = LOCTEXT("ManeuverUnavailable", "Выберите доступный полк");
         if (Mode == ERegimentPlayerOrder::Withdraw)
@@ -12176,9 +12321,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         {
             if (Draft)
             {
-                Session->DragAnchor.Reset();
-                if (Routes.size() == 1)
-                    Draft->LocalRoute = MoveTemp(Routes.front());
+                Session->StageLocalManeuver({Begin, End});
                 return;
             }
             const auto Before = Session->NextCommandSequence;
