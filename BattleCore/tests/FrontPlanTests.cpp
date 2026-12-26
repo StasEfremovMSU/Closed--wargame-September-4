@@ -377,3 +377,67 @@ TEST_CASE("front_plan.a_disconnected_bank_cannot_receive_a_line_or_push") {
     CHECK(rejected.status == c::StubStatus::InvalidInput);
     CHECK(rejected.reason == plan.reason);
 }
+
+TEST_CASE("front_plan.a_group_executes_its_arrow_with_one_reserve_waiting") {
+    auto scenario = FrontScenario();
+    scenario.rules.adaptive_battle = scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.meeting_engagement = true;
+    scenario.field_bounds = TerrainFieldBounds{66.f, 48.f};
+    scenario.regiments[0].pose.position = {-24,-5,0};
+    scenario.regiments[1].pose.position = {37,0,0};
+    scenario.regiments[1].speed = 0.f;
+    scenario.regiments[2].pose.position = {-24,9,0};
+    for (auto &unit : scenario.units) {
+        const auto regiment = std::ranges::find(scenario.regiments, unit.regiment, &RegimentSpec::id);
+        unit.pose = regiment->pose;
+        if (unit.regiment == RegimentId{2})
+            unit.speed = 0.f;
+    }
+    for (const auto &regiment : scenario.regiments) {
+        const auto template_unit = *std::ranges::find(scenario.units, regiment.id, &UnitSpec::regiment);
+        const auto count = std::ranges::count(scenario.units, regiment.id, &UnitSpec::regiment);
+        for (auto i = count; i < (regiment.team ? 16 : 11); ++i) {
+            auto recruit = template_unit;
+            recruit.id = {regiment.id.value * 100 + uint64_t(i)};
+            scenario.units.push_back(recruit);
+        }
+    }
+    auto made = CreateWorld(scenario, 42);
+    REQUIRE(made);
+    auto &world = made.value;
+    const GridNavigationService nav({}, 2.f, 67, 49, {-66.f,-48.f,0.f});
+    FrontStep(world, nav, 1, Command{.kind=CommandKind::AcquireControl, .unit={2}});
+    for (unsigned i = 0; i < 70; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    c::FrontOrder order{.vertices={{-13,-11,0},{-13,11,0}}, .enemy_side=c::FrontSide::Right};
+    order.arrows.push_back({0, {3,0,0}});
+    order.reserve_regiments.push_back({3});
+    order.reserve_area = Vec3{-26,11,0};
+    const auto plan = c::PreviewFrontOrder(world, {2}, order);
+    INFO(plan.reason);
+    REQUIRE(plan.accepted);
+    REQUIRE(plan.assignments.size() == 2);
+    REQUIRE(plan.assignments[0].advance_goal);
+    REQUIRE(plan.assignments[1].reserve);
+    auto packet = c::MakeFrontOrder(world, {2}, order);
+    REQUIRE(packet);
+    FrontStep(world, nav, 2, *packet);
+    const auto executed = [&](const c::FrontAssignment &slot) {
+        const auto &state = *world.command_state;
+        const auto leaf = std::ranges::find(state.hierarchy.nodes, slot.regiment, &c::CommandNode::regiment);
+        const auto runtime = std::ranges::find(state.nodes, leaf->id, &c::NodeRuntime::node);
+        const auto task = std::ranges::find(runtime->orders, runtime->memory.active_task, &c::CommandTask::id);
+        const auto *own = FindRegiment(world, slot.regiment);
+        const Vec3 goal = slot.advance_goal.value_or(slot.post.position);
+        return own->order && own->order->id == runtime->last_order_id && task != runtime->orders.end() &&
+            task->player_revision && task->player_revision->sequence == 2 &&
+            task->intent.objective_position == goal && Distance(own->pose.position, goal) <= 3.f;
+    };
+    for (unsigned i = 0; i < 800 && !std::ranges::all_of(plan.assignments, executed); ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    for (const auto &slot : plan.assignments) {
+        const auto *own = FindRegiment(world, slot.regiment);
+        INFO(slot.regiment.value, own->pose.position.x, own->pose.position.y);
+        CHECK(executed(slot));
+    }
+}

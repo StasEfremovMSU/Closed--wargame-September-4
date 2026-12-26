@@ -878,8 +878,34 @@ bool FRegimentTutorialTacticalCommandTest::RunTest(const FString&)
         for (int32 Tick = 0; Tick < 800 && World.outcome == battle::BattleOutcome::Running; ++Tick)
             if (!Step())
                 return false;
-        TestTrue(Preset.Name + TEXT(" finishes when the commanded action is carried out"),
-            World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
+        const bool bCompleted = World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0;
+        if (!bCompleted && Lesson == T::TacticalReserve)
+        {
+            const auto& State = *World.command_state;
+            const auto Group = std::ranges::find(State.nodes, Node->id, &NodeRuntime::node);
+            const auto Front = std::ranges::find(Group->orders, Group->memory.active_task, &CommandTask::id);
+            if (Front != Group->orders.end())
+                for (const auto& Slot : Front->front_assignments)
+                {
+                    const auto* Regiment = battle::FindRegiment(World, Slot.regiment);
+                    const auto Leaf = std::ranges::find(Nodes, Slot.regiment, &CommandNode::regiment);
+                    const auto Runtime = std::ranges::find(State.nodes, Leaf->id, &NodeRuntime::node);
+                    const auto Task = std::ranges::find(Runtime->orders, Runtime->memory.active_task, &CommandTask::id);
+                    const auto Goal = Slot.advance_goal.value_or(Slot.post.position);
+                    const auto Accepted = Task == Runtime->orders.end() ? battle::Vec3{} : Task->intent.objective_position;
+                    const uint64 Revision = Task != Runtime->orders.end() && Task->player_revision
+                        ? Task->player_revision->sequence : 0;
+                    AddInfo(FString::Printf(TEXT("Reserve exercise r%llu pos (%.2f,%.2f), goal (%.2f,%.2f), ")
+                        TEXT("accepted (%.2f,%.2f) revision %llu, order %llu owned %llu, panic %d, personal %d"),
+                        static_cast<unsigned long long>(Slot.regiment.value), Regiment->pose.position.x,
+                        Regiment->pose.position.y, Goal.x, Goal.y, Accepted.x, Accepted.y,
+                        static_cast<unsigned long long>(Revision),
+                        static_cast<unsigned long long>(Regiment->order ? Regiment->order->id.value : 0),
+                        static_cast<unsigned long long>(Runtime->last_order_id.value),
+                        int(Regiment->panic), int(battle::HasPersonalOrder(*Regiment))));
+                }
+        }
+        TestTrue(Preset.Name + TEXT(" finishes when the commanded action is carried out"), bCompleted);
     }
     return true;
 }
