@@ -1,10 +1,12 @@
 #include "BattleTrace.h"
-#include "battle/Magic.h"
+#include "../src/MagicRules.h"
 #include "JsonBindings.h"
 #include "ReplayIo.h"
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
 #include "battle/Orders.h"
 #include "battle/command/GroupPolicy.h"
+#include <bit>
 #include <memory>
 #include <sstream>
 
@@ -24,16 +26,92 @@ bool ValidGrid(const NavigationGridGeometry &grid) {
            Finite(grid.origin);
 }
 
-bool ExpectsMovement(const World &world, const RegimentState &regiment) {
-    if (regiment.units.empty() || regiment.melee_engaged || IsDeploying(world, regiment))
-        return false;
-    if (regiment.waypoint < regiment.route.size() || regiment.retreat_waypoint)
-        return true;
-    return regiment.order && regiment.order->status == OrderStatus::Active &&
-           (regiment.order->type == OrderType::MoveTo || IsWithdrawing(regiment.order->type));
+const Order *ActiveOrder(const RegimentState &regiment) {
+    return regiment.order && regiment.order->status == OrderStatus::Active ? &*regiment.order : nullptr;
 }
 
-const char *StallReason(const World &world, const RegimentState &regiment) {
+const command::MessageEnvelope *WaitingForCourier(const World &world, RegimentId regiment) {
+    if (!world.command_state)
+        return nullptr;
+    const auto &state = *world.command_state;
+    const auto node = std::ranges::find(state.hierarchy.nodes, regiment, &command::CommandNode::regiment);
+    if (node == state.hierarchy.nodes.end())
+        return nullptr;
+    const auto message = std::ranges::find_if(state.communications.messages, [&](const auto &candidate) {
+        return candidate.recipient == node->id && candidate.channel == command::DeliveryChannel::Courier &&
+            (candidate.status == command::DeliveryStatus::Queued ||
+             candidate.status == command::DeliveryStatus::InTransit) &&
+            std::holds_alternative<command::CommandTask>(candidate.payload);
+    });
+    return message == state.communications.messages.end() ? nullptr : &*message;
+}
+
+const GateJam *MarkedGateJam(const World &world, RegimentId regiment) {
+    const auto jam = std::ranges::find_if(world.gate_jams, [&](const GateJam &candidate) {
+        return candidate.waiting == regiment && candidate.marked_tick && !candidate.cleared_tick;
+    });
+    return jam == world.gate_jams.end() ? nullptr : &*jam;
+}
+
+struct PassageStats {
+    size_t queue{}, passed{};
+    bool operator==(const PassageStats &) const = default;
+};
+
+PassageStats ObservePassage(const World &world, const RegimentState &regiment,
+                            std::vector<UnitId> *passed_units = nullptr) {
+    PassageStats result;
+    if (!regiment.fortress_transit)
+        return result;
+    const auto &transit = *regiment.fortress_transit;
+    const auto direction = transit.exit - transit.entry;
+    if (Length(direction) < .001f)
+        return result;
+    for (const auto id : regiment.units) {
+        const auto *unit = FindUnit(world, id);
+        if (!unit || !unit->alive || unit->control == ControlMode::PlayerControlled ||
+            IsFortressAssaultTrooper(world, *unit) || IsSiegeEquipmentCrew(world, id))
+            continue;
+        if (Dot(unit->pose.position - transit.exit, direction) >= 0.f) {
+            ++result.passed;
+            if (passed_units) {
+                const auto at = std::ranges::lower_bound(*passed_units, id);
+                if (at == passed_units->end() || *at != id)
+                    passed_units->insert(at, id);
+            }
+        } else {
+            ++result.queue;
+        }
+    }
+    return result;
+}
+
+std::string_view IntentPhase(const World &world, const RegimentState &regiment) {
+    if (regiment.units.empty())
+        return "destroyed";
+    if (!world.magic_effects.empty() && MagicMovementMultiplier(world, regiment.id) == 0.f)
+        return "magic_immobilized";
+    if (regiment.melee_engaged)
+        return "active_combat";
+    if (IsDeploying(world, regiment))
+        return "deploying";
+    if (regiment.fortress_transit)
+        return MarkedGateJam(world, regiment.id) ? "blocked_passage" : "passage_queue";
+    const auto *order = ActiveOrder(regiment);
+    if (order && IsHolding(order->type))
+        return "holding";
+    if (regiment.panic || regiment.retreat_waypoint || regiment.waypoint < regiment.route.size())
+        return "moving";
+    if (order && IsAttacking(order->type))
+        return "attack_without_route";
+    if (order && (order->type == OrderType::MoveTo || IsWithdrawing(order->type)))
+        return "march_without_route";
+    return WaitingForCourier(world, regiment.id) ? "awaiting_courier" : "idle";
+}
+
+const char *StallReason(const World &world, const RegimentState &regiment, std::string_view phase) {
+    if (phase == "blocked_passage")
+        return "blocked_passage";
     if (regiment.panic || regiment.retreat_waypoint)
         return "retreat_stalled";
     if (regiment.waypoint >= regiment.route.size())
@@ -45,7 +123,200 @@ const char *StallReason(const World &world, const RegimentState &regiment) {
                        FormationRouteSegmentClear(world, regiment, destination);
     return clear ? "stationary_on_clear_route" : "blocked_route_segment";
 }
+
+const char *PhaseSource(command::ExecutionPhase phase) {
+    using enum command::ExecutionPhase;
+    switch (phase) {
+    case OfficerOrders: return "officer_orders";
+    case Command: return "command";
+    case FortressPlan: return "fortress_plan";
+    case FieldPosture: return "field_posture";
+    case Officers: return "officers";
+    case FormationMovement: return "formation_movement";
+    case SiegeEquipment: return "siege_equipment";
+    case GateWatch: return "gate_watch";
+    case Combat: return "combat";
+    }
+    return "unknown";
+}
+
+struct ExecutionState {
+    Pose pose{};
+    std::string_view phase;
+    OrderId order{};
+    OrderType action{};
+    Vec3 goal{};
+    RegimentId target{};
+    command::TaskId task{};
+    Tick retry{};
+    size_t route_points{}, waypoint{};
+    uint64_t route_revision{};
+    float remaining_m{};
+    PassageStats passage;
+    uint32_t gate{};
+    UnitId blocking_unit{};
+    RegimentId yielding_to{};
+    bool operator==(const ExecutionState &) const = default;
+};
+
+ExecutionState CaptureExecutionState(const World &world, const RegimentState &regiment) {
+    ExecutionState state;
+    state.pose = regiment.pose;
+    state.phase = IntentPhase(world, regiment);
+    state.action = regiment.ai_action;
+    state.target = regiment.ai_target;
+    state.retry = regiment.decision_tick;
+    state.route_points = regiment.route.size();
+    state.waypoint = regiment.waypoint;
+    state.goal = regiment.route.empty() ? regiment.pose.position : regiment.route.back().position;
+    if (const auto *order = ActiveOrder(regiment)) {
+        state.order = order->id;
+        state.action = order->type;
+        state.goal = order->point;
+        if (order->target_regiment)
+            state.target = order->target_regiment;
+    }
+    if (world.command_state) {
+        const auto &command_state = *world.command_state;
+        const auto command_node = std::ranges::find(command_state.hierarchy.nodes, regiment.id,
+                                                     &command::CommandNode::regiment);
+        if (command_node != command_state.hierarchy.nodes.end()) {
+            const auto runtime = std::ranges::find(command_state.nodes, command_node->id, &command::NodeRuntime::node);
+            if (runtime != command_state.nodes.end())
+                state.task = runtime->memory.active_task;
+        }
+    }
+    Vec3 from = regiment.pose.position;
+    state.route_revision = 14695981039346656037ull;
+    const auto mix = [&](Pose point) {
+        for (const float value : {point.position.x, point.position.y, point.position.z, point.yaw})
+            state.route_revision = (state.route_revision ^ std::bit_cast<uint32_t>(value)) * 1099511628211ull;
+    };
+    if (const auto &lane = regiment.march_lane) {
+        state.yielding_to = lane->yield_to;
+        for (size_t i = lane->next; i < lane->detour.size(); ++i) {
+            mix({lane->detour[i], 0.f});
+            state.remaining_m += Distance(from, lane->detour[i]);
+            from = lane->detour[i];
+        }
+    }
+    for (size_t i = regiment.waypoint; i < regiment.route.size(); ++i) {
+        mix(regiment.route[i]);
+        state.remaining_m += Distance(from, regiment.route[i].position);
+        from = regiment.route[i].position;
+    }
+    if (regiment.fortress_transit) {
+        state.gate = regiment.fortress_transit->segment;
+        state.passage = ObservePassage(world, regiment);
+    }
+    if (const auto *jam = MarkedGateJam(world, regiment.id))
+        state.blocking_unit = jam->unit;
+    return state;
+}
+
+Json ExecutionJson(const ExecutionState &state) {
+    return {{"position", state.pose.position}, {"yaw", state.pose.yaw}, {"phase", state.phase},
+            {"revision", state.order.value}, {"task", state.task.value},
+            {"action", state.action}, {"target", state.target.value}, {"goal", state.goal},
+            {"decision_tick", state.retry}, {"waypoint", state.waypoint}, {"route_points", state.route_points},
+            {"route_revision", state.route_revision}, {"remaining_route_m", state.remaining_m},
+            {"segment", state.gate}, {"queue", state.passage.queue}, {"passed", state.passage.passed},
+            {"available_step_m", nullptr}, {"blocking_regiment", nullptr},
+            {"blocking_unit", state.blocking_unit.value}, {"yielding_to", state.yielding_to.value},
+            {"reachable_targets", Json::array()}};
+}
 } // namespace
+
+class BattleTraceWriter::Detail final : public command::ExecutionObserver {
+  public:
+    Detail(std::vector<RegimentId> selection, Tick first_tick) : first_tick_(first_tick) {
+        std::ranges::sort(selection);
+        selection.erase(std::unique(selection.begin(), selection.end()), selection.end());
+        for (const auto id : selection)
+            regiments_.push_back({.id = id});
+    }
+
+    void Phase(const World &world, command::ExecutionPhase source, bool after,
+               std::span<const BattleEvent> attacks) noexcept override {
+        if (failed)
+            return;
+        try {
+            const auto tick = world.tick + 1;
+            if (tick != observed_tick) {
+                observed_tick = tick;
+                rows = Json::array();
+            }
+            if (!after)
+                previous_events_ = world.events.size();
+            const bool periodic = (tick - first_tick_) % SampleInterval == 0;
+            for (auto &entry : regiments_) {
+                const auto *regiment = FindRegiment(world, entry.id);
+                if (!regiment)
+                    continue;
+                const auto state = CaptureExecutionState(world, *regiment);
+                if (!after) {
+                    entry.before = state;
+                    entry.step.reset();
+                    entry.blocker = {};
+                    continue;
+                }
+                std::vector<uint64_t> reachable;
+                for (const auto &attack : attacks)
+                    if (attack.regiment == entry.id && attack.target)
+                        reachable.push_back(attack.target.value);
+                std::ranges::sort(reachable);
+                reachable.erase(std::unique(reachable.begin(), reachable.end()), reachable.end());
+                Json decisions = Json::array();
+                for (size_t i = previous_events_; i < world.events.size(); ++i) {
+                    const auto &event = world.events[i];
+                    if (event.regiment == entry.id && (event.kind == EventKind::OrderChanged ||
+                        event.kind == EventKind::CommandRejected || event.kind == EventKind::DecisionTrace))
+                        decisions.push_back(event.reason);
+                }
+                if (!periodic && state == entry.before && !entry.blocker && reachable.empty() && decisions.empty())
+                    continue;
+                auto result = ExecutionJson(state);
+                if (entry.step)
+                    result["available_step_m"] = *entry.step;
+                if (entry.blocker)
+                    result["blocking_regiment"] = entry.blocker.value;
+                result["reachable_targets"] = std::move(reachable);
+                rows.push_back({{"tick", tick}, {"regiment", entry.id.value}, {"source", PhaseSource(source)},
+                                {"before", ExecutionJson(entry.before)}, {"after", std::move(result)},
+                                {"decisions", std::move(decisions)}});
+            }
+        } catch (...) {
+            failed = true;
+        }
+    }
+
+    void Sweep(RegimentId regiment, float step_m, float fraction, RegimentId blocker) noexcept override {
+        const auto entry = std::ranges::lower_bound(regiments_, regiment, {}, &Entry::id);
+        if (entry != regiments_.end() && entry->id == regiment) {
+            entry->step = step_m * fraction;
+            entry->blocker = blocker;
+        }
+    }
+
+    Json rows = Json::array();
+    Tick observed_tick{};
+    bool failed{};
+
+  private:
+    struct Entry {
+        RegimentId id{};
+        ExecutionState before{};
+        std::optional<float> step;
+        RegimentId blocker{};
+    };
+    std::vector<Entry> regiments_;
+    Tick first_tick_;
+    size_t previous_events_{};
+};
+
+std::shared_ptr<command::ExecutionObserver> BattleTraceWriter::Observer() const {
+    return detail_;
+}
 
 Result<bool> BattleTraceWriter::Begin(const std::filesystem::path &directory, const World &initial,
                                      const BattleTraceConfig &config) {
@@ -65,6 +336,11 @@ Result<bool> BattleTraceWriter::Begin(const std::filesystem::path &directory, co
             header["grid"] = {{"cell_m", grid.cell_m}, {"width", grid.width},
                               {"height", grid.height}, {"origin", grid.origin}};
         }
+        detail_.reset();
+        if (!config.detailed_regiments.empty()) {
+            detail_ = std::make_shared<Detail>(config.detailed_regiments, initial.tick);
+            header["detailed_regiments"] = config.detailed_regiments;
+        }
         ticks_.open(directory / "ticks.jsonl", std::ios::binary | std::ios::trunc);
         ticks_ << header.dump() << '\n' << std::flush;
         if (!ticks_)
@@ -73,7 +349,8 @@ Result<bool> BattleTraceWriter::Begin(const std::filesystem::path &directory, co
         samples_.clear();
         samples_.reserve(initial.regiments.size());
         for (const auto &regiment : initial.regiments)
-            samples_.push_back({regiment.id, regiment.pose, regiment.waypoint, 0});
+            samples_.push_back({.id = regiment.id, .pose = regiment.pose, .waypoint = regiment.waypoint});
+        std::ranges::sort(samples_, {}, &Sample::id);
         return {Status::Ok, true, {}};
     } catch (const std::exception &error) {
         return TraceError<bool>(error.what());
@@ -87,37 +364,127 @@ Result<bool> BattleTraceWriter::Record(std::span<const CommandEnvelope> commands
         return TraceError<bool>("recording expected the next committed tick");
     try {
         Json line = {{"tick", after.tick}, {"commands", commands}};
+        if (detail_ && detail_->failed)
+            return TraceError<bool>("could not capture execution diagnostics");
+        if (detail_ && detail_->observed_tick == after.tick && !detail_->rows.empty())
+            line["execution"] = std::move(detail_->rows);
         if (!host_orders.empty())
             line["host_orders"] = host_orders;
         if (mission_result)
             line["mission_result"] = {{"outcome", uint8_t(mission_result->outcome)},
                                       {"winner", mission_result->winner}};
         const bool sample = after.tick - sample_tick_ >= SampleInterval;
-        if (sample) {
-            Json stalls = Json::array();
-            for (auto &entry : samples_) {
-                const auto *regiment = FindRegiment(after, entry.id);
-                if (!regiment)
-                    continue;
-                const bool holding_still = Distance(entry.pose.position, regiment->pose.position) < .15f &&
-                    std::abs(std::remainder(regiment->pose.yaw - entry.pose.yaw, 2.f * Pi)) < .08f &&
-                    entry.waypoint == regiment->waypoint;
-                entry.still_seconds = holding_still && ExpectsMovement(after, *regiment)
-                    ? entry.still_seconds + 1 : 0;
+        Json stalls = Json::array(), summary = Json::array(), recoveries = Json::array();
+        for (const auto &event : after.events) {
+            if (event.kind != EventKind::DecisionTrace && event.kind != EventKind::AttackLaunched)
+                continue;
+            auto regiment = event.regiment;
+            if (!regiment && event.kind == EventKind::AttackLaunched)
+                if (const auto *source = FindUnit(after, event.source))
+                    regiment = source->regiment;
+            const auto entry = std::ranges::lower_bound(samples_, regiment, {}, &Sample::id);
+            if (entry == samples_.end() || entry->id != regiment)
+                continue;
+            if (event.kind == EventKind::DecisionTrace)
+                entry->decision = event.reason;
+            else
+                entry->last_attack_tick = after.tick;
+        }
+        for (auto &entry : samples_) {
+            const auto *regiment = FindRegiment(after, entry.id);
+            if (!regiment)
+                continue;
+            auto phase = IntentPhase(after, *regiment);
+            if (entry.last_attack_tick > sample_tick_ && phase != "destroyed" &&
+                phase != "magic_immobilized" && phase != "passage_queue" && phase != "blocked_passage")
+                phase = "active_combat";
+            const uint64_t revision = regiment->order ? regiment->order->id.value : 0;
+            const bool moving = Distance(entry.pose.position, regiment->pose.position) >= .15f ||
+                std::abs(std::remainder(regiment->pose.yaw - entry.pose.yaw, 2.f * Pi)) >= .08f ||
+                entry.waypoint != regiment->waypoint;
+            PassageStats passage;
+            if (const auto &transit = regiment->fortress_transit) {
+                const bool new_passage = entry.segment != transit->segment || entry.revision != revision;
+                if (new_passage) {
+                    entry.passed_units.clear();
+                    entry.passed_in_window = 0;
+                    entry.passage_progress_tick = 0;
+                }
+                const auto previously_passed = entry.passed_units.size();
+                passage = ObservePassage(after, *regiment, &entry.passed_units);
+                const auto entered = entry.passed_units.size() - previously_passed;
+                if (!new_passage && (entered || transit->best_remaining_m < entry.passage_remaining))
+                    entry.passage_progress_tick = after.tick;
+                if (!new_passage)
+                    entry.passed_in_window += entered;
+                entry.segment = transit->segment;
+                entry.passage_remaining = transit->best_remaining_m;
+                if ((phase == "passage_queue" || phase == "blocked_passage") &&
+                    entry.passage_progress_tick > sample_tick_)
+                    phase = "passage_progress";
+            } else {
+                entry.segment = 0;
+                entry.passage_progress_tick = 0;
+            }
+            const bool stall_candidate = phase == "moving" || phase == "attack_without_route" ||
+                phase == "march_without_route" || phase == "blocked_passage";
+            const bool changed = phase != entry.phase || revision != entry.revision;
+            if (moving || changed || !stall_candidate) {
+                if (entry.reported_since) {
+                    const auto resolution = moving ? "moved" :
+                        phase == "moving" && entry.phase.ends_with("_without_route") ? "route_available" :
+                        revision != entry.revision ? "order_changed" : "phase_changed";
+                    recoveries.push_back({{"regiment", regiment->id.value}, {"tick", after.tick},
+                                          {"first_tick", entry.reported_since}, {"phase", phase},
+                                          {"resolution", resolution}});
+                    entry.reported_since = 0;
+                }
+                entry.still_since = 0;
                 entry.pose = regiment->pose;
                 entry.waypoint = regiment->waypoint;
-                if (entry.still_seconds < 2)
-                    continue;
-                Json stall = {{"regiment", regiment->id.value}, {"team", regiment->team},
-                              {"position", regiment->pose.position}, {"seconds", entry.still_seconds},
-                              {"reason", StallReason(after, *regiment)}, {"waypoint", regiment->waypoint},
-                              {"route_points", regiment->route.size()}, {"ai_action", regiment->ai_action}};
-                if (regiment->order)
-                    stall["order"] = *regiment->order;
-                stalls.push_back(std::move(stall));
             }
+            entry.phase = phase;
+            entry.revision = revision;
+            if (stall_candidate && !moving && !entry.still_since)
+                entry.still_since = after.tick;
+            if (!sample)
+                continue;
+            Json row = {{"regiment", regiment->id.value}, {"team", regiment->team},
+                        {"phase", phase}, {"position", regiment->pose.position}, {"revision", revision},
+                        {"waypoint", regiment->waypoint}, {"route_points", regiment->route.size()},
+                        {"queue", passage.queue}, {"passed", passage.passed},
+                        {"passed_in_window", entry.passed_in_window}};
+            entry.passed_in_window = 0;
+            if (phase == "awaiting_courier") {
+                const auto *message = WaitingForCourier(after, entry.id);
+                row["message"] = message->id.value;
+                if (message->delivery_tick > after.tick)
+                    row["next_opportunity_tick"] = message->delivery_tick;
+            }
+            summary.push_back(row);
+            if (!entry.still_since || after.tick - entry.still_since + 1 < 2 * SampleInterval)
+                continue;
+            const auto seconds = (after.tick - entry.still_since + 1) / SampleInterval;
+            row["seconds"] = seconds;
+            row["first_tick"] = entry.reported_since = entry.still_since;
+            row["reason"] = StallReason(after, *regiment, phase);
+            row["ai_action"] = regiment->ai_action;
+            if (!entry.decision.empty())
+                row["last_decision"] = entry.decision;
+            if (regiment->decision_tick >= after.tick)
+                row["next_opportunity_tick"] = regiment->decision_tick;
+            if (const auto *jam = MarkedGateJam(after, regiment->id))
+                row["blocking_unit"] = jam->unit.value;
+            if (regiment->order)
+                row["order"] = *regiment->order;
+            stalls.push_back(std::move(row));
+        }
+        if (!recoveries.empty())
+            line["stall_recoveries"] = std::move(recoveries);
+        if (sample) {
             if (!stalls.empty())
                 line["stalls"] = std::move(stalls);
+            line["intent_summary"] = std::move(summary);
             line["hash"] = StateHash(after);
             sample_tick_ = after.tick;
         }
@@ -249,6 +616,8 @@ Result<BattleTracePrefix> ReadTrace(const std::filesystem::path &directory,
                                : static_cast<const NavigationService &>(flat);
         prefix.config.group_policy = header.at("group_policy").get<std::string>();
         prefix.config.group_order_commitment = header.at("group_order_commitment").get<bool>();
+        if (header.contains("detailed_regiments"))
+            prefix.config.detailed_regiments = header.at("detailed_regiments").get<std::vector<RegimentId>>();
         std::optional<command::GroupPolicy> policy;
         if (!prefix.config.group_policy.empty()) {
             std::istringstream weights(prefix.config.group_policy);

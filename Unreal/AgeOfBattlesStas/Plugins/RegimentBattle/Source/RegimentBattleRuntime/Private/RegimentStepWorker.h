@@ -3,10 +3,12 @@
 #include "RegimentCommandCapture.h"
 THIRD_PARTY_INCLUDES_START
 #include "battle/PersonalContribution.h"
+#include "battle/command/CommandAudit.h"
 THIRD_PARTY_INCLUDES_END
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <thread>
 
 // One persistent thread keeps BattleCore's thread-local navigation caches warm.
@@ -20,6 +22,7 @@ class FRegimentStepWorker final
     battle::SimulationOptions Options;
     const battle::NavigationService* Navigation = nullptr;
     FRegimentCommandCapture* Capture = nullptr;
+    std::shared_ptr<battle::command::ExecutionObserver> TraceObserver;
     battle::PersonalContribution Contribution;
     bool bSucceeded = false;
     bool bMeasure = false;
@@ -39,6 +42,7 @@ class FRegimentStepWorker final
             }
 
             const auto Begin = std::chrono::steady_clock::now();
+            const battle::command::ScopedExecutionObserver Audit(TraceObserver.get());
             Profile = {};
             auto* StepProfile = bMeasure ? &Profile : nullptr;
             if (Capture)
@@ -94,7 +98,8 @@ public:
 
     void Start(const battle::World& World, std::vector<battle::CommandEnvelope>& Pending,
         battle::SimulationOptions Settings, const battle::NavigationService& Paths, bool bMeasureStep,
-        FRegimentCommandCapture* CommandCapture = nullptr, bool bTrackPersonalContribution = false)
+        FRegimentCommandCapture* CommandCapture = nullptr, bool bTrackPersonalContribution = false,
+        std::shared_ptr<battle::command::ExecutionObserver> Observer = {})
     {
         Buffer = World; // Reuse the previous frame's allocations, no shared simulation storage.
         Commands.clear();
@@ -102,6 +107,7 @@ public:
         Options = Settings;
         Navigation = &Paths;
         Capture = CommandCapture;
+        TraceObserver = std::move(Observer);
         bMeasure = bMeasureStep;
         bTrackContribution = bTrackPersonalContribution;
         Phase.store(EPhase::Running);

@@ -1,13 +1,16 @@
 #pragma once
 #include "battle/Simulation.h"
+#include "battle/command/CommandAudit.h"
 #include <filesystem>
 #include <fstream>
+#include <memory>
 
 namespace battle::io {
 struct BattleTraceConfig {
     std::optional<NavigationGridGeometry> grid;
     std::string group_policy;
     bool group_order_commitment{};
+    std::vector<RegimentId> detailed_regiments;
 };
 
 struct BattleTraceOutcome {
@@ -30,16 +33,26 @@ class BattleTraceWriter {
                         std::span<const Order> host_orders = {},
                         std::optional<BattleTraceOutcome> mission_result = std::nullopt);
     Result<bool> Finish(const World &, std::span<const Order> host_orders = {});
+    std::shared_ptr<command::ExecutionObserver> Observer() const;
 
   private:
     struct Sample {
         RegimentId id{};
         Pose pose{};
         size_t waypoint{};
-        uint32_t still_seconds{};
+        std::string_view phase;
+        uint64_t revision{};
+        Tick still_since{}, reported_since{}, passage_progress_tick{}, last_attack_tick{};
+        uint32_t segment{};
+        std::vector<UnitId> passed_units;
+        size_t passed_in_window{};
+        float passage_remaining{};
+        std::string decision;
     };
     std::ofstream ticks_;
     std::vector<Sample> samples_;
+    class Detail;
+    std::shared_ptr<Detail> detail_;
     Tick tick_{}, sample_tick_{};
 };
 

@@ -21,6 +21,7 @@
 #include "battle/FortressSiege.h"
 #include "battle/FortressEquipment.h"
 #include "battle/MagicCircle.h"
+#include "battle/command/CommandAudit.h"
 #include <chrono>
 #include <limits>
 #include <map>
@@ -607,19 +608,33 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     w.commands = std::move(future);
     const UnitId controlled_after_commands = w.controlled;
     AdvanceRegimentStandards(w);
+    using command::ExecutionPhase;
+    using command::ObserveExecutionPhase;
+    ObserveExecutionPhase(w, ExecutionPhase::OfficerOrders, false);
     UpdateOfficerOrders(w);
+    ObserveExecutionPhase(w, ExecutionPhase::OfficerOrders, true);
     AdvancePegasusFlight(w);
     if (!w.scenario.rules.regiment_tactics)
         UpdateMorale(w);
+    ObserveExecutionPhase(w, ExecutionPhase::Command, false);
     auto command = command::UpdateCommand(w, nav, o.group_policy, o.group_order_commitment);
+    ObserveExecutionPhase(w, ExecutionPhase::Command, true);
     if (command.status != command::StubStatus::Ready)
         return {Status::InvalidInput, {}, {{"command.runtime", 0, "command update rejected"}}};
     if (contribution)
         contribution->controlled = controlled_after_commands;
+    ObserveExecutionPhase(w, ExecutionPhase::FortressPlan, false);
     PlanFortressAssault(w, nav);
+    ObserveExecutionPhase(w, ExecutionPhase::FortressPlan, true);
+    ObserveExecutionPhase(w, ExecutionPhase::FieldPosture, false);
     UpdateFieldPosture(w);
+    ObserveExecutionPhase(w, ExecutionPhase::FieldPosture, true);
+    ObserveExecutionPhase(w, ExecutionPhase::Officers, false);
     UpdateOfficers(w, nav);
+    ObserveExecutionPhase(w, ExecutionPhase::Officers, true);
+    ObserveExecutionPhase(w, ExecutionPhase::OfficerOrders, false);
     UpdateOfficerOrders(w);
+    ObserveExecutionPhase(w, ExecutionPhase::OfficerOrders, true);
     if (auto *unit = FindUnit(w, w.controlled); unit && unit->personal_combat != PersonalCombatState{} &&
         !EligibleForPersonalCombat(w, *unit))
         InterruptPersonalCombat(w, *unit);
@@ -653,7 +668,9 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                 (figure.waypoint < figure.route.size() || figure.melee_engaged))))
             figure_moves.push_back({&figure, member, member->pose.position});
     }
+    ObserveExecutionPhase(w, ExecutionPhase::FormationMovement, false);
     AdvanceFormations(w, .05f, contact ? &*contact : nullptr);
+    ObserveExecutionPhase(w, ExecutionPhase::FormationMovement, true);
     for (auto [figure, member, previous] : figure_moves) {
         if (AttachedInfantry(*figure))
             AdvanceInfantryAttachment(w, *figure, .05f, nav, contact ? &*contact : nullptr);
@@ -675,13 +692,17 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                 controlled->pose.position.z = destination.z;
         }
     }
+    ObserveExecutionPhase(w, ExecutionPhase::SiegeEquipment, false);
     AdvanceFortressEquipment(w);
+    ObserveExecutionPhase(w, ExecutionPhase::SiegeEquipment, true);
     std::optional<FinalGroundIndex> final_positions;
     if (contact)
         contact->ApplyShoves(w);
     for (const auto &[id, position_before_movement] : before_fire_walls)
         ConstrainFireWallMovement(w, *FindUnit(w, id), position_before_movement);
+    ObserveExecutionPhase(w, ExecutionPhase::GateWatch, false);
     AdvanceFortressGateWatch(w, contact ? &*contact : nullptr);
+    ObserveExecutionPhase(w, ExecutionPhase::GateWatch, true);
     if (contact) {
         // Fire-wall crossings may have changed the roster.
         if (before_fire_walls.empty() && w.units.size() >= 2048 &&
@@ -720,6 +741,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
             unit.field_gun_deploy_until = 0;
         }
     }
+    ObserveExecutionPhase(w, ExecutionPhase::Combat, false);
     std::vector<BattleEvent> attacks;
     BuildCombatEvents(w, attacks, &w.neighbor_checks, contact ? &*contact : nullptr, moving_siege,
                       field_gun_shot ? &*field_gun_shot : nullptr, profile, final_positions ? &*final_positions : nullptr);
@@ -727,6 +749,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
         PrepareKneelingFire(w, attacks);
     mark(&StepProfile::targeting_ms);
     CommitCombatEvents(w, attacks, contact ? &*contact : nullptr);
+    ObserveExecutionPhase(w, ExecutionPhase::Combat, true, attacks);
     UpdateOfficerOrders(w);
     for (auto &regiment : w.regiments) {
         if (!regiment.fire_directive.target)

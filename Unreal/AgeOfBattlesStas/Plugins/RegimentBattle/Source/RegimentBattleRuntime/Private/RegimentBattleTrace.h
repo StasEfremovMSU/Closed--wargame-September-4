@@ -10,6 +10,7 @@ class FRegimentBattleTrace
 public:
     void Configure(std::optional<battle::NavigationGridGeometry> InGrid, std::string Policy, bool bGroupOrderCommitment);
     void BeforeStep(const battle::World& World);
+    std::shared_ptr<battle::command::ExecutionObserver> Observer() const;
     void AfterStep(const battle::World& World, std::span<const battle::CommandEnvelope> Commands,
         battle::io::BattleTraceOutcome SimulationResult);
     void Finish(const battle::World& World);

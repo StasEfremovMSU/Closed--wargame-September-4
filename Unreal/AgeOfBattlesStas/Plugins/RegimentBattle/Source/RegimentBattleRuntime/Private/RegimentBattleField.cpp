@@ -16230,7 +16230,7 @@ bool ARegimentBattleField::AdvanceBattleSimulation(float DeltaSeconds)
             if (Worker)
             {
                 Worker->Start(Simulation, Session->PendingCommands, Options, *Session->Navigation,
-                    bMeasureStep, Session->CommandCapture.Get(), Contribution != nullptr);
+                    bMeasureStep, Session->CommandCapture.Get(), Contribution != nullptr, Session->Trace.Observer());
                 break;
             }
         }
@@ -16261,14 +16261,19 @@ bool ARegimentBattleField::AdvanceBattleSimulation(float DeltaSeconds)
         bool bStepped;
         if (Worker)
             bStepped = Worker->Commit(Simulation, Contribution);
-        else if (Session->CommandCapture)
-            bStepped = Session->CommandCapture->Step(Simulation, StepCommands, Options, *Session->Navigation,
-                Profile, Contribution);
-        else if (Contribution)
-            bStepped = bool(battle::StepWithPersonalContribution(Simulation, StepCommands, Options, *Session->Navigation,
-                *Contribution, Profile));
         else
-            bStepped = bool(battle::Step(Simulation, StepCommands, Options, *Session->Navigation, Profile));
+        {
+            const auto Observer = Session->Trace.Observer();
+            const battle::command::ScopedExecutionObserver Audit(Observer.get());
+            if (Session->CommandCapture)
+                bStepped = Session->CommandCapture->Step(Simulation, StepCommands, Options, *Session->Navigation,
+                    Profile, Contribution);
+            else if (Contribution)
+                bStepped = bool(battle::StepWithPersonalContribution(Simulation, StepCommands, Options, *Session->Navigation,
+                    *Contribution, Profile));
+            else
+                bStepped = bool(battle::Step(Simulation, StepCommands, Options, *Session->Navigation, Profile));
+        }
         if (bMeasureStep && bStepped)
         {
             Session->Perf->RecordStep(Session->IsPerfOfficerView(),

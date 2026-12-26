@@ -16,6 +16,7 @@
 #include "TerrainSpeed.h"
 #include "battle/Officers.h"
 #include "battle/OfficerPresence.h"
+#include "battle/command/CommandAudit.h"
 #include "battle/command/Services.h"
 #include <array>
 #include <bit>
@@ -3115,6 +3116,9 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             const float fraction = r.retreat_waypoint || has_waypoint
                 ? FormationMotionLimit(w, r, r.pose, next, footprint, can_detour ? &blocker : nullptr,
                                        march_arrival) : 0.f;
+            if (auto *observer = command::CurrentExecutionObserver(); observer && (r.retreat_waypoint || has_waypoint))
+                observer->Sweep(r.id, Distance(r.pose.position, next.position), fraction,
+                                blocker ? blocker->id : RegimentId{});
             if (regiment_tactics && w.scenario.rules.individual_rout && r.panic && has_waypoint &&
                 next != r.pose && fraction < .001f) {
                 r.individual_routing = true;

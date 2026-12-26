@@ -3,6 +3,7 @@
 #include "battle/command/Hierarchy.h"
 #include <array>
 
+namespace battle { struct World; }
 namespace battle::command {
 
 enum class GroupWingMode : uint8_t { Disabled, Shadow, Apply };
@@ -81,5 +82,45 @@ class ScopedCommandAudit {
     CommandAudit *previous_audit;
     GroupWingMode previous_mode;
 };
+
+enum class ExecutionPhase : uint8_t {
+    OfficerOrders, Command, FortressPlan, FieldPosture, Officers, FormationMovement,
+    SiegeEquipment, GateWatch, Combat
+};
+
+class ExecutionObserver {
+  public:
+    virtual ~ExecutionObserver() = default;
+    virtual void Phase(const World &, ExecutionPhase, bool after,
+                       std::span<const BattleEvent> attacks) noexcept = 0;
+    virtual void Sweep(RegimentId, float step_m, float fraction, RegimentId blocker) noexcept = 0;
+};
+
+namespace detail {
+inline thread_local ExecutionObserver *execution_observer = nullptr;
+} // namespace detail
+
+// Scope the observer on the thread doing the work, including worker steps.
+class ScopedExecutionObserver {
+  public:
+    explicit ScopedExecutionObserver(ExecutionObserver *observer) noexcept
+        : previous(detail::execution_observer) {
+        detail::execution_observer = observer;
+    }
+    ~ScopedExecutionObserver() { detail::execution_observer = previous; }
+    ScopedExecutionObserver(const ScopedExecutionObserver &) = delete;
+    ScopedExecutionObserver &operator=(const ScopedExecutionObserver &) = delete;
+
+  private:
+    ExecutionObserver *previous;
+};
+
+inline ExecutionObserver *CurrentExecutionObserver() noexcept { return detail::execution_observer; }
+
+inline void ObserveExecutionPhase(const World &world, ExecutionPhase phase, bool after,
+                                  std::span<const BattleEvent> attacks = {}) noexcept {
+    if (auto *observer = CurrentExecutionObserver())
+        observer->Phase(world, phase, after, attacks);
+}
 
 } // namespace battle::command

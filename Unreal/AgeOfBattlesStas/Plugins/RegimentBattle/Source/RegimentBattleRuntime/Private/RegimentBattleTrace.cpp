@@ -22,8 +22,28 @@ void FRegimentBattleTrace::Configure(std::optional<battle::NavigationGridGeometr
     bool bGroupOrderCommitment)
 {
     bStartPending = FParse::Param(FCommandLine::Get(), TEXT("RegimentTrace"));
-    if (bStartPending)
-        Config = {InGrid, std::move(Policy), bGroupOrderCommitment};
+    if (!bStartPending)
+        return;
+    Config = {InGrid, std::move(Policy), bGroupOrderCommitment};
+    FString Selection;
+    if (FParse::Value(FCommandLine::Get(), TEXT("RegimentTraceRegiments="), Selection, false))
+    {
+        TArray<FString> IDs;
+        Selection.ParseIntoArray(IDs, TEXT(","), true);
+        for (const auto& Token : IDs)
+        {
+            uint64 ID = 0;
+            if (LexTryParseString(ID, *Token) && ID != 0)
+                Config.detailed_regiments.push_back({ID});
+            else
+                UE_LOG(LogRegimentBattleTrace, Warning, TEXT("Invalid regiment trace ID %s"), *Token);
+        }
+    }
+}
+
+std::shared_ptr<battle::command::ExecutionObserver> FRegimentBattleTrace::Observer() const
+{
+    return Writer ? Writer->Observer() : nullptr;
 }
 
 void FRegimentBattleTrace::BeforeStep(const battle::World& World)
