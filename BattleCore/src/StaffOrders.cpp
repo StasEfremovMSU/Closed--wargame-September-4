@@ -176,7 +176,11 @@ bool StaffTaskAddress(const CommandHierarchy &hierarchy, const CommandTask &task
         return false;
     const auto directive = task.staff_directive;
     if (directive == DrawnFront || directive == RegimentFront) {
-        if (task.addressed_regiment || task.supersede_player_orders_through)
+        if (task.supersede_player_orders_through)
+            return false;
+        if (task.addressed_regiment &&
+            (directive != RegimentFront || task.addressed_regiment != recipient->regiment ||
+             task.front_assignments.size() != 1 || !task.front_assignments.front().explicit_address))
             return false;
         const auto slots_owned = [&] {
             return std::ranges::all_of(task.front_assignments, [&](const auto &slot) {
@@ -236,7 +240,7 @@ std::optional<Command> MakeFrontOrder(const World &world, UnitId officer, const 
     auto &task = input.command_task;
     task.issuer = task.recipient = scope->id;
     task.author = scope->commander;
-    task.action = TaskKind::Defend;
+    task.action = order.withdraw ? TaskKind::Withdraw : TaskKind::Defend;
     task.priority = PlayerOrderPriority;
     task.staff_directive = StaffDirective::DrawnFront;
     task.intent.objective_position = order.vertices.front();

@@ -270,7 +270,8 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
     }
     case TaskKind::Withdraw:
     case TaskKind::Rally:
-        if (task.action == TaskKind::Rally || task.staff_directive == StaffDirective::None)
+        if (task.action == TaskKind::Rally ||
+            (task.staff_directive == StaffDirective::None && task.front_assignments.empty()))
             option.destination = c.situation->rally_point;
         if (Distance(c.situation->own.pose.position, option.destination) <= 2) {
             state = FsmState::Complete;

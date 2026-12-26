@@ -65,6 +65,12 @@ struct FrontArrow {
     Vec3 target{};
     bool operator==(const FrontArrow &) const = default;
 };
+struct FrontPlacement {
+    RegimentId regiment{};
+    uint32_t segment{};
+    float fraction{.5f};
+    bool operator==(const FrontPlacement &) const = default;
+};
 struct FrontOrder {
     std::vector<Vec3> vertices;
     FrontSide enemy_side{FrontSide::Left};
@@ -72,6 +78,10 @@ struct FrontOrder {
     bool defend{};
     std::vector<FrontGap> gaps;
     std::vector<FrontArrow> arrows;
+    std::vector<RegimentId> reserve_regiments;
+    std::optional<Vec3> reserve_area;
+    std::vector<FrontPlacement> placements;
+    bool withdraw{};
     bool operator==(const FrontOrder &) const = default;
 };
 struct FrontAssignment {
@@ -80,6 +90,8 @@ struct FrontAssignment {
     Pose post{};
     bool reserve{};
     std::optional<Vec3> advance_goal;
+    RegimentId relieves{};
+    bool explicit_address{};
     bool operator==(const FrontAssignment &) const = default;
 };
 

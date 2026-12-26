@@ -120,7 +120,12 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
             continue;
         const bool panic = status_of(child->id).panic;
         const auto request = RecentSupportRequest(c, child->id, previous_assignment(child->id));
-        if (losses || panic || request)
+        const bool already_supported = c.tactical_command && std::ranges::any_of(c.previous_subordinate_tasks, [&](const auto &old) {
+            return old.action == TaskKind::Support && old.intent.target_command == child->id &&
+                LiveAssignment(c, p.memory.active_task, old.recipient);
+        });
+        if ((losses || panic || request || already_supported) &&
+            (!c.tactical_command || already_supported || ObservedSectorPressure(c, status_of(child->id))))
             support_needs.push_back({child, panic, request});
     }
     std::sort(support_needs.begin(), support_needs.end(), [](const auto &a, const auto &b) {
@@ -271,6 +276,8 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
     float yaw =
         Length(direction) > 0 ? std::atan2(direction.y, direction.x) : c.situation->own.pose.yaw;
     const bool release_reserve = state == FsmState::Supporting && can_release;
+    const NodeId ready_reserve = c.tactical_command && release_reserve ?
+        ReadyReserve(c, support_needs.front().sector->id, p.memory.active_task) : NodeId{};
     const bool searching = search_for_contact && action == TaskKind::MoveToArea;
     const bool meeting_probe = searching && c.meeting_engagement && IsAutomaticAreaAttack(*p.task);
     // Keep the search on the mission axis even when a local detour turns the formation.
@@ -363,7 +370,7 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
             goal = old && old->action == child_action ? old->intent.objective_position
                                                        : child_status.pose.position;
             target_id = {};
-            if (release_reserve) {
+            if (release_reserve && (!c.tactical_command || child->id == ready_reserve)) {
                 const auto committed = old && old->action == TaskKind::Support ?
                     std::ranges::find_if(support_needs, [&](const auto &need) {
                         return need.sector->id == old->intent.target_command &&

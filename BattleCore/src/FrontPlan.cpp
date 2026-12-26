@@ -49,6 +49,7 @@ struct Member {
     FormationFootprint footprint;
     float projection{};
     bool reserve{};
+    const FrontPlacement *placement{};
 };
 
 struct Run {
@@ -102,9 +103,27 @@ bool ValidFrontOrder(const FrontOrder &order) {
         return Finite(point) && std::abs(point.x) <= 100000.f && std::abs(point.y) <= 100000.f &&
             std::abs(point.z) <= 10000.f;
     };
-    if (!std::ranges::all_of(points, point_ok))
+    if (!std::ranges::all_of(points, point_ok) ||
+        (order.reserve_area && !point_ok(*order.reserve_area)) || order.reserve_regiments.size() > MaxFrontRegiments)
+        return false;
+    auto reserve = order.reserve_regiments;
+    std::ranges::sort(reserve);
+    if ((!reserve.empty() && !reserve.front()) || std::ranges::adjacent_find(reserve) != reserve.end())
         return false;
     const auto segments = std::max<size_t>(1, points.size() - 1);
+    if ((order.withdraw && !order.arrows.empty()) || order.placements.size() > MaxFrontRegiments)
+        return false;
+    std::vector<RegimentId> placements;
+    for (const auto &placement : order.placements) {
+        if (!placement.regiment || placement.segment >= segments || !std::isfinite(placement.fraction) ||
+            placement.fraction < 0.f || placement.fraction > 1.f ||
+            std::ranges::binary_search(reserve, placement.regiment))
+            return false;
+        placements.push_back(placement.regiment);
+    }
+    std::ranges::sort(placements);
+    if (std::ranges::adjacent_find(placements) != placements.end())
+        return false;
     std::array<bool, MaxVertices> arrows{};
     for (const auto &arrow : order.arrows) {
         if (arrow.segment >= segments || !point_ok(arrow.target) || arrows[arrow.segment])
@@ -144,16 +163,29 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
     const auto &hierarchy = state.hierarchy;
     std::vector<Member> members;
     float breadth = 0.f;
+    for (const auto id : order.reserve_regiments) {
+        const auto node = std::ranges::find(hierarchy.nodes, id, &CommandNode::regiment);
+        bool reserve = false;
+        if (node == hierarchy.nodes.end() || !Under(hierarchy, *node, scope.id, reserve)) {
+            result.reason = "A designated reserve is outside this command.";
+            return result;
+        }
+    }
     for (const auto &node : hierarchy.nodes) {
         if (node.level != Level::Regiment || !node.commander)
             continue;
         bool reserve = false;
         if (!Under(hierarchy, node, scope.id, reserve))
             continue;
+        reserve |= std::ranges::find(order.reserve_regiments, node.regiment) != order.reserve_regiments.end();
+        const auto placed = std::ranges::find(order.placements, node.regiment, &FrontPlacement::regiment);
+        const auto *placement = placed != order.placements.end() ? &*placed : nullptr;
         const auto *regiment = FindRegiment(world, node.regiment);
         if (!regiment || regiment->units.empty() || regiment->panic ||
-            HasPersonalOrder(*regiment) || regiment->following_officer)
+            (!placement && (HasPersonalOrder(*regiment) || regiment->following_officer)))
             continue;
+        if (placement)
+            reserve = false;
         auto footprint = Footprint(*regiment);
         if (members.size() == MaxFrontRegiments || footprint.width_m <= 0.f || footprint.depth_m <= 0.f) {
             result.reason = "Front exceeds the supported command capacity or formation dimensions.";
@@ -161,10 +193,11 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         }
         if (!reserve)
             breadth += footprint.width_m + FrontClearanceM;
-        members.push_back({regiment, footprint, 0.f, reserve});
+        members.push_back({regiment, footprint, 0.f, reserve, placement});
     }
-    if (members.empty()) {
-        result.reason = "No available subordinate regiments.";
+    const auto explicit_count = std::ranges::count_if(members, [](const auto &member) { return member.placement; });
+    if (members.empty() || size_t(explicit_count) != order.placements.size()) {
+        result.reason = "A designated regiment is unavailable or outside this command.";
         return result;
     }
 
@@ -231,6 +264,11 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
     }
 
     for (auto &member : members) {
+        if (member.placement) {
+            const auto &segment = segments[member.placement->segment];
+            member.projection = segment.start_m + segment.length_m * member.placement->fraction;
+            continue;
+        }
         std::pair<float, float> projection{std::numeric_limits<float>::max(), 0.f};
         for (const auto &segment : segments)
             projection = std::min(projection, Project(segment, member.regiment->pose.position));
@@ -250,27 +288,33 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
     const auto *previous = PreviousFront(state, scope.id);
     float cursor = 0.f;
     std::vector<const Member *> second_line;
-    for (const auto &member : members) {
+    for (auto position = members.begin(); position != members.end(); ++position) {
+        const auto &member = *position;
         if (member.reserve) {
             second_line.push_back(&member);
             continue;
         }
         const float half = member.footprint.width_m * .5f;
         const float spare = std::max(0.f, length - breadth);
-        const float preferred = std::min(member.projection, cursor + half + spare);
+        const auto next_placement = std::find_if(position + 1, members.end(),
+            [](const auto &next) { return next.placement != nullptr; });
+        const float end_before = next_placement == members.end() ? length :
+            next_placement->projection - next_placement->footprint.width_m * .5f - FrontClearanceM;
+        const float preferred = member.placement ? member.projection :
+            std::min(member.projection, cursor + half + spare);
         float best_cost = std::numeric_limits<float>::max(), best_end = 0.f;
         std::optional<FrontAssignment> assignment;
         for (const auto &run : runs) {
-            if (run.reason)
+            if (run.reason || (member.placement && member.placement->segment != run.segment))
                 continue;
             const auto &segment = segments[run.segment];
             const float lo = std::max(run.begin, cursor - segment.start_m) + half;
-            const float hi = run.end - half;
+            const float hi = std::min(run.end, end_before - segment.start_m) - half;
             if (lo > hi)
                 continue;
             auto at = std::clamp(preferred - segment.start_m, lo, hi);
             const FrontAssignment *retain = nullptr;
-            if (previous && size_t(run.segment) + 1 < order.vertices.size() &&
+            if (!member.placement && previous && size_t(run.segment) + 1 < order.vertices.size() &&
                 size_t(run.segment) + 1 < previous->front->vertices.size() &&
                 order.enemy_side == previous->front->enemy_side &&
                 order.vertices[run.segment] == previous->front->vertices[run.segment] &&
@@ -293,10 +337,13 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
                 if (!fits(member, post))
                     return;
                 const float along = segment.start_m + distance;
+                if (member.placement && std::abs(along - preferred) > order.tolerance_m)
+                    return;
                 const float cost = retain ? -1.f : std::abs(along - preferred) + offset;
                 if (cost >= best_cost)
                     return;
-                assignment = FrontAssignment{member.regiment->id, run.segment, post, false, {}};
+                assignment = FrontAssignment{member.regiment->id, run.segment, post, false, {}, {},
+                                             member.placement != nullptr};
                 if (const auto arrow = std::ranges::find(order.arrows, run.segment, &FrontArrow::segment);
                     !order.defend && arrow != order.arrows.end()) {
                     const auto goal = arrow->target + (segment.At(distance) -
@@ -313,6 +360,10 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
                     try_post(candidate, offset);
         }
         if (!assignment) {
+            if (member.placement) {
+                result.reason = "The designated regiment cannot fit on its requested interval.";
+                return result;
+            }
             second_line.push_back(&member);
             continue;
         }
@@ -331,8 +382,10 @@ FrontPlan BuildFrontPlan(const World &world, const CommandNode &scope, const Fro
         const auto point = segment->At(std::clamp(member->projection - segment->start_m, 0.f, segment->length_m));
         const float spacing = std::max(3.f, member->footprint.depth_m) + 3.f;
         Pose post = member->regiment->pose;
-        for (float echelon : {1.f, 2.f, 3.f}) {
-            const Pose rear{point - Forward(segment->yaw) * (echelon * spacing), segment->yaw};
+        for (float echelon : {0.f, 1.f, 2.f, 3.f}) {
+            const float depth = order.reserve_area ? echelon : echelon + 1.f;
+            const auto center = order.reserve_area.value_or(point);
+            const Pose rear{center - Forward(segment->yaw) * (depth * spacing), segment->yaw};
             if (fits(*member, rear)) {
                 post = rear;
                 break;
@@ -414,7 +467,8 @@ void ShapeAutonomousFront(const World &world, const BrainContext &context, Decis
     }
 }
 
-std::optional<DecisionProposal> ThinkFront(const World &world, const BrainContext &context) {
+std::optional<DecisionProposal> ThinkFront(const World &world, const NavigationService &navigation,
+                                           const BrainContext &context) {
     if (!world.scenario.rules.tactical_command || context.node->level == Level::Regiment ||
         std::ranges::none_of(context.orders, [](const auto &task) { return !task.front_assignments.empty(); }))
         return {};
@@ -428,7 +482,8 @@ std::optional<DecisionProposal> ThinkFront(const World &world, const BrainContex
     TacticalOption option;
     option.action = task.action;
     option.destination = task.intent.objective_position;
-    const auto &slots = task.front_assignments;
+    const auto relief = ReinforceFront(world, navigation, context, task);
+    const auto &slots = relief.assignments;
     const auto at_post = [&](const FrontAssignment &slot) {
         const auto *regiment = FindRegiment(world, slot.regiment);
         return regiment && !regiment->panic &&
@@ -437,10 +492,26 @@ std::optional<DecisionProposal> ThinkFront(const World &world, const BrainContex
     const bool formed = std::ranges::all_of(slots, [&](const auto &slot) {
         return slot.reserve || at_post(slot);
     });
-    auto result = Finish(context, p, formed ? FsmState::Holding : FsmState::Deploying,
+    const bool supporting = std::ranges::any_of(slots, [&](const auto &slot) {
+        return slot.relieves && !at_post(slot);
+    });
+    auto result = Finish(context, p, supporting ? FsmState::Supporting :
+                         formed ? FsmState::Holding : FsmState::Deploying,
                          TaskStatus::Active, option,
+                         supporting ? "Reserve dispatched to cover observed pressure on the line." :
                          formed ? "Regiments hold their assigned frontage." :
                                   "Regiments deploy to their assigned frontage.");
+    if (relief.unfilled && context.node->parent) {
+        SituationReport report;
+        report.kind = ReportKind::NeedSupport;
+        report.sender = context.node->id;
+        report.recipient = context.node->parent;
+        report.about_task = task.id;
+        report.observed_tick = report.created_tick = context.tick;
+        report.situation = *context.situation;
+        report.explanation = "Observed pressure needs a reserve with a clear approach.";
+        result.reports.push_back(std::move(report));
+    }
     for (const auto &child : context.subordinates) {
         std::vector<FrontAssignment> assigned;
         for (const auto &slot : slots) {
@@ -459,8 +530,13 @@ std::optional<DecisionProposal> ThinkFront(const World &world, const BrainContex
         next.priority = task.priority;
         next.authority = {};
         next.intent.objective_radius_m = task.intent.objective_radius_m;
-        if (task.player_revision)
+        if (first.relieves)
+            next.intent.purpose = "Reserve reinforces the committed seam.";
+        if (task.player_revision) {
             next.staff_directive = leaf ? StaffDirective::RegimentFront : StaffDirective::DrawnFront;
+            if (leaf && first.explicit_address)
+                next.addressed_regiment = first.regiment;
+        }
         if (leaf && first.advance_goal) {
             const auto old = LiveAssignment(context, task.id, child.id);
             const bool underway = old && old->intent.objective_position == *first.advance_goal;

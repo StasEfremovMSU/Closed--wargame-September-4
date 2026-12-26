@@ -197,3 +197,75 @@ TEST_CASE("front_plan.arrow_advances_after_deployment_under_the_same_revision") 
         CHECK(Distance(own->pose.position, *slot.advance_goal) < 3.2f);
     }
 }
+
+TEST_CASE("front_plan.explicit_placement_delivers_a_coordinated_fallback") {
+    auto made = CreateWorld(FrontScenario(), 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    const FlatNavigationService nav;
+    uint64_t sequence = 0;
+    bool from_personal_order = false;
+    SUBCASE("a regiment without a personal order") {}
+    SUBCASE("a regiment with an earlier personal hold") { from_personal_order = true; }
+    if (from_personal_order) {
+        FrontStep(world, nav, ++sequence, Command{.kind=CommandKind::AcquireControl, .unit={4}});
+        Command hold{.kind=CommandKind::IssueOrder, .unit={4}};
+        hold.order = {.id={50}, .issuer={4}, .recipient={1}, .type=OrderType::HoldLine,
+                      .priority=PlayerOrderPriority, .point=FindRegiment(world, {1})->pose.position};
+        FrontStep(world, nav, ++sequence, hold);
+        REQUIRE(HasPersonalOrder(*FindRegiment(world, {1})));
+    }
+    FrontStep(world, nav, ++sequence, Command{.kind=CommandKind::AcquireControl, .unit={2}});
+    c::FrontOrder order;
+    order.vertices = {{-32,-14,0}, {-32,0,0}, {-32,14,0}};
+    order.enemy_side = c::FrontSide::Right;
+    order.withdraw = true;
+    if (from_personal_order) {
+        const auto automatic = c::PreviewFrontOrder(world, {2}, order);
+        CHECK(std::ranges::find(automatic.assignments, RegimentId{1}, &c::FrontAssignment::regiment) ==
+              automatic.assignments.end());
+    }
+    order.placements.push_back({{1}, 1, .6f});
+    const auto draft = c::PreviewFrontOrder(world, {2}, order);
+    INFO(draft.reason);
+    REQUIRE(draft.accepted);
+    const auto chosen = std::ranges::find(draft.assignments, RegimentId{1}, &c::FrontAssignment::regiment);
+    REQUIRE(chosen != draft.assignments.end());
+    CHECK(chosen->segment == 1);
+    CHECK(chosen->post.position.y == doctest::Approx(8.4f));
+    auto invalid = order;
+    invalid.placements.front().regiment = {2};
+    CHECK_FALSE(c::MakeFrontOrder(world, {2}, invalid));
+    const auto packet = c::MakeFrontOrder(world, {2}, order);
+    REQUIRE(packet);
+    FrontStep(world, nav, ++sequence, *packet);
+    bool falling_back = false;
+    for (unsigned i = 0; i < 180; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        const auto *own = FindRegiment(world, {1});
+        if (own->order && own->order->type == OrderType::FallBack) {
+            falling_back = true;
+            CHECK(own->order->point == chosen->post.position);
+        }
+    }
+    CHECK(falling_back);
+}
+
+TEST_CASE("front_plan.reserves_can_wait_at_an_authored_area") {
+    auto made = CreateWorld(FrontScenario(), 52);
+    REQUIRE(made);
+    auto &world = made.value;
+    FrontStep(world, FlatNavigationService{}, 1, Command{.kind=CommandKind::AcquireControl, .unit={2}});
+    c::FrontOrder order;
+    order.vertices = {{-12,-11,0}, {-12,11,0}};
+    order.enemy_side = c::FrontSide::Right;
+    order.reserve_area = Vec3{-20,8,0};
+    order.reserve_regiments = {{3}};
+    const auto draft = c::PreviewFrontOrder(world, {2}, order);
+    REQUIRE(draft.accepted);
+    REQUIRE(draft.assignments.size() == 2);
+    CHECK(draft.assignments[1].reserve);
+    CHECK(draft.assignments[1].post.position == *order.reserve_area);
+    order.reserve_regiments.push_back({2});
+    CHECK_FALSE(c::MakeFrontOrder(world, {2}, order));
+}

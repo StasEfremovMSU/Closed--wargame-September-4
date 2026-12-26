@@ -1841,7 +1841,8 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task, std::optional<Issu
         } else {
             task.player_revision = input_revision;
             if (task.front) {
-                if (!input_revision || !task.front_assignments.empty() || task.action != TaskKind::Defend ||
+                const auto action = task.front->withdraw ? TaskKind::Withdraw : TaskKind::Defend;
+                if (!input_revision || !task.front_assignments.empty() || task.action != action ||
                     task.intent.target_command || task.intent.target_regiment)
                     return {StubStatus::InvalidInput, std::nullopt, "Invalid player front order."};
                 auto front = detail::BuildFrontPlan(world, *scope, *task.front);
@@ -2348,6 +2349,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         context.reports = runtime->reports;
         context.children_status = child_statuses;
         context.previous_subordinate_tasks = runtime->sent_tasks;
+        context.tactical_command = world.scenario.rules.tactical_command;
         if (const auto *parent = FindNode(state.hierarchy, node.parent))
             context.parent_level = parent->level;
 
@@ -2363,7 +2365,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             ? &*world.scenario.field_bounds : nullptr;
         StubResult<DecisionProposal> decision;
         std::vector<FieldCommitment> provisional_flanks;
-        if (auto front = detail::ThinkFront(world, context))
+        if (auto front = detail::ThinkFront(world, navigation, context))
             decision = {StubStatus::Ready, std::move(front), "Assigned front sector."};
         else switch (node.level) {
         case Level::Army: {
@@ -2580,7 +2582,6 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             break;
         }
         case Level::Regiment:
-            context.tactical_command = tactical_leaf;
             if (auto *regiment = FindRegiment(world, node.regiment)) {
                 context.current_formation = regiment->formation;
                 context.in_melee_with = [&, regiment](RegimentId enemy) {

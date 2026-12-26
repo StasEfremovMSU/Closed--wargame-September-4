@@ -151,8 +151,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(AuthorityLimits, initiative, may
                                                 pursuit_limit_m, acceptable_loss_fraction)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontGap, segment, begin, end)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontArrow, segment, target)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontOrder, vertices, enemy_side, tolerance_m, defend, gaps, arrows)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontAssignment, regiment, segment, post, reserve, advance_goal)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontPlacement, regiment, segment, fraction)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontOrder, vertices, enemy_side, tolerance_m, defend, gaps, arrows,
+                                                reserve_regiments, reserve_area, placements, withdraw)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(FrontAssignment, regiment, segment, post, reserve, advance_goal,
+                                                relieves, explicit_address)
 inline void to_json(nlohmann::json &j, const IssueRevision &r) {
     j = {{"tick", r.tick}, {"sequence", r.sequence}};
 }

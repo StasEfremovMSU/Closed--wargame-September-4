@@ -191,6 +191,21 @@ struct Hash {
             for (const auto &gap : v.front->gaps) {
                 n(gap.segment); f(gap.begin); f(gap.end);
             }
+            if (!v.front->reserve_regiments.empty() || v.front->reserve_area) {
+                text("front reserve");
+                n(v.front->reserve_regiments.size());
+                for (auto regiment : v.front->reserve_regiments)
+                    id(regiment);
+                optional(v.front->reserve_area, [&](auto point) { vec(point); });
+            }
+            if (!v.front->placements.empty() || v.front->withdraw) {
+                text("authored front posts");
+                n(v.front->withdraw);
+                n(v.front->placements.size());
+                for (const auto &placement : v.front->placements) {
+                    id(placement.regiment); n(placement.segment); f(placement.fraction);
+                }
+            }
             n(v.front->arrows.size());
             for (const auto &arrow : v.front->arrows) {
                 n(arrow.segment); vec(arrow.target);
@@ -202,6 +217,12 @@ struct Hash {
             for (const auto &slot : v.front_assignments) {
                 id(slot.regiment); n(slot.segment); pose(slot.post); n(slot.reserve);
                 optional(slot.advance_goal, [&](auto goal) { vec(goal); });
+                if (slot.explicit_address)
+                    text("front post explicitly addressed");
+                if (slot.relieves) {
+                    text("relieved regiment");
+                    id(slot.relieves);
+                }
             }
         }
     }

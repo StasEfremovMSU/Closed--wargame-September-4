@@ -64,7 +64,8 @@ bool ValidTask(const CommandTask &t) {
     std::set<RegimentId> slots;
     for (const auto &slot : t.front_assignments)
         if (!slot.regiment || !slots.insert(slot.regiment).second || slot.segment >= 15 ||
-            !Finite(slot.post) || (slot.advance_goal && !Finite(*slot.advance_goal)))
+            !Finite(slot.post) || (slot.advance_goal && !Finite(*slot.advance_goal)) ||
+            (slot.relieves && (slot.reserve || slot.relieves == slot.regiment || t.front)))
             return false;
     if (t.authority.pursuit_limit_m &&
         (!std::isfinite(*t.authority.pursuit_limit_m) || *t.authority.pursuit_limit_m < 0))
@@ -187,6 +188,43 @@ std::optional<Tick> RecentSupportRequest(const BrainContext &c, NodeId child,
             (!latest || report.observed_tick > *latest))
             latest = report.observed_tick;
     return latest;
+}
+
+bool ObservedSectorPressure(const BrainContext &c, const ChildStatus &sector) {
+    return sector.melee_engaged || std::ranges::any_of(c.situation->contacts, [&](const auto &contact) {
+        return KnownEnemy(c, contact) && contact.source != ObservationSource::Memory &&
+            contact.confidence >= .35f && c.tick - contact.observed_tick <= 60 &&
+            Distance(sector.formation_center.value_or(sector.pose.position), contact.estimated_pose.position) <= 18.f;
+    });
+}
+
+NodeId ReadyReserve(const BrainContext &c, NodeId supported, TaskId parent,
+                    std::span<const NodeId> unavailable) {
+    const auto target = std::ranges::find(c.children_status, supported, &ChildStatus::node);
+    if (target == c.children_status.end())
+        return {};
+    NodeId result;
+    std::tuple<bool, float, NodeId> best{true, std::numeric_limits<float>::max(), {}};
+    for (const auto &child : c.subordinates) {
+        if (child.sector_role != SectorRole::Reserve ||
+            std::ranges::find(unavailable, child.id) != unavailable.end())
+            continue;
+        const auto status = std::ranges::find(c.children_status, child.id, &ChildStatus::node);
+        if (status == c.children_status.end() || !status->living || status->panic ||
+            status->field_battery || status->melee_engaged)
+            continue;
+        const auto *old = LiveAssignment(c, parent, child.id);
+        const bool committed = old && old->intent.target_command == supported &&
+            (old->action == TaskKind::Support || old->action == TaskKind::Defend);
+        const auto score = std::tuple(!committed,
+            Distance(status->formation_center.value_or(status->pose.position),
+                     target->formation_center.value_or(target->pose.position)), child.id);
+        if (score < best) {
+            best = score;
+            result = child.id;
+        }
+    }
+    return result;
 }
 
 bool KnownEnemy(const BrainContext &c, const KnownContact &contact) {

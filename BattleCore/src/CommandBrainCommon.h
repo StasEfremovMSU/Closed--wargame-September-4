@@ -23,6 +23,9 @@ const CommandTask *LiveAssignment(const BrainContext &, TaskId parent, NodeId ch
 std::optional<Tick> RecentSupportRequest(const BrainContext &, NodeId child,
                                          const CommandTask *assignment);
 bool KnownEnemy(const BrainContext &, const KnownContact &);
+bool ObservedSectorPressure(const BrainContext &, const ChildStatus &);
+NodeId ReadyReserve(const BrainContext &, NodeId supported, TaskId parent,
+                    std::span<const NodeId> unavailable = {});
 using DefenseStationCheck = std::function<bool(NodeId, Vec3)>;
 using StationFootprint = std::function<FormationFootprint(NodeId)>;
 bool StationInBounds(const TerrainFieldBounds &, Pose, FormationFootprint);

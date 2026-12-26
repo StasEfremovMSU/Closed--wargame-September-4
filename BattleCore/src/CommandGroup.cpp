@@ -217,6 +217,18 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
         c.situation->own.initial && c.situation->own.living * 4 <= c.situation->own.initial * 3;
     for (const auto *child : children)
         release = release || status_of(child->id).panic;
+    const CommandNode *gap = nullptr;
+    if (c.tactical_command && release &&
+        (!p.task || p.task->priority < PlayerOrderPriority || p.task->authority.initiative != InitiativePolicy::AwaitOrders))
+        for (auto *child : children)
+            if (child->sector_role != SectorRole::Reserve && status_of(child->id).panic &&
+                ObservedSectorPressure(c, status_of(child->id))) {
+                gap = child;
+                break;
+            }
+    const NodeId ready_reserve = gap ? ReadyReserve(c, gap->id, p.memory.active_task, player_regiments) : NodeId{};
+    if (c.tactical_command)
+        release = bool(ready_reserve);
     bool attack =
         action == TaskKind::Attack || action == TaskKind::Exploit || action == TaskKind::Flank;
     const bool army_attack = p.task && action == TaskKind::Attack && p.task->intent.target_regiment &&
@@ -566,7 +578,16 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
             kind = TaskKind::HoldArea;
             goal = s.pose.position;
             child_target = {};
-        } else if (reserve && !release) {
+        } else if (reserve && c.tactical_command && ready_reserve == child->id) {
+            kind = TaskKind::Defend;
+            const auto *original = previous_assignment(gap->id);
+            goal = previous && previous->intent.target_command == gap->id ? previous->intent.objective_position :
+                original ? original->intent.objective_position : status_of(gap->id).pose.position;
+            supported = gap->id;
+            child_target = {};
+        } else if (reserve && (!release || c.tactical_command) &&
+                   !(c.tactical_command && child == lead && action == TaskKind::Support && p.task &&
+                     p.task->intent.target_command)) {
             kind = TaskKind::Reserve;
             goal = previous && previous->action == kind ? previous->intent.objective_position
                                                          : s.pose.position;

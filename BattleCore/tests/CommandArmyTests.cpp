@@ -1078,3 +1078,26 @@ TEST_CASE("army_fsm.tactical_field_holds_the_wing_when_every_approach_overextend
     CHECK(wing->action == c::TaskKind::HoldArea);
     CHECK(wing->intent.objective_position == scenario.regiments[2].pose.position);
 }
+
+TEST_CASE("army_fsm.tactical_support_releases_one_reserve_to_observed_pressure") {
+    test::UpperBrainFixture f(c::Level::Army);
+    f.tasks[0].action = c::TaskKind::Defend;
+    f.tasks[0].intent.target_regiment = {};
+    f.tasks[0].intent.objective_position = {2,0,0};
+    f.children[1].sector_role = c::SectorRole::Reserve;
+    f.statuses[0].panic = true;
+    f.situation.contacts[0].estimated_pose.position = {8,0,0};
+    auto context = f.Context();
+    context.tactical_command = true;
+    auto proposal = c::ArmyBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    const auto &assignments = proposal.value->subordinate_tasks;
+    CHECK(std::ranges::count(assignments, c::TaskKind::Support, &c::CommandTask::action) == 1);
+    CHECK(std::ranges::count(assignments, c::TaskKind::Reserve, &c::CommandTask::action) == 1);
+    f.situation.contacts.clear();
+    context = f.Context(1);
+    context.tactical_command = true;
+    proposal = c::ArmyBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    CHECK(std::ranges::count(proposal.value->subordinate_tasks, c::TaskKind::Support, &c::CommandTask::action) == 0);
+}

@@ -32,7 +32,12 @@ StubResult<DecisionProposal> PartBrain::Think(const BrainContext &c) const {
         const auto request = RecentSupportRequest(c, child->id,
             LiveAssignment(c, p.memory.active_task, child->id));
         const bool panic = status_of(child->id).panic;
-        if (!losses && !panic && !request)
+        const bool already_supported = c.tactical_command && std::ranges::any_of(c.previous_subordinate_tasks, [&](const auto &old) {
+            return old.action == TaskKind::Support && old.intent.target_command == child->id &&
+                LiveAssignment(c, p.memory.active_task, old.recipient);
+        });
+        if ((!losses && !panic && !request && !already_supported) ||
+            (c.tactical_command && !already_supported && !ObservedSectorPressure(c, status_of(child->id))))
             continue;
         const auto need = std::tuple(panic, bool(request), request.value_or(0));
         if (!supported || need > urgency) {
@@ -44,6 +49,8 @@ StubResult<DecisionProposal> PartBrain::Think(const BrainContext &c) const {
     const bool release = threatened && action != TaskKind::Reserve &&
         (!p.task || p.task->priority < PlayerOrderPriority ||
          p.task->authority.initiative != InitiativePolicy::AwaitOrders);
+    const NodeId ready_reserve = c.tactical_command && release ?
+        ReadyReserve(c, supported->id, p.memory.active_task) : NodeId{};
     bool attack =
         action == TaskKind::Attack || action == TaskKind::Exploit || action == TaskKind::Flank;
     const auto *target = attack ? AttackContact(c, p) : nullptr;
@@ -116,7 +123,8 @@ StubResult<DecisionProposal> PartBrain::Think(const BrainContext &c) const {
             kind = TaskKind::Withdraw;
             goal = c.situation->rally_point;
             target_id = {};
-        } else if (child->sector_role == SectorRole::Reserve && !release) {
+        } else if (child->sector_role == SectorRole::Reserve &&
+                   (!release || (c.tactical_command && child->id != ready_reserve))) {
             kind = TaskKind::Reserve;
             goal = old && old->action == TaskKind::Reserve ?
                 old->intent.objective_position : s.pose.position;
