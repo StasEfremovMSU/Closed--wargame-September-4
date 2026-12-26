@@ -50,7 +50,7 @@ private:
         MagePossess, MageCast, MageReview,
         DragonPossess, DragonClimb, DragonFly, DragonAttack, DragonReview,
         HeroPresence, HeroOrder, HeroHold, HeroReview,
-        ChargeAim, ChargeRun, ChargeWithdraw, ChargeReview
+        ChargeAim, ChargeRun, ChargeWithdraw, ChargeReview, TacticalOrder, TacticalResult
     };
 
     void Advance(EStep Next, const battle::World& World);
@@ -61,6 +61,7 @@ private:
     void UpdateCavalry(battle::World& World);
     void UpdateArtillery(battle::World& World, battle::UnitId Station, std::span<const battle::CommandEnvelope> Commands);
     void UpdateCommand(battle::World& World, bool bOfficerCommandsOpen);
+    void UpdateTactical(battle::World& World);
     void UpdateMage(battle::World& World);
     void UpdateDragon(battle::World& World);
     void UpdateHeroism(battle::World& World, bool bOfficerCommandsOpen);
@@ -81,5 +82,6 @@ private:
     bool bRearAttackOrdered = false;
     bool bFollowing = false;
     bool bChargeTurning = false;
+    uint32 TrainingPassage = 0;
     FText Result;
 };

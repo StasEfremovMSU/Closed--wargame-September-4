@@ -10,6 +10,9 @@
 #include "RegimentBattleField.h"
 #include "RegimentCommandStyle.h"
 #include "RegimentStaffOrders.h"
+#include "RegimentTacticalOrders.h"
+#include "RegimentTacticalPresentation.h"
+#include "RegimentUiText.h"
 #include "RegimentDirectPossession.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentBattlePlayback.h"
@@ -689,6 +692,8 @@ bool IsOfficerOrderEnabled(TWeakObjectPtr<ARegimentBattleField> Field, ERegiment
     if (Order == ERegimentPlayerOrder::StrikeSiegeGate)
         return State.bCanStrikeGate;
     using O = ERegimentPlayerOrder;
+    if (RegimentTacticalOrders::IsTacticalOrder(Order))
+        return Field.IsValid() && Field->IsOfficerOrderVisible(Order);
     if (Order == O::GeneralReinforce)
         return State.bCanReinforceSector;
     if (Order == O::NextArmyGroup)
@@ -709,7 +714,16 @@ bool IsOfficerOrderEnabled(TWeakObjectPtr<ARegimentBattleField> Field, ERegiment
 TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field, ERegimentPlayerOrder Order,
     const FText& Key, const FText& Label, const FText& Help)
 {
-    const bool bPrimary = Order == ERegimentPlayerOrder::GeneralMainAttack;
+    using O = ERegimentPlayerOrder;
+    const bool bPrimary = Order == O::GeneralMainAttack;
+    const auto Shortcut = [Field, Key, Order]
+    {
+        if (Field.IsValid() && Field->UsesTacticalCommand() &&
+            (Order == O::Maneuver || Order == O::Hold || Order == O::MeleeAssault ||
+                Order == O::Withdraw || Order == O::Follow || Order == O::FollowRearRank))
+            return FText::GetEmpty();
+        return Key;
+    };
     return SNew(SBox).MinDesiredHeight_Lambda([Field, bPrimary]
     {
         return FOptionalSize(OfficerState(Field).CommandTier == 3 ? 26.f : bPrimary ? 38.f : 33.f);
@@ -795,12 +809,12 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                 [
                     SNew(SBorder)
                     .BorderImage(&KeyBackground)
-                    .Visibility(Key.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible)
+                    .Visibility_Lambda([Shortcut] { return Shortcut().IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible; })
                     .HAlign(HAlign_Center)
                     .Padding(FMargin(5, 2))
                     [
                         SNew(STextBlock)
-                        .Text(Key)
+                        .Text_Lambda(Shortcut)
                         .ColorAndOpacity(Brass)
                         .Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
                     ]
@@ -1161,6 +1175,93 @@ TSharedRef<SWidget> MakeOfficerOrderFeedback(TWeakObjectPtr<ARegimentBattleField
         ];
 }
 
+FText TacticalCommandStatus(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    using namespace RegimentTacticalPresentation;
+    const auto* World = Field.IsValid() ? Field->GetTacticalWorld() : nullptr;
+    if (!World || !World->command_state)
+        return FText::GetEmpty();
+    const auto Scope = ControlledNode(*World);
+    const auto& Nodes = World->command_state->hierarchy.nodes;
+    const auto Node = std::ranges::find(Nodes, Scope, &battle::command::CommandNode::id);
+    if (Node == Nodes.end())
+        return FText::GetEmpty();
+    if (Node->regiment)
+        return Describe(*World, Scope);
+
+    TArray<FText> Lines;
+    for (const auto& Child : Nodes)
+        if (Child.parent == Scope && Child.team == 0)
+        {
+            const auto Status = Describe(*World, Child.id);
+            if (!Status.IsEmpty())
+                Lines.Add(FText::Format(LOCTEXT("TacticalRecipientStatus", "{0} · {1}"),
+                    FText::FromString(UTF8_TO_TCHAR(Child.name.c_str())), Status));
+        }
+    return FText::Join(FText::FromString(TEXT("\n")), Lines);
+}
+
+TSharedRef<SWidget> MakeTacticalCommandStatus(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    return SNew(STextBlock)
+        .Visibility_Lambda([Field] { return TacticalCommandStatus(Field).IsEmpty()
+            ? EVisibility::Collapsed : EVisibility::HitTestInvisible; })
+        .Text_Lambda([Field] { return TacticalCommandStatus(Field); })
+        .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+        .AutoWrapText(true);
+}
+
+TSharedRef<SWidget> MakeTacticalDraftActions(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    using RegimentUiText::ForLanguage;
+    const auto Bar = SNew(SHorizontalBox).Visibility_Lambda([Field]
+    {
+        return Field.IsValid() && Field->HasTacticalDraft()
+            ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+    });
+    const auto Add = [&](const FText& Label, void (ARegimentBattleField::*Action)(), bool bStaff = false)
+    {
+        Bar->AddSlot().AutoWidth().Padding(2, 0)
+        [
+            SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false).ContentPadding(FMargin(8, 4))
+            .Visibility_Lambda([Field, bStaff]
+            { return !bStaff || OfficerState(Field).CommandTier >= 2 ? EVisibility::Visible : EVisibility::Collapsed; })
+            .OnClicked_Lambda([Field, Action]
+            {
+                if (auto* Battle = Field.Get())
+                    (Battle->*Action)();
+                return FReply::Handled();
+            })
+            [SNew(STextBlock).Text(Label).ColorAndOpacity(Ink)]
+        ];
+    };
+    Add(ForLanguage(LOCTEXT("TacticalConfirm", "Enter · Подтвердить"), LOCTEXT("TacticalConfirmEn", "Enter · Confirm")),
+        &ARegimentBattleField::ConfirmTacticalDraft);
+    Add(ForLanguage(LOCTEXT("TacticalCancel", "Esc · Отмена"), LOCTEXT("TacticalCancelEn", "Esc · Cancel")),
+        &ARegimentBattleField::CancelTacticalDraft);
+    Add(ForLanguage(LOCTEXT("TacticalFacing", "Развернуть фронт"), LOCTEXT("TacticalFacingEn", "Flip front")),
+        &ARegimentBattleField::FlipTacticalFront, true);
+    for (const bool bReserve : {false, true})
+        Bar->AddSlot().AutoWidth().Padding(2, 0)
+        [
+            SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false).ContentPadding(FMargin(8, 4))
+            .Visibility_Lambda([Field] { return OfficerState(Field).CommandTier >= 2
+                ? EVisibility::Visible : EVisibility::Collapsed; })
+            .OnClicked_Lambda([Field, bReserve]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->SetTacticalReserveMode(bReserve);
+                return FReply::Handled();
+            })
+            [
+                SNew(STextBlock).ColorAndOpacity(Ink).Text(bReserve
+                    ? ForLanguage(LOCTEXT("TacticalReserveMode", "Резерв"), LOCTEXT("TacticalReserveModeEn", "Reserve"))
+                    : ForLanguage(LOCTEXT("TacticalLineMode", "Рубеж"), LOCTEXT("TacticalLineModeEn", "Line")))
+            ]
+        ];
+    return Bar;
+}
+
 TSharedRef<SWidget> MakeStaffOrderReceipt(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     return SNew(STextBlock)
@@ -1434,6 +1535,52 @@ TSharedRef<SWidget> MakeOfficerPages(TWeakObjectPtr<ARegimentBattleField> Field,
 TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field, bool bArmy)
 {
     using O = ERegimentPlayerOrder;
+    using RegimentUiText::ForLanguage;
+    const auto MakeTacticalOrders = [Field, bArmy](int32 Tier)
+    {
+        auto Tactical = SNew(SVerticalBox).Visibility_Lambda([Field, bArmy, Tier]
+        {
+            return Field.IsValid() && (bArmy ? OfficerState(Field).CommandTier == 3 : OfficerState(Field).CommandTier == Tier) &&
+                Field->IsOfficerOrderVisible(O::TacticalPlan)
+                ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+        });
+        const auto Add = [Field, Tactical](O Order, const FText& Key, const FText& Label, const FText& Help)
+        {
+            Tactical->AddSlot().AutoHeight().Padding(0, 0, 0, 3)[MakeOfficerOrder(Field, Order, Key, Label, Help)];
+        };
+        const auto TacticalPlanLabel = bArmy
+            ? ForLanguage(LOCTEXT("TacticalArmyPlan", "Начертить фронт армии"), LOCTEXT("TacticalArmyPlanEn", "Draw an army front"))
+            : Tier == 2 ? ForLanguage(LOCTEXT("TacticalGroupPlan", "Расставить полки"), LOCTEXT("TacticalGroupPlanEn", "Place regiments"))
+            : ForLanguage(LOCTEXT("TacticalLocalPlan", "Проложить путь и развернуться"), LOCTEXT("TacticalLocalPlanEn", "Plot route and deploy"));
+        Add(O::TacticalPlan, FText::FromString(TEXT("M")), TacticalPlanLabel,
+            ForLanguage(LOCTEXT("TacticalPlanHelp", "Выберите рубеж и подтвердите приказ."),
+                LOCTEXT("TacticalPlanHelpEn", "Choose a line on the map and confirm the order.")));
+        Add(O::TacticalHold, FText::FromString(TEXT("3")),
+            ForLanguage(LOCTEXT("TacticalHold", "Удерживать"), LOCTEXT("TacticalHoldEn", "Hold")),
+            ForLanguage(LOCTEXT("TacticalHoldHelp", "Занять и удерживать рубеж."),
+                LOCTEXT("TacticalHoldHelpEn", "Take and hold the line.")));
+        const auto TacticalAttackLabel = bArmy
+            ? ForLanguage(LOCTEXT("TacticalArmyAttack", "Нанести главный удар"), LOCTEXT("TacticalArmyAttackEn", "Plan the main attack"))
+            : Tier == 2 ? ForLanguage(LOCTEXT("TacticalGroupAttack", "Назначить удар и поддержку"), LOCTEXT("TacticalGroupAttackEn", "Assign attack and support"))
+            : ForLanguage(LOCTEXT("TacticalAttack", "Атаковать"), LOCTEXT("TacticalAttackEn", "Attack"));
+        Add(O::TacticalAttack, FText::FromString(TEXT("4")), TacticalAttackLabel,
+            ForLanguage(LOCTEXT("TacticalAttackHelp", "Задайте направление или цель атаки."),
+                LOCTEXT("TacticalAttackHelpEn", "Set an attack direction or choose a target.")));
+        Add(O::TacticalWithdraw, FText::FromString(TEXT("5")),
+            ForLanguage(LOCTEXT("TacticalWithdraw", "Отойти"), LOCTEXT("TacticalWithdrawEn", "Withdraw")),
+            ForLanguage(LOCTEXT("TacticalWithdrawHelp", "Выберите рубеж отхода."),
+                LOCTEXT("TacticalWithdrawHelpEn", "Choose a line to fall back to.")));
+        Add(O::TacticalLeadFront, FText::FromString(TEXT("F")),
+            ForLanguage(LOCTEXT("TacticalLeadFront", "Вести из первой шеренги"), LOCTEXT("TacticalLeadFrontEn", "Lead from the front")),
+            ForLanguage(LOCTEXT("TacticalLeadFrontHelp", "Возглавьте первую шеренгу."),
+                LOCTEXT("TacticalLeadFrontHelpEn", "Take command at the front rank.")));
+        Add(O::TacticalLeadRear, FText::FromString(TEXT("Shift+F")),
+            ForLanguage(LOCTEXT("TacticalLeadRear", "Вести из задней шеренги"), LOCTEXT("TacticalLeadRearEn", "Lead from the rear")),
+            ForLanguage(LOCTEXT("TacticalLeadRearHelp", "Управляйте строем с задней шеренги."),
+                LOCTEXT("TacticalLeadRearHelpEn", "Lead the regiment from its rear rank.")));
+        return Tactical;
+    };
+    const auto Tactical = MakeTacticalOrders(2);
     auto Regiment = SNew(SVerticalBox);
     auto Fortress = SNew(SVerticalBox);
     auto Higher = SNew(SVerticalBox);
@@ -1837,6 +1984,7 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                                 SNew(STextBlock).Text(LOCTEXT("ArmyWideOrders", "Вся армия"))
                                 .ColorAndOpacity(Brass).Font(RegimentOfficerDisplay::Heading(17))
                             ]
+                            + SScrollBox::Slot().Padding(0, 0, 4, 4)[Tactical]
                             + SScrollBox::Slot().Padding(0, 0, 4, 5)[Army]
                             + SScrollBox::Slot().Padding(0, 0, 4, 2)
                             [
@@ -1877,6 +2025,7 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                             [
                                 SNew(SScrollBox).AllowOverscroll(EAllowOverscroll::No)
                                 .ScrollBarThickness(FVector2D(5, 5)).ConsumeMouseWheel(EConsumeMouseWheel::Always)
+                                + SScrollBox::Slot().Padding(0, 0, 4, 0)[MakeTacticalCommandStatus(Field)]
                                 + SScrollBox::Slot().Padding(0, 0, 4, 0)
                                 [
                                     SNew(STextBlock).Text_Lambda([Field]
@@ -1924,6 +2073,8 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
             .Text(LOCTEXT("SelectedStaffShortcuts", "Манёвр всей группы"))
             .AutoWrapText(true)
         ]
+        + SScrollBox::Slot().Padding(0, 0, 5, 0)[Tactical]
+        + SScrollBox::Slot().Padding(0, 0, 5, 4)[MakeTacticalCommandStatus(Field)]
         + SScrollBox::Slot().Padding(0, 0, 5, 0)[StaffShortcuts]
         + SScrollBox::Slot().Padding(0, 0, 5, 4)[MakeStaffOrderReceipt(Field)]
         + SScrollBox::Slot().Padding(0, 0, 5, 5)
@@ -2043,6 +2194,8 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         [
             MakeBattleRegimentRoster(Field, true)
         ];
+        Orders->AddSlot().Padding(0, 0, 4, 3)[MakeTacticalCommandStatus(Field)];
+        Orders->AddSlot().Padding(0, 0, 4, 3)[MakeTacticalOrders(1)];
         Orders->AddSlot().Padding(0, 0, 4, 0)[Regiment];
         Orders->AddSlot().Padding(0, 0, 4, 4)[Engagement];
         Orders->AddSlot().Padding(0, 0, 4, 4)[Following];
@@ -5084,6 +5237,7 @@ TSharedRef<SWidget> MakeBattleScore(TWeakObjectPtr<ARegimentBattleField> Field)
 void SRegimentBattleHud::Construct(const FArguments& InArgs)
 {
     const TWeakObjectPtr<ARegimentBattleField> Field(InArgs._Field);
+    TacticalDraftActions = MakeTacticalDraftActions(Field);
     const TWeakObjectPtr<UWorld> World(Field.IsValid() ? Field->GetWorld() : nullptr);
     TSharedPtr<SButton> CancelDefeatButton;
     const auto DefeatConfirmation = MakeDefeatConfirmation(Field, CancelDefeatButton);
@@ -5257,9 +5411,10 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             return FMargin(18, 0, ShowTacticalDock(Field) ? TacticalDockWidth + 24.f : 18.f, 0);
         }))
         [
-            SNew(SVerticalBox).Visibility(EVisibility::HitTestInvisible)
+            SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
             + SVerticalBox::Slot().FillHeight(.34f)[SNullWidget::NullWidget]
             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[MakeCenterOrderMessage(Field)]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 4, 0, 0)[TacticalDraftActions.ToSharedRef()]
             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
             [
                 SNew(SBox).MaxDesiredWidth(440.f)[MakeVoiceOrderCue(Field, false)]
@@ -5599,6 +5754,13 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         + SOverlay::Slot()[SNew(SRegimentOfficerPicker).Field(Field)]
         + SOverlay::Slot()[DefeatConfirmation]
     ];
+}
+
+bool SRegimentBattleHud::IsPointerOverTacticalDraftActions() const
+{
+    return TacticalDraftActions && FSlateApplication::IsInitialized() &&
+        TacticalDraftActions->GetVisibility().IsVisible() &&
+        TacticalDraftActions->GetCachedGeometry().IsUnderLocation(FSlateApplication::Get().GetCursorPos());
 }
 
 bool SRegimentBattleHud::IsPointerOverBattleCrisis() const

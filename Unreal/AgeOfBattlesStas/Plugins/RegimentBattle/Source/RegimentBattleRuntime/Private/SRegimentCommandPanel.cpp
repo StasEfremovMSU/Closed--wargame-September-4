@@ -4,6 +4,7 @@
 #include "RegimentBattleField.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentCommandStyle.h"
+#include "RegimentTacticalPresentation.h"
 #include "SRegimentOfficerDisplay.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -223,7 +224,16 @@ TSharedRef<SWidget> SRegimentCommandPanel::MakeBranch(const FRegimentDecisionHud
                 .Text_Lambda([this, Node]
                 {
                     const auto* Current = Decision(Node);
-                    return Current ? OrderCaption(*Current) : FText::GetEmpty();
+                    if (!Current)
+                        return FText::GetEmpty();
+                    if (const auto* Battle = Field.Get())
+                        if (const auto* World = Battle->GetTacticalWorld())
+                        {
+                            const auto Status = RegimentTacticalPresentation::Describe(*World, {Node});
+                            if (!Status.IsEmpty())
+                                return FText::Format(LOCTEXT("DecisionDelivery", "{0} · {1}"), OrderCaption(*Current), Status);
+                        }
+                    return OrderCaption(*Current);
                 })
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 1, 0, 0)
@@ -266,7 +276,7 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
         for (const auto& Entry : Battle->GetDecisionEntries())
         {
             const uint64 Node = Entry.Node;
-            if (!Entry.Parent)
+            if (!Entry.Parent && (Entry.Team == 0 || !Battle->UsesTacticalCommand()))
                 Branches->AddSlot().AutoHeight().Padding(0, 0, 5, 6)[MakeBranch(Entry, 0)];
 
             if (Entry.bIndividualMage)

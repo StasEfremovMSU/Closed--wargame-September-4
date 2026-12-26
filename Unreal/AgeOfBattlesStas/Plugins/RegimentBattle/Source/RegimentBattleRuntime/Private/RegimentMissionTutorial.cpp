@@ -3,12 +3,14 @@
 #include "RegimentBattlePlayback.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentOfficerSettings.h"
+#include "RegimentUiText.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/CavalryTuning.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/FortressSiege.h"
 #include "battle/OfficerPresence.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -28,6 +30,12 @@ constexpr battle::Vec3 BridgeExit{24.f, BridgeY, 0.f};
 constexpr battle::UnitId TrainingMage = MissionIndividualId(0, 0);
 constexpr battle::Vec3 DragonFlightPoint{-11.f, 0.f, 0.f};
 constexpr float DragonFlightRadius = 4.f;
+
+bool IsTacticalLesson(ERegimentTutorial Id)
+{
+    using T = ERegimentTutorial;
+    return Id == T::TacticalFront || Id == T::TacticalReserve || Id == T::TacticalContact || Id == T::TacticalPassage;
+}
 
 bool IsMagicLesson(ERegimentTutorial Id)
 {
@@ -174,7 +182,9 @@ const battle::command::CommandNode* ControlledCommand(const battle::World& World
 
 TConstArrayView<RegimentMissionTutorial::FLesson> RegimentMissionTutorial::Lessons()
 {
-    static const FLesson Catalogue[] = {
+    const auto BuildCatalogue = [](bool bEnglish)
+    {
+        return TArray<FLesson>{
         { ERegimentTutorial::Infantry, LOCTEXT("Infantry", "Пехота и переправа"),
           LOCTEXT("InfantryDescription", "Возьмите полк из 30 человек, проведите его через мост и отработайте атаку и отход.") },
         { ERegimentTutorial::Cavalry, LOCTEXT("Cavalry", "Кавалерия и резерв"),
@@ -191,15 +201,34 @@ TConstArrayView<RegimentMissionTutorial::FLesson> RegimentMissionTutorial::Lesso
           LOCTEXT("HeroismDescription", "Античность. Поддержите соседний полк голосовым приказом и заслужите «Стену щитов».") },
         { ERegimentTutorial::Charge, LOCTEXT("Charge", "Натиск кавалерии"),
           LOCTEXT("ChargeDescription", "Вы командуете кирасирами. Научитесь набирать скорость для удара с разбега и собирать полк для нового захода.") },
+        { ERegimentTutorial::TacticalFront,
+          bEnglish ? LOCTEXT("TacticalFrontEn", "Draw and hold a front") : LOCTEXT("TacticalFront", "Построить и удержать фронт"),
+          bEnglish ? LOCTEXT("TacticalFrontDescEn", "Draw a defensive line as general and deploy the regiments along it.")
+                   : LOCTEXT("TacticalFrontDesc", "Начертите оборонительный рубеж за главкома и разверните на нём полки.") },
+        { ERegimentTutorial::TacticalReserve,
+          bEnglish ? LOCTEXT("TacticalReserveEn", "Attack with a reserve") : LOCTEXT("TacticalReserve", "Удар с резервом"),
+          bEnglish ? LOCTEXT("TacticalReserveDescEn", "Give your group an attack axis and keep one regiment in reserve.")
+                   : LOCTEXT("TacticalReserveDesc", "Задайте группе направление удара и оставьте один из полков в резерве.") },
+        { ERegimentTutorial::TacticalContact,
+          bEnglish ? LOCTEXT("TacticalContactEn", "Lead into contact") : LOCTEXT("TacticalContact", "Повести полк до контакта"),
+          bEnglish ? LOCTEXT("TacticalContactDescEn", "Commit your regiment to a melee assault and reach the enemy line.")
+                   : LOCTEXT("TacticalContactDesc", "Прикажите полку атаковать врукопашную и дойдите до строя противника.") },
+        { ERegimentTutorial::TacticalPassage,
+          bEnglish ? LOCTEXT("TacticalPassageEn", "Clear the gate exit") : LOCTEXT("TacticalPassage", "Освободить выход из ворот"),
+          bEnglish ? LOCTEXT("TacticalPassageDescEn", "Bring your regiment through the captured gate and assemble clear of the exit.")
+                   : LOCTEXT("TacticalPassageDesc", "Проведите полк через пробитые ворота и соберите его в стороне от выхода.") },
+        };
     };
-    return MakeArrayView(Catalogue);
+    static const auto Russian = BuildCatalogue(false);
+    static const auto English = BuildCatalogue(true);
+    return RegimentUiText::IsEnglish() ? MakeArrayView(English) : MakeArrayView(Russian);
 }
 
 bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
 {
     const auto* Lesson = Lessons().FindByPredicate([Id](const auto& Entry) { return Entry.Id == Id; });
     const auto* Era = RegimentEraCatalog::Find(IsMagicLesson(Id) ? MagicalMedievalEraId :
-        Id == ERegimentTutorial::Heroism ? TEXT("ancient") : TEXT("napoleonic"));
+        (Id == ERegimentTutorial::Heroism || Id == ERegimentTutorial::TacticalPassage) ? TEXT("ancient") : TEXT("napoleonic"));
     if (!Lesson || !Era)
         return false;
 
@@ -272,6 +301,32 @@ bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
                     float(Group - 2) * 37.f, Group);
             }
         break;
+    case ERegimentTutorial::TacticalFront:
+    case ERegimentTutorial::TacticalReserve:
+        Preset.Field = {132, 96};
+        Place(Preset, Lead, {11, 0}, -24.f, -5.f, 1);
+        Place(Preset, Reserve, {11, 0}, -24.f, 9.f, Id == ERegimentTutorial::TacticalFront ? 2 : 1);
+        Place(Preset, FirstEnemy, {16, 0}, 37.f, 0.f);
+        break;
+    case ERegimentTutorial::TacticalContact:
+        Preset.Field = {108, 80};
+        Place(Preset, Lead, {12, 0}, -17.f, 0.f);
+        Place(Preset, FirstEnemy, {14, 0}, 7.f, 0.f);
+        break;
+    case ERegimentTutorial::TacticalPassage:
+    {
+        Preset.Era.BlueFaction = TEXT("rome");
+        Preset.Era.OrangeFaction = TEXT("greece");
+        Preset.Terrain = battle::MarchTerrain::AntiqueFortress;
+        Preset.Field = {128, 88};
+        const auto Fort = battle::MarchFortressLayout(Preset.Field, Preset.Terrain);
+        const auto Gate = battle::MarchFortressGatehouse(Fort);
+        FMissionRosterEntry Column{6, 0};
+        Column.FormationFiles = 2;
+        Place(Preset, Lead, Column, Gate.min_x - 8.f, (Gate.min_y + Gate.max_y) * .5f);
+        Place(Preset, FirstEnemy, {8, 0}, Fort.center.x + 9.f, -12.f);
+        break;
+    }
     case ERegimentTutorial::Heroism:
         Preset.Field = {120, 80};
         Preset.bRegimentTactics = true;
@@ -309,6 +364,15 @@ void RegimentMissionTutorial::PrepareScenario(ERegimentTutorial Id, battle::Scen
         return;
     if (Scenario.command_setup)
         Scenario.command_setup->missions.clear();
+    if (IsTacticalLesson(Id))
+    {
+        Scenario.rules.tactical_command = true;
+        if (Id == ERegimentTutorial::TacticalContact)
+            for (auto& Unit : Scenario.units)
+                if (Unit.regiment == FirstEnemy)
+                    Unit.health = 1000.f;
+        return;
+    }
     if (Id == ERegimentTutorial::Infantry)
     {
         Rename(Scenario, Lead, LOCTEXT("TrainingInfantry", "Учебный пехотный полк"));
@@ -403,6 +467,29 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
     case ERegimentTutorial::Command:
         Step = EStep::GroupPossess;
         return;
+    case ERegimentTutorial::TacticalFront:
+    case ERegimentTutorial::TacticalReserve:
+    case ERegimentTutorial::TacticalContact:
+    case ERegimentTutorial::TacticalPassage:
+        Step = EStep::TacticalOrder;
+        StepStarted = World.tick;
+        if (Lesson == ERegimentTutorial::TacticalPassage)
+        {
+            TrainingPassage = battle::FortressGateSegment(World);
+            const auto* Regiment = battle::FindRegiment(World, Lead);
+            if (TrainingPassage && Regiment && !Regiment->units.empty())
+            {
+                const auto& Gate = World.scenario.siege_segments[TrainingPassage - 1].bounds;
+                const float GateY = (Gate.min_y + Gate.max_y) * .5f;
+                battle::DamageSiegeSegment(World, TrainingPassage, Regiment->units.front(),
+                    World.siege_segments[TrainingPassage - 1].remaining_hits);
+                TargetZone = Zone({Gate.max_x + 9.f, GateY, 0.f}, 3.f);
+            }
+        }
+        else if (Lesson == ERegimentTutorial::TacticalContact)
+            if (const auto* Target = battle::FindRegiment(World, FirstEnemy))
+                TargetZone = Zone(Target->pose.position, 2.f);
+        break;
     case ERegimentTutorial::Heroism:
         Step = EStep::HeroPresence;
         break;
@@ -422,13 +509,16 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
         if (IsMagicLesson(Lesson) || battle::UnitTeam(World, Unit) != 0)
             SetExerciseWeapons(Unit, World.tick, false);
     for (const auto& Regiment : World.regiments)
-        HoldExercisePosition(World, Regiment);
+        if (!IsTacticalLesson(Lesson) || Regiment.team != 0 ||
+            Lesson == ERegimentTutorial::TacticalContact || Lesson == ERegimentTutorial::TacticalPassage)
+            HoldExercisePosition(World, Regiment);
 }
 
 bool FRegimentTutorialProgress::StartsPossessed() const
 {
     return Lesson == ERegimentTutorial::Charge || Lesson == ERegimentTutorial::Infantry || Lesson == ERegimentTutorial::Artillery ||
-        Lesson == ERegimentTutorial::Mage || Lesson == ERegimentTutorial::Heroism;
+        Lesson == ERegimentTutorial::Mage || Lesson == ERegimentTutorial::Heroism ||
+        Lesson == ERegimentTutorial::TacticalContact || Lesson == ERegimentTutorial::TacticalPassage;
 }
 
 bool FRegimentTutorialProgress::AwaitsReserveRelease(battle::RegimentId Regiment) const
@@ -451,7 +541,9 @@ void FRegimentTutorialProgress::Advance(EStep Next, const battle::World& World)
 
 void FRegimentTutorialProgress::Finish(battle::World& World)
 {
-    Result = LOCTEXT("Completed", "Урок пройден.");
+    Result = IsTacticalLesson(Lesson)
+        ? RegimentUiText::ForLanguage(LOCTEXT("Completed", "Урок пройден."), LOCTEXT("CompletedEn", "Lesson complete."))
+        : LOCTEXT("Completed", "Урок пройден.");
     TargetZone.reset();
     World.outcome = battle::BattleOutcome::Victory;
     World.winner_team = 0;
@@ -460,6 +552,8 @@ void FRegimentTutorialProgress::Finish(battle::World& World)
 void FRegimentTutorialProgress::Fail(battle::World& World)
 {
     Result = LOCTEXT("Interrupted", "Урок прерван. Нажмите «Сначала», чтобы повторить упражнение.");
+    if (IsTacticalLesson(Lesson))
+        Result = RegimentUiText::ForLanguage(Result, LOCTEXT("InterruptedEn", "Lesson interrupted. Select Restart to try again."));
     TargetZone.reset();
     World.outcome = battle::BattleOutcome::Victory;
     World.winner_team = 1;
@@ -486,6 +580,10 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
     case ERegimentTutorial::Cavalry: UpdateCavalry(World); break;
     case ERegimentTutorial::Artillery: UpdateArtillery(World, Station, Commands); break;
     case ERegimentTutorial::Command: UpdateCommand(World, bOfficerCommandsOpen); break;
+    case ERegimentTutorial::TacticalFront:
+    case ERegimentTutorial::TacticalReserve:
+    case ERegimentTutorial::TacticalContact:
+    case ERegimentTutorial::TacticalPassage: UpdateTactical(World); break;
     case ERegimentTutorial::Mage: UpdateMage(World); break;
     case ERegimentTutorial::Dragon: UpdateDragon(World); break;
     case ERegimentTutorial::Heroism: UpdateHeroism(World, bOfficerCommandsOpen); break;
@@ -914,6 +1012,88 @@ void FRegimentTutorialProgress::UpdateCommand(battle::World& World, bool bOffice
     }
 }
 
+void FRegimentTutorialProgress::UpdateTactical(battle::World& World)
+{
+    using T = ERegimentTutorial;
+    using namespace battle::command;
+    if (!World.scenario.rules.tactical_command || !World.command_state)
+        return;
+
+    if (Lesson == T::TacticalFront || Lesson == T::TacticalReserve)
+    {
+        const bool bDefense = Lesson == T::TacticalFront;
+        const auto* Scope = ControlledCommand(World, bDefense ? Level::Army : Level::Group);
+        if (!Scope)
+            return;
+        const auto& State = *World.command_state;
+        const auto Sender = std::ranges::find(State.nodes, Scope->id, &NodeRuntime::node);
+        if (Sender == State.nodes.end())
+            return;
+        const auto Front = std::ranges::find(Sender->orders, Sender->memory.active_task, &CommandTask::id);
+        if (Front == Sender->orders.end() || !Front->player_revision || Front->author != Scope->commander ||
+            Front->player_revision->tick < StepStarted || !Front->front || Front->front->defend != bDefense ||
+            Front->front->withdraw || Front->front_assignments.size() < 2)
+            return;
+        if (!bDefense && (Front->front->arrows.empty() || Front->front->reserve_regiments.empty() ||
+            !Front->front->reserve_area))
+            return;
+
+        Step = EStep::TacticalResult;
+        const auto ExecutedAssignment = [&](const FrontAssignment& Assignment)
+        {
+            const auto Node = std::ranges::find(State.hierarchy.nodes, Assignment.regiment, &CommandNode::regiment);
+            if (Node == State.hierarchy.nodes.end() || Node->team != 0)
+                return false;
+            const auto Recipient = std::ranges::find(State.nodes, Node->id, &NodeRuntime::node);
+            const auto* Regiment = battle::FindRegiment(World, Assignment.regiment);
+            if (Recipient == State.nodes.end() || !Regiment || !Regiment->order || Regiment->panic ||
+                Regiment->order->id != Recipient->last_order_id)
+                return false;
+            const auto Delivered = std::ranges::find(Recipient->orders, Recipient->memory.active_task, &CommandTask::id);
+            if (Delivered == Recipient->orders.end() || !Delivered->received_tick ||
+                Delivered->player_revision != Front->player_revision)
+                return false;
+
+            const auto Point = !bDefense && Assignment.advance_goal ? *Assignment.advance_goal : Assignment.post.position;
+            if (battle::Distance(Delivered->intent.objective_position, Point) > .1f ||
+                battle::Distance(Regiment->pose.position, Point) > Front->intent.objective_radius_m)
+                return false;
+            return !bDefense || battle::IsHolding(Regiment->order->type);
+        };
+        if (std::ranges::all_of(Front->front_assignments, ExecutedAssignment))
+            Finish(World);
+        return;
+    }
+
+    auto* Regiment = battle::FindRegiment(World, Lead);
+    if (!Regiment || !ControlledOfficer(World, Lead))
+        return;
+    if (Lesson == T::TacticalContact)
+    {
+        if (!HasPlayerOrder(*Regiment, StepStarted, battle::OrderType::MeleeAssault) ||
+            Regiment->order->target_regiment != FirstEnemy)
+            return;
+        Step = EStep::TacticalResult;
+        if (Regiment->melee_engaged && Regiment->melee_opponent == FirstEnemy)
+            Finish(World);
+        return;
+    }
+
+    if (!TrainingPassage || !TargetZone || battle::SiegeSegmentIntact(World, TrainingPassage) ||
+        !HasPlayerOrder(*Regiment, StepStarted, battle::OrderType::MoveTo) ||
+        battle::Distance(Regiment->order->point, TargetZone->center) > TargetZone->radius_m)
+        return;
+    Step = EStep::TacticalResult;
+    const auto& Gate = World.scenario.siege_segments[TrainingPassage - 1].bounds;
+    if (!Regiment->fortress_transit && battle::Distance(Regiment->pose.position, TargetZone->center) <= TargetZone->radius_m &&
+        std::ranges::all_of(Regiment->units, [&](const auto Id)
+        {
+            const auto* Unit = battle::FindUnit(World, Id);
+            return Unit && (Unit->pose.position.x > Gate.max_x + 2.f ||
+                (Id == World.controlled && Unit->pose.position.x < Gate.min_x));
+        }))
+        Finish(World);
+}
 void FRegimentTutorialProgress::UpdateMage(battle::World& World)
 {
     const auto* Mage = battle::FindUnit(World, TrainingMage);
@@ -1091,6 +1271,8 @@ FText FRegimentTutorialProgress::Status() const
         return FText::GetEmpty();
     if (!Result.IsEmpty())
         return FText::Format(LOCTEXT("LessonResult", "{0}\n{1}"), Info->Name, Result);
+    if (IsTacticalLesson(Lesson))
+        return FText::Format(LOCTEXT("TacticalLessonProgress", "{0}\n{1}"), Info->Name, Instruction());
     const auto Index = int32(Step);
     EStep First = EStep::InfantryMove;
     EStep Last = EStep::InfantryWithdraw;
@@ -1115,6 +1297,30 @@ FText FRegimentTutorialProgress::Instruction() const
     const auto& Keys = RegimentOfficerSettings();
     switch (Step)
     {
+    case EStep::TacticalResult:
+        return RegimentUiText::ForLanguage(LOCTEXT("TacticalResult", "Приказ получен. Дождитесь исполнения."),
+            LOCTEXT("TacticalResultEn", "Order received. Wait for the regiment to carry it out."));
+    case EStep::TacticalOrder:
+        switch (Lesson)
+        {
+        case ERegimentTutorial::TacticalFront:
+            return RegimentUiText::ForLanguage(
+                LOCTEXT("TacticalFrontGuide", "Возьмите главкома на карте (G). Нажмите 3, отметьте две точки поперёк подхода противника и нажмите Enter. Полки должны занять рубеж."),
+                LOCTEXT("TacticalFrontGuideEn", "Select the general on the map (G). Press 3, mark two points across the enemy approach and press Enter. Wait for the regiments to form the line."));
+        case ERegimentTutorial::TacticalReserve:
+            return RegimentUiText::ForLanguage(
+                LOCTEXT("TacticalReserveGuide", "Возьмите командира группы (G). Нажмите 4, начертите рубеж и протяните стрелку с рубежа вперёд. Включите «Резерв», перетащите один полк в тыл и нажмите Enter."),
+                LOCTEXT("TacticalReserveGuideEn", "Select the group commander (G). Press 4, draw a line and drag an arrow forward from it. Enable Reserve, drag one regiment to the rear and press Enter."));
+        case ERegimentTutorial::TacticalContact:
+            return RegimentUiText::ForLanguage(
+                LOCTEXT("TacticalContactGuide", "Нажмите 4, выберите отмеченный полк противника и нажмите Enter. Доведите свои передние ряды до рукопашной."),
+                LOCTEXT("TacticalContactGuideEn", "Press 4, select the marked enemy regiment and press Enter. Bring your front ranks into melee contact."));
+        case ERegimentTutorial::TacticalPassage:
+            return RegimentUiText::ForLanguage(
+                LOCTEXT("TacticalPassageGuide", "Ворота пробиты. Нажмите M, растяните короткий рубеж у золотой метки за воротами и нажмите Enter. Дождитесь, пока бойцы покинут проход."),
+                LOCTEXT("TacticalPassageGuideEn", "The gate is breached. Press M, drag a short line at the gold marker beyond the gate and press Enter. Wait until your soldiers clear the passage."));
+        default: return FText::GetEmpty();
+        }
     case EStep::InfantryMove:
         return FText::Format(LOCTEXT("Walk", "Вы командуете полком из 30 человек. Пройдите несколько шагов клавишами {0}, {1}, {2}, {3}. Мышь управляет взглядом."),
             TutorialKey(Keys.Key(Action::Forward)), TutorialKey(Keys.Key(Action::Left)),

@@ -89,6 +89,7 @@
 #include "RegimentSiegePresentation.h"
 #include "RegimentStaffOrders.h"
 #include "RegimentTacticalOrders.h"
+#include "RegimentUiText.h"
 #include "RegimentCommanderProfiles.h"
 #include "Engine/Texture2D.h"
 #include "RegimentTacticalKnowledge.h"
@@ -10599,10 +10600,13 @@ void ARegimentBattleField::StartTacticalOrder(ERegimentPlayerOrder Order)
         if (!Session->PlotOrder)
             return; // Hold and emergency withdrawal are momentary local commands.
         OfficerHudState.TargetInstruction = Order == O::TacticalPlan
-            ? LOCTEXT("TacticalLocalPlan", "Растяните фронт полка · Enter — подтвердить · Esc — отменить")
+            ? RegimentUiText::ForLanguage(LOCTEXT("TacticalLocalPlan", "Растяните фронт полка · Enter — подтвердить · Esc — отменить"),
+                LOCTEXT("TacticalLocalPlanEn", "Drag out the regiment's line · Enter to confirm · Esc to cancel"))
             : Order == O::TacticalAttack
-            ? LOCTEXT("TacticalLocalAttack", "Выберите противника или направьте взгляд на его полк · Enter — подтвердить · Esc — отменить")
-            : LOCTEXT("TacticalLocalWithdraw", "Выберите рубеж за полком · Enter — подтвердить · Esc — отменить");
+            ? RegimentUiText::ForLanguage(LOCTEXT("TacticalLocalAttack", "Выберите противника или направьте взгляд на его полк · Enter — подтвердить · Esc — отменить"),
+                LOCTEXT("TacticalLocalAttackEn", "Select an enemy or aim at its regiment · Enter to confirm · Esc to cancel"))
+            : RegimentUiText::ForLanguage(LOCTEXT("TacticalLocalWithdraw", "Выберите рубеж за полком · Enter — подтвердить · Esc — отменить"),
+                LOCTEXT("TacticalLocalWithdrawEn", "Pick a line behind your regiment · Enter to confirm · Esc to cancel"));
     }
     else
     {
@@ -10612,12 +10616,16 @@ void ARegimentBattleField::StartTacticalOrder(ERegimentPlayerOrder Order)
         bOfficerPresentationDirty = true;
         SetOfficerMouseCapture(false);
         OfficerHudState.TargetInstruction = Order == O::TacticalAttack
-            ? LOCTEXT("TacticalDrawAttack", "Отметьте рубеж и протяните стрелку от отрезка к цели · Enter — отправить · Esc — отменить")
+            ? RegimentUiText::ForLanguage(LOCTEXT("TacticalDrawAttack", "Отметьте рубеж и протяните стрелку от отрезка к цели · Enter — отправить · Esc — отменить"),
+                LOCTEXT("TacticalDrawAttackEn", "Mark a line and drag an arrow from it to the target · Enter to send · Esc to cancel"))
             : Order == O::TacticalWithdraw
-            ? LOCTEXT("TacticalDrawWithdraw", "Отметьте рубеж отхода · Enter — отправить · Esc — отменить")
+            ? RegimentUiText::ForLanguage(LOCTEXT("TacticalDrawWithdraw", "Отметьте рубеж отхода · Enter — отправить · Esc — отменить"),
+                LOCTEXT("TacticalDrawWithdrawEn", "Mark a fallback line · Enter to send · Esc to cancel"))
             : Tier == 2
-            ? LOCTEXT("TacticalDrawGroup", "Отметьте рубеж, затем перетащите свои полки на него · Enter — отправить · Esc — отменить")
-            : LOCTEXT("TacticalDrawArmy", "Отметьте точки фронта · Enter — отправить · Esc — отменить");
+            ? RegimentUiText::ForLanguage(LOCTEXT("TacticalDrawGroup", "Отметьте рубеж, затем перетащите свои полки на него · Enter — отправить · Esc — отменить"),
+                LOCTEXT("TacticalDrawGroupEn", "Mark a line, then drag your regiments onto it · Enter to send · Esc to cancel"))
+            : RegimentUiText::ForLanguage(LOCTEXT("TacticalDrawArmy", "Отметьте точки фронта · Enter — отправить · Esc — отменить"),
+                LOCTEXT("TacticalDrawArmyEn", "Mark the points of the front · Enter to send · Esc to cancel"));
         ShowOfficerNotice(FText::GetEmpty());
     }
 
@@ -10651,12 +10659,14 @@ void ARegimentBattleField::ConfirmTacticalDraft()
     {
         if (Draft.Front.vertices.size() < 2)
         {
-            ShowOfficerNotice(LOCTEXT("TacticalFrontNeedVertices", "Отметьте хотя бы две точки рубежа."));
+            ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalFrontNeedVertices", "Отметьте хотя бы две точки рубежа."),
+                LOCTEXT("TacticalFrontNeedVerticesEn", "Mark at least two points on the line.")));
             return;
         }
         if (Draft.Order == ERegimentPlayerOrder::TacticalAttack && Draft.Front.arrows.empty())
         {
-            ShowOfficerNotice(LOCTEXT("TacticalFrontNeedArrow", "Протяните стрелку от отрезка фронта к цели."));
+            ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalFrontNeedArrow", "Протяните стрелку от отрезка фронта к цели."),
+                LOCTEXT("TacticalFrontNeedArrowEn", "Drag an arrow from the line to the target.")));
             return;
         }
         const auto Plan = battle::command::PreviewFrontOrder(World, Draft.Officer, Draft.Front);
@@ -10668,7 +10678,8 @@ void ARegimentBattleField::ConfirmTacticalDraft()
         if (Session->MissionProgress && std::ranges::any_of(Plan.assignments, [&](const auto& Assignment)
             { return Session->MissionProgress->AwaitsReserveRelease(Assignment.regiment); }))
         {
-            ShowOfficerNotice(LOCTEXT("TacticalReserveProtected", "Полк остаётся в резерве до разрешения сценария."));
+            ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalReserveProtected", "Полк остаётся в резерве до разрешения сценария."),
+                LOCTEXT("TacticalReserveProtectedEn", "The regiment remains in reserve until the scenario releases it.")));
             return;
         }
         if (const auto Command = battle::command::MakeFrontOrder(World, Draft.Officer, Draft.Front))
@@ -10696,7 +10707,8 @@ void ARegimentBattleField::ConfirmTacticalDraft()
         const auto* Enemy = battle::FindRegiment(World, Target);
         if (!Enemy)
         {
-            ShowOfficerNotice(LOCTEXT("TacticalAttackNoEnemy", "Укажите видимого противника или направьте взгляд на его полк."));
+            ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalAttackNoEnemy", "Укажите видимого противника или направьте взгляд на его полк."),
+                LOCTEXT("TacticalAttackNoEnemyEn", "Select a visible enemy or aim at its regiment.")));
             return;
         }
         const auto* PickedUnit = Draft.LocalAttack ? battle::FindUnit(World, Draft.LocalAttack->Unit) : nullptr;
@@ -10707,7 +10719,8 @@ void ARegimentBattleField::ConfirmTacticalDraft()
     }
     else
     {
-        ShowOfficerNotice(LOCTEXT("TacticalDraftNeedSelection", "Сначала укажите цель или место развёртывания."));
+        ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalDraftNeedSelection", "Сначала укажите цель или место развёртывания."),
+                LOCTEXT("TacticalDraftNeedSelectionEn", "Select a target or deployment area first.")));
         return;
     }
     if (Session->NextCommandSequence != Before)
@@ -10716,8 +10729,10 @@ void ARegimentBattleField::ConfirmTacticalDraft()
         CancelTacticalDraft();
         if (bStaff)
         {
-            ShowOfficerNotice(IsBattlePaused() ? LOCTEXT("TacticalQueuedPaused", "Приказ поставлен в очередь до продолжения боя.")
-                : LOCTEXT("TacticalFrontPrepared", "План фронта поставлен в очередь на отправку."));
+            ShowOfficerNotice(IsBattlePaused() ? RegimentUiText::ForLanguage(LOCTEXT("TacticalQueuedPaused", "Приказ поставлен в очередь до продолжения боя."),
+                LOCTEXT("TacticalQueuedPausedEn", "Order queued until the battle resumes."))
+                : RegimentUiText::ForLanguage(LOCTEXT("TacticalFrontPrepared", "План фронта поставлен в очередь на отправку."),
+                LOCTEXT("TacticalFrontPreparedEn", "Front plan queued for dispatch.")));
             Session->LastStatusOfficer = {};
         }
     }
@@ -11558,7 +11573,8 @@ void ARegimentBattleField::UpdateTacticalStaffInput(APlayerController& Controlle
     const FVector Origin = GetBattleOrigin();
     TOptional<battle::Vec3> Cursor;
     FVector RayOrigin, Ray;
-    if (!IsPointerOverBattleCrisis() && Controller.DeprojectMousePositionToWorld(RayOrigin, Ray))
+    if (!IsPointerOverBattleCrisis() && !(BattleHud && BattleHud->IsPointerOverTacticalDraftActions()) &&
+        Controller.DeprojectMousePositionToWorld(RayOrigin, Ray))
         if (const auto Ground = Session->PickGround(RayOrigin, Ray, Origin))
         {
             int32 Width = 0, Height = 0;
@@ -11621,7 +11637,8 @@ void ARegimentBattleField::UpdateTacticalStaffInput(APlayerController& Controlle
                     Front.placements.push_back({Draft.DragRegiment, NearEnd->Segment, NearEnd->Fraction});
                 }
                 else
-                    ShowOfficerNotice(LOCTEXT("TacticalDropOnLine", "Перетащите полк на отрезок рубежа или включите назначение резерва."));
+                    ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalDropOnLine", "Перетащите полк на отрезок рубежа или включите назначение резерва."),
+                LOCTEXT("TacticalDropOnLineEn", "Drag the regiment onto the line or enable Reserve.")));
             }
             else if (bDragged && NearStart && NearStart->DistanceSquared <= FMath::Square(8.f) &&
                 !Front.defend && !Front.withdraw)
@@ -11691,7 +11708,8 @@ void ARegimentBattleField::UpdateTacticalStaffInput(APlayerController& Controlle
 
     if (Front.vertices.size() < 2)
     {
-        OfficerHudState.TargetPreview = LOCTEXT("TacticalFrontFirstPoints", "Нужны две точки рубежа.");
+        OfficerHudState.TargetPreview = RegimentUiText::ForLanguage(LOCTEXT("TacticalFrontFirstPoints", "Нужны две точки рубежа."),
+                LOCTEXT("TacticalFrontFirstPointsEn", "Mark at least two points on the line."));
         return;
     }
     const auto Plan = battle::command::PreviewFrontOrder(World, Draft.Officer, Front);
@@ -11714,10 +11732,12 @@ void ARegimentBattleField::UpdateTacticalStaffInput(APlayerController& Controlle
     if (!Plan.accepted)
         OfficerHudState.TargetPreview = RegimentStaffOrders::TacticalFrontRejection(Plan);
     else if (Draft.bReserveMode)
-        OfficerHudState.TargetPreview = LOCTEXT("TacticalReservePicking", "Щёлкните по своему полку и укажите район сбора резерва.");
+        OfficerHudState.TargetPreview = RegimentUiText::ForLanguage(LOCTEXT("TacticalReservePicking", "Щёлкните по своему полку и укажите район сбора резерва."),
+                LOCTEXT("TacticalReservePickingEn", "Select your regiment and mark the reserve assembly area."));
     else
-        OfficerHudState.TargetPreview = FText::Format(LOCTEXT("TacticalFrontSummary",
+        OfficerHudState.TargetPreview = FText::Format(RegimentUiText::ForLanguage(LOCTEXT("TacticalFrontSummary",
             "Рубеж · {0} м   Разрывы · {1} м   Полки · {2}   Резерв · {3}"),
+                LOCTEXT("TacticalFrontSummaryEn", "Line · {0} m   Gaps · {1} m   Regiments · {2}   Reserve · {3}")),
             FMath::RoundToInt(Width), FMath::RoundToInt(Plan.uncovered_m), int32(Plan.assignments.size()), Reserves);
 }
 
@@ -11745,7 +11765,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     auto* Draft = HasTacticalDraft() && !Session->TacticalDraft->IsStaff() ? &*Session->TacticalDraft : nullptr;
     if (Draft && (Draft->LocalRoute || Draft->LocalAttack) && !bStart && !bRelease && !Session->DragAnchor)
         return;
-    if ((bStart || bRelease) && IsPointerOverBattleCrisis())
+    if ((bStart || bRelease) && (IsPointerOverBattleCrisis() ||
+        (Draft && BattleHud && BattleHud->IsPointerOverTacticalDraftActions())))
     {
         Session->DragAnchor.Reset();
         return;
@@ -14127,7 +14148,8 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
             else if (OfficerHudState.CommandTier >= 2 && Entry.Key == EKeys::F)
                 ShowOfficerNotice(LOCTEXT("StaffNoRankLead", "Ведение из шеренги доступно у полкового офицера."));
             else
-                ShowOfficerNotice(LOCTEXT("TacticalActionUnavailable", "Выбранная должность или положение полка не допускает эту команду."));
+                ShowOfficerNotice(RegimentUiText::ForLanguage(LOCTEXT("TacticalActionUnavailable", "Выбранная должность или положение полка не допускает эту команду."),
+                LOCTEXT("TacticalActionUnavailableEn", "This role or the regiment's current position cannot use this order.")));
             return;
         }
     const auto& CameraKey = Bindings.Key(InputAction::Camera);

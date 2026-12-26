@@ -11,6 +11,8 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Combat.h"
+#include "battle/command/FrontPlan.h"
+#include "battle/FortressSiege.h"
 #include "battle/Control.h"
 #include "battle/OfficerPresence.h"
 #include "battle/Magic.h"
@@ -85,7 +87,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialDeploymentTest, "RegimentBattl
 bool FRegimentTutorialDeploymentTest::RunTest(const FString&)
 {
     const auto Lessons = RegimentMissionTutorial::Lessons();
-    TestEqual(TEXT("The academy offers eight lessons"), Lessons.Num(), 8);
+    TestEqual(TEXT("The academy offers twelve lessons"), Lessons.Num(), 12);
     for (const auto& Lesson : Lessons)
     {
         FMissionPreset Preset;
@@ -787,6 +789,100 @@ bool FRegimentTutorialCommandTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialTacticalCommandTest, "RegimentBattle.Tutorials.TacticalCommand",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialTacticalCommandTest::RunTest(const FString&)
+{
+    using T = ERegimentTutorial;
+    using namespace battle::command;
+    for (const auto Lesson : {T::TacticalFront, T::TacticalReserve, T::TacticalContact, T::TacticalPassage})
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("The tactical exercise is selectable"), RegimentMissionTutorial::Load(Lesson, Preset)))
+            return false;
+        auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset),
+            EMissionDeployment::AuthoredStart), 42);
+        if (!TestTrue(Preset.Name + TEXT(" enables tactical command in its live scenario"),
+            bool(Created) && Created.value.scenario.rules.tactical_command && Created.value.command_state.has_value()))
+            return false;
+        auto& World = Created.value;
+        FRegimentMissionProgress Progress(Preset, World);
+        auto Nav = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        const auto ExpectedLevel = Lesson == T::TacticalFront ? Level::Army :
+            Lesson == T::TacticalReserve ? Level::Group : Level::Regiment;
+        const auto& Nodes = World.command_state->hierarchy.nodes;
+        const auto Node = std::ranges::find_if(Nodes, [ExpectedLevel](const auto& Entry)
+        { return Entry.level == ExpectedLevel && Entry.team == 0; });
+        if (!TestTrue(Preset.Name + TEXT(" has the prescribed officer"), Node != Nodes.end()))
+            return false;
+        const auto Officer = RegimentOfficerOrders::FindOfficer(World, Node->id.value);
+        if (!TestTrue(Preset.Name + TEXT(" permits possession"),
+            battle::AcquireControl(World, Officer) == battle::Status::Ok))
+            return false;
+
+        std::vector<battle::CommandEnvelope> Pending;
+        uint64 Sequence = 1;
+        const auto Step = [&]
+        {
+            if (!battle::Step(World, Pending, {}, Nav))
+                return false;
+            Progress.Update(World, false, {}, Pending);
+            Pending.clear();
+            return true;
+        };
+        for (int32 Tick = 0; Tick < 70 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+            if (!Step())
+                return false;
+        TestTrue(Preset.Name + TEXT(" remains active when the player only waits"), World.outcome == battle::BattleOutcome::Running);
+        if (Lesson == T::TacticalFront || Lesson == T::TacticalReserve)
+        {
+            FrontOrder Front;
+            Front.defend = Lesson == T::TacticalFront;
+            Front.vertices = {{-13.f, -11.f, 0.f}, {-13.f, 11.f, 0.f}};
+            Front.enemy_side = FrontSide::Right;
+            if (!Front.defend)
+            {
+                Front.arrows.push_back({0, {3.f, 0.f, 0.f}});
+                Front.reserve_regiments.push_back({2});
+                Front.reserve_area = battle::Vec3{-26.f, 11.f, 0.f};
+            }
+            const auto Order = MakeFrontOrder(World, Officer, Front);
+            if (!TestTrue(Preset.Name + TEXT(" accepts a player front draft"), Order.has_value()))
+                return false;
+            Pending.push_back({World.tick, Sequence++, *Order});
+        }
+        else if (Lesson == T::TacticalContact)
+        {
+            const auto* Target = battle::FindRegiment(World, {MissionRegimentsPerTeam + 1});
+            if (!TestNotNull(TEXT("The contact lesson has a target"), Target))
+                return false;
+            RegimentOfficerOrders::QueueOrder(World, Nav, {1}, ERegimentPlayerOrder::MeleeAssault,
+                Target->pose.position, Pending, Sequence, {}, Target->id);
+        }
+        else
+        {
+            const auto Goal = Progress.TutorialMarker();
+            if (!TestTrue(TEXT("The passage lesson marks the assembly point"), Goal.has_value()))
+                return false;
+            const auto Point = Goal->center;
+            const battle::RegimentId Recipient{1};
+            const auto Routes = RegimentOfficerOrders::PreviewManeuver(World, Nav, Recipient,
+                Point + battle::Vec3{0.f, -3.f, 0.f}, Point + battle::Vec3{0.f, 3.f, 0.f}, false, false, {}, true);
+            RegimentOfficerOrders::QueueManeuver(World, Routes, battle::OrderType::MoveTo, battle::MovementPace::March,
+                Pending, Sequence, Nav);
+        }
+        if (!TestTrue(Preset.Name + TEXT(" queues a live command"), !Pending.empty()) || !Step())
+            return false;
+        TestTrue(Preset.Name + TEXT(" does not finish at issue time"), World.outcome == battle::BattleOutcome::Running);
+        for (int32 Tick = 0; Tick < 800 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+            if (!Step())
+                return false;
+        TestTrue(Preset.Name + TEXT(" finishes when the commanded action is carried out"),
+            World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
+    }
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialMageTest, "RegimentBattle.Tutorials.Mage",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

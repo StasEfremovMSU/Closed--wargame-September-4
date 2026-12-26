@@ -13,7 +13,9 @@ public:
 
     void Construct(const FArguments& InArgs);
     bool IsPointerOverBattleCrisis() const;
+    bool IsPointerOverTacticalDraftActions() const;
 
 private:
     TSharedPtr<SWidget> CrisisCard;
+    TSharedPtr<SWidget> TacticalDraftActions;
 };
