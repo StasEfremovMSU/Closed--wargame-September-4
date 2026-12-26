@@ -335,6 +335,9 @@ TEST_CASE("runtime.siege_advance_fits_the_gate_approach_at_each_command_level") 
 }
 
 TEST_CASE("runtime.siege_attack_without_local_contact_requests_support") {
+    bool tracked = false;
+    SUBCASE("a command task receives a support request") { tracked = true; }
+    SUBCASE("an autonomous attack has no active command task") {}
     auto scenario = TwoRegimentGroup();
     scenario.rules.tactical_command = true;
     scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
@@ -361,15 +364,18 @@ TEST_CASE("runtime.siege_attack_without_local_contact_requests_support") {
     attack.intent.objective_position = reported;
     attack.authority.may_pursue = true;
     attack.status = c::TaskStatus::Active;
-    child->orders.push_back(attack);
-    child->memory.active_task = attack.id;
-    child->memory.task_status = attack.status;
-    child->memory.state = c::FsmState::Attacking;
+    if (tracked) {
+        child->orders.push_back(attack);
+        child->memory.active_task = attack.id;
+        child->memory.task_status = attack.status;
+        child->memory.state = c::FsmState::Attacking;
+    }
 
     const Order order{.id={900}, .issuer={1}, .recipient={1}, .type=OrderType::Attack,
                       .point=reported, .target_regiment={2}};
     REQUIRE(SubmitOrder(world, order) == Status::Ok);
-    child->last_order_id = order.id;
+    if (tracked)
+        child->last_order_id = order.id;
     const GridNavigationService navigation(scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
     UpdateOfficers(world, navigation);
     const auto *own = FindRegiment(world, {1});
@@ -380,10 +386,86 @@ TEST_CASE("runtime.siege_attack_without_local_contact_requests_support") {
         CHECK_FALSE((own->order && own->order->status == OrderStatus::Active &&
             own->order->type == OrderType::Attack && own->order->target_regiment == RegimentId{2}));
     }
-    CHECK(std::ranges::any_of(state.communications.messages, [&](const auto &message) {
-        const auto *report = std::get_if<c::SituationReport>(&message.payload);
-        return report && report->kind == c::ReportKind::NeedSupport && report->about_task == attack.id;
-    }));
+    if (tracked)
+        CHECK(std::ranges::any_of(state.communications.messages, [&](const auto &message) {
+            const auto *report = std::get_if<c::SituationReport>(&message.payload);
+            return report && report->kind == c::ReportKind::NeedSupport && report->about_task == attack.id;
+        }));
+}
+
+TEST_CASE("runtime.siege_routine_attack_holds_until_local_contact_or_staging") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = true;
+    scenario.rules.adaptive_battle = scenario.rules.regiment_tactics = true;
+    scenario.fortress = MarchFortressLayout({360, 260}, MarchTerrain::EasternDaykan);
+    scenario.regiments[0].pose.position = {-128.f, 26.9f, 0.f};
+    scenario.regiments[1].pose.position = {-50.f, 5.f, 7.58f};
+    scenario.regiments[1].wall_detachment = true;
+    scenario.regiments[2].pose.position = {-125.f, 39.f, 0.f};
+    std::erase_if(scenario.units, [](const auto &unit) {
+        return unit.regiment == RegimentId{2} && unit.id != UnitId{5};
+    });
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto &profile = *std::ranges::find(scenario.command_setup->hierarchy.officers, OfficerId{1}, &c::OfficerProfile::officer);
+    profile.command_radius_m = 100.f;
+    profile.initiative = profile.aggression = 1.f;
+    profile.caution = 0.f;
+    profile.reevaluation_ticks = 5;
+
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &state = *world.command_state;
+    // Keep higher command quiet while testing repeated local initiative.
+    for (auto &runtime : state.nodes)
+        if (runtime.node != c::NodeId{4})
+            runtime.schedule.next_think_tick = 100;
+    const auto situation = c::BuildSituation(world, state.hierarchy, {4}, world.tick);
+    REQUIRE(situation.value);
+    const auto contact = std::ranges::find(situation.value->contacts, RegimentId{2}, &c::KnownContact::regiment);
+    REQUIRE(contact != situation.value->contacts.end());
+    CHECK(contact->source == c::ObservationSource::Direct);
+    auto &own = *FindRegiment(world, {1});
+    REQUIRE(ObserveRegiment(world, own).enemies.empty());
+    const FlatNavigationService nav;
+    const auto step_commands = [&] {
+        REQUIRE(c::UpdateCommand(world, nav).status == c::StubStatus::Ready);
+        UpdateOfficers(world, nav);
+        state.communications.messages.clear();
+        ++world.tick;
+    };
+    for (int tick = 0; tick < 40; ++tick)
+        step_commands();
+    CHECK(std::ranges::count_if(world.events, [&](const auto &event) {
+        return event.regiment == own.id && event.kind == EventKind::OrderChanged && event.reason == "order delivered";
+    }) == 1);
+    REQUIRE(own.order);
+    CHECK(own.order->type == OrderType::Hold);
+    CHECK(own.order->status == OrderStatus::Active);
+
+    SUBCASE("a higher priority siege move takes effect immediately") {
+        const Order stage{.id={900}, .recipient={1}, .type=OrderType::MoveTo,
+                          .priority=PlayerOrderPriority - 1, .point=own.pose.position + Vec3{0.f, 3.f, 0.f}};
+        REQUIRE(SubmitOrder(world, stage) == Status::Ok);
+        step_commands();
+        REQUIRE(own.order);
+        CHECK(own.order->id == stage.id);
+        CHECK(own.order->status == OrderStatus::Active);
+        CHECK_FALSE(own.route.empty());
+    }
+    SUBCASE("the routine attack starts once the target can be observed locally") {
+        own.pose.position.x += 32.f;
+        for (const auto id : own.units)
+            FindUnit(world, id)->pose.position.x += 32.f;
+        REQUIRE_FALSE(ObserveRegiment(world, own).enemies.empty());
+        for (int tick = 0; tick < 20; ++tick)
+            step_commands();
+        REQUIRE(own.order);
+        CHECK(own.order->type == OrderType::Attack);
+        CHECK(own.order->status == OrderStatus::Active);
+        CHECK(own.ai_target == RegimentId{2});
+    }
 }
 
 TEST_CASE("runtime.siege_hold_blocks_advances_into_each_newly_occupied_post") {

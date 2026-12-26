@@ -1356,8 +1356,11 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d.target = {};
             d.reason = "hold the line after losing sight of the fleeing enemy";
         }
-        if (tactical && w.scenario.fortress && task && !task->player_revision &&
-            task->staff_directive == command::StaffDirective::None && !player_order && active &&
+        const bool autonomous_assignment = task
+            ? !task->player_revision && task->staff_directive == command::StaffDirective::None
+            : w.command_state && resolved.priority == 0;
+        if (tactical && w.scenario.fortress && active && autonomous_assignment && !player_order &&
+            !resolved.player_revision && !HasPersonalOrder(r) &&
             !r.panic && !r.melee_engaged && !r.flight_capable && !flank &&
             resolved.type == OrderType::Attack && resolved.target_regiment && d.action == OrderType::Hold &&
             r.waypoint >= r.route.size() && resolved.point.z - r.pose.position.z >= 3.f &&

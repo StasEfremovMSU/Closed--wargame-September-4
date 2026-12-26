@@ -1485,7 +1485,8 @@ PathResult FindCorridorMarchRoute(const NavigationService &navigation, const Wor
 }
 
 bool CanRefileMarchHere(const World &world, const RegimentState &r, FormationSpec next) {
-    if (next.spacing_m < 2.f * next.body_radius_m || !CanReformRegimentHere(world, r, next))
+    // At a full body diameter per post, soldiers can lock each other out of the new files.
+    if (next.spacing_m <= 2.f * next.body_radius_m || !CanReformRegimentHere(world, r, next))
         return false;
     auto candidate = r;
     candidate.formation = next;

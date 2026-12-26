@@ -197,12 +197,26 @@ bool FRegimentTacticalCorridorPreviewTest::RunTest(const FString&)
         bSawColumn && Regiment->order && Regiment->order->status == battle::OrderStatus::Completed &&
         Regiment->formation == March.formation && battle::Distance(Regiment->pose.position, Destination) < .02f);
 
-    // With no spare room between figures, the authored column has the same
-    // file count and spacing as the automatic corridor layout.
-    Scenario.regiments.front().formation.body_radius_m = .5f;
+    auto DenseScenario = Scenario;
+    DenseScenario.regiments.front().formation.body_radius_m = .5f;
+    auto Dense = battle::CreateWorld(DenseScenario, 2);
+    if (!TestTrue(TEXT("Create a formation with bodies touching across its files"),
+        Dense && battle::AcquireControl(Dense.value, {1}) == battle::Status::Ok))
+        return false;
+    const auto DenseRoutes = PreviewManeuver(Dense.value, Navigation, March.id, Destination, {}, false);
+    TestTrue(TEXT("A formation with zero clearance cannot fold at the corridor"),
+        DenseRoutes.size() == 1 && !DenseRoutes.front().bReachable);
+
+    // Start the regiment at the spacing of its authored travel column while
+    // keeping the broad frontage that needs to fold at the corridor.
+    Scenario.regiments.front().formation.spacing_m = 1.25f;
+    const auto AuthoredColumn = battle::TravelColumnFormation(Scenario.regiments.front().formation);
+    auto StartingLine = Scenario.regiments.front().formation;
+    StartingLine.spacing_m = AuthoredColumn.spacing_m;
     auto Pinned = battle::CreateWorld(Scenario, 2);
     if (!TestTrue(TEXT("Start a second crossing with the matching authored column"),
-        Pinned && battle::AcquireControl(Pinned.value, {1}) == battle::Status::Ok))
+        Pinned && battle::ReformRegiment(Pinned.value, March.id, StartingLine) == battle::Status::Ok &&
+        battle::AcquireControl(Pinned.value, {1}) == battle::Status::Ok))
         return false;
     auto& PinWorld = Pinned.value;
     const auto PinRoutes = PreviewManeuver(PinWorld, Navigation, March.id, Destination, {}, false);
@@ -216,7 +230,6 @@ bool FRegimentTacticalCorridorPreviewTest::RunTest(const FString&)
             return false;
         Commands.clear();
     }
-    const auto AuthoredColumn = battle::TravelColumnFormation(Scenario.regiments.front().formation);
     if (!TestTrue(TEXT("The automatic column matches the authored selection"),
         PinRegiment->march_corridor && PinRegiment->formation == AuthoredColumn))
         return false;

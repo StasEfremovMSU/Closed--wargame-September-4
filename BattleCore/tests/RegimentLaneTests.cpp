@@ -830,7 +830,9 @@ TEST_CASE("navigation.corridor_reform") {
     enum class Replacement { None, ArrivalWidth, ReformWidth, KeepWidth, EarlyKeepWidth, EarlyArrivalWidth,
                              ReformShape, Casualties };
     auto replacement = Replacement::None;
+    bool zero_clearance = false;
     SUBCASE("the line assembles beyond the corridor") {}
+    SUBCASE("touching ranks cannot automatically refile into a column") { zero_clearance = true; }
     SUBCASE("a new personal width assignment keeps the column") { replacement = Replacement::ArrivalWidth; }
     SUBCASE("an immediate width change keeps the selected formation") { replacement = Replacement::ReformWidth; }
     SUBCASE("an explicit command to keep the current width pins the column") { replacement = Replacement::KeepWidth; }
@@ -848,7 +850,7 @@ TEST_CASE("navigation.corridor_reform") {
     scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
     scenario.field_bounds = TerrainFieldBounds{22.f, 8.f};
     scenario.regiments[0].pose = {{-13.f, -1.6f, 0.f}, 0.f};
-    scenario.regiments[0].formation = {6, 1.f, .25f};
+    scenario.regiments[0].formation = {6, 1.f, zero_clearance ? .5f : .25f};
     scenario.regiments[1].pose = {{-15.f, 4.f, 0.f}, 0.f};
     scenario.regiments[1].formation = {2, .8f, .2f};
     scenario.regiments[1].team = scenario.regiments[0].team;
@@ -860,6 +862,14 @@ TEST_CASE("navigation.corridor_reform") {
     auto &world = created.value;
     auto &march = world.regiments.front();
     const GridNavigationService navigation(scenario.obstacles, .5f, 89, 33, {-22.f, -8.f, 0.f});
+    if (zero_clearance) {
+        const Vec3 destination{13.f, .8f, 0.f};
+        REQUIRE(FindGroundMarchRoute(navigation, world, march, destination, 0.f).status == Status::NoPath);
+        const auto preview = FindCorridorMarchRoute(navigation, world, march, destination, 0.f, true);
+        CHECK(preview.status == Status::NoPath);
+        CHECK(preview.corridor_columns == 0u);
+        return;
+    }
     Order hold;
     hold.recipient = world.regiments.back().id;
     hold.type = OrderType::Hold;

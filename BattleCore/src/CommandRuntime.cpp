@@ -2365,6 +2365,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         const auto *siege_bounds = world.scenario.rules.local_melee && siege && world.scenario.field_bounds
             ? &*world.scenario.field_bounds : nullptr;
         StubResult<DecisionProposal> decision;
+        std::optional<Perception> execution_contacts;
         std::vector<FieldCommitment> provisional_flanks;
         if (auto front = detail::ThinkFront(world, navigation, context))
             decision = {StubStatus::Ready, std::move(front), "Assigned front sector."};
@@ -2585,6 +2586,19 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         case Level::Regiment:
             if (auto *regiment = FindRegiment(world, node.regiment)) {
                 context.current_formation = regiment->formation;
+                if (context.tactical_command && world.scenario.fortress && !regiment->flight_capable) {
+                    // A staff observation can reach farther than a regiment's effective
+                    // sight or weapon range. A local attack on a high target needs contact.
+                    context.can_approach = [&, regiment](NodeId, const KnownContact &target) {
+                        if (target.estimated_pose.position.z - regiment->pose.position.z < 3.f ||
+                            regiment->melee_engaged || regiment->waypoint < regiment->route.size())
+                            return true;
+                        if (!execution_contacts)
+                            execution_contacts = ObserveRegiment(world, *regiment);
+                        return std::ranges::find(execution_contacts->enemies, target.regiment, &Contact::id) !=
+                               execution_contacts->enemies.end();
+                    };
+                }
                 context.in_melee_with = [&, regiment](RegimentId enemy) {
                     return InMeleeWith(world, *regiment, enemy);
                 };

@@ -93,9 +93,14 @@ const KnownContact *ArbitrateLocalAttack(const BrainContext &c, Prepared &p, con
     p.memory.pending_attack_target = {};
     const KnownContact *incumbent = nullptr, *candidate = nullptr;
     float incumbent_score = 0.f, candidate_score = 0.f;
+    bool awaiting_contact = false;
     for (const auto &contact : c.situation->contacts) {
         if (contact.source != ObservationSource::Direct || !KnownEnemy(c, contact))
             continue;
+        if (c.can_approach && !c.can_approach(c.node->id, contact)) {
+            awaiting_contact = true;
+            continue;
+        }
         const auto score = Opportunity(c.situation->own, contact);
         if (contact.regiment == prior) {
             if (AttackWorthwhile(c, contact)) {
@@ -113,6 +118,8 @@ const KnownContact *ArbitrateLocalAttack(const BrainContext &c, Prepared &p, con
         reason = prior ? (candidate ? "Current attack no longer viable. Attack a viable observed enemy."
                                    : "Current attack no longer viable. Hold pending orders.")
                        : (candidate ? "Attack a viable observed enemy." : "Hold pending orders.");
+        if (!candidate && awaiting_contact)
+            reason = "Hold until the reported enemy is in local contact.";
         return candidate;
     }
     reason = "Maintain the current local attack.";

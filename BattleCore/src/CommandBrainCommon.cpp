@@ -319,7 +319,8 @@ DecisionProposal Finish(const BrainContext &c, Prepared p, FsmState state, TaskS
         before.state == FsmState::Attacking && state != before.state &&
         std::ranges::none_of(c.situation->contacts, [&](const auto &contact) {
             return contact.regiment == before.target && KnownEnemy(c, contact) &&
-                   contact.source != ObservationSource::Memory;
+                   contact.source != ObservationSource::Memory &&
+                   (p.task || !c.tactical_command || !c.can_approach || c.can_approach(c.node->id, contact));
         });
     bool emergency = c.situation->own.panic || !c.node->commander || status == TaskStatus::Failed ||
                      status == TaskStatus::Cancelled || status == TaskStatus::Completed ||
