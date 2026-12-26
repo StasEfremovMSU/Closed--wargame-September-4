@@ -827,12 +827,13 @@ TEST_CASE("navigation.soldiers_from_the_same_formation_can_swap_posts") {
 }
 
 TEST_CASE("navigation.corridor_reform") {
-    enum class Replacement { None, ArrivalWidth, ReformWidth, ReformShape };
+    enum class Replacement { None, ArrivalWidth, ReformWidth, ReformShape, Casualties };
     auto replacement = Replacement::None;
     SUBCASE("the line assembles beyond the corridor") {}
     SUBCASE("a new personal width assignment keeps the column") { replacement = Replacement::ArrivalWidth; }
     SUBCASE("an immediate width change keeps the selected formation") { replacement = Replacement::ReformWidth; }
     SUBCASE("an immediate shape change leaves a valid snapshot") { replacement = Replacement::ReformShape; }
+    SUBCASE("a casualty refill preserves the deploy frontage") { replacement = Replacement::Casualties; }
 
     auto scenario = test::Duel(12);
     scenario.rules.tactical_command = true;
@@ -900,6 +901,25 @@ TEST_CASE("navigation.corridor_reform") {
         }
         if (replacement != Replacement::None && saw_narrow && !new_width && march.pose.position.x > -8.f) {
             REQUIRE(march.march_corridor);
+            if (replacement == Replacement::Casualties) {
+                for (const auto id : std::span(march.units).subspan(2)) {
+                    auto &unit = *FindUnit(world, id);
+                    unit.alive = false;
+                    unit.health = 0.f;
+                    unit.control = ControlMode::Dead;
+                }
+                march.units.resize(2);
+                CloseCasualtyGaps(world, march, true);
+                CHECK(march.formation.columns == 2u);
+                REQUIRE(march.march_corridor);
+                CHECK(march.march_corridor->deploy_columns == 6u);
+                CHECK(march.march_corridor->forming);
+                const nlohmann::json snapshot = Capture(world);
+                const auto restored = Restore(snapshot.get<Snapshot>());
+                REQUIRE(restored);
+                CHECK(StateHash(restored.value) == StateHash(world));
+                return;
+            }
             if (replacement == Replacement::ArrivalWidth) {
                 auto adjusted = move;
                 adjusted.move_columns = march.formation.columns;

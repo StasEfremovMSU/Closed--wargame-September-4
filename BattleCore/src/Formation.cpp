@@ -1137,12 +1137,20 @@ void CloseCasualtyGaps(World &w, RegimentState &r, bool preserve_march_lane) {
     }
     auto formation = r.formation;
     formation.columns = std::min(formation.columns, uint32_t(r.units.size()));
+    const auto refile = [&] {
+        const auto corridor = r.march_corridor;
+        if (ReformRegiment(w, r.id, formation) == Status::Ok && corridor && !r.march_corridor) {
+            // Casualties can only narrow the current layout. The column still
+            // uses its original deployment width after the survivors gather.
+            r.march_corridor = MarchCorridor{corridor->deploy_columns, true};
+        }
+    };
     if (!preserve_march_lane) {
-        ReformRegiment(w, r.id, formation);
+        refile();
     } else if (CanReformRegimentHere(w, r, formation)) {
         // The smaller footprint still fits the existing detour.
         auto march_lane = std::move(r.march_lane);
-        ReformRegiment(w, r.id, formation);
+        refile();
         r.march_lane = std::move(march_lane);
     }
 }
