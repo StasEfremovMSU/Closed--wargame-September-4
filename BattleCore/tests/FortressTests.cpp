@@ -2091,3 +2091,98 @@ TEST_CASE("fortress.two_lane_breach keeps concurrent formations in distinct path
     CHECK(concurrent == !narrow_exit);
     CHECK(both_crossed);
 }
+
+TEST_CASE("fortress.assault_allocation allocates physical breach lanes before queueing relief") {
+    bool narrow_exit = false;
+    SUBCASE("independent paths") {}
+    SUBCASE("one safe exit") { narrow_exit = true; }
+    auto scenario = test::Duel();
+    scenario.rules.tactical_command = true;
+    scenario.rules.regiment_tactics = true;
+    InstallFortress(scenario);
+    const Obstacle breach{-.8f, -3.f, .8f, 3.f, false};
+    const Obstacle gate{-.8f, 7.f, .8f, 8.5f, false};
+    const auto west = scenario.obstacles[2];
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    scenario.obstacles.push_back({breach.min_x, west.min_y, breach.max_x, breach.min_y, false});
+    scenario.obstacles.push_back(breach);
+    scenario.obstacles.push_back({breach.min_x, breach.max_y, breach.max_x, gate.min_y, false});
+    scenario.obstacles.push_back(gate);
+    scenario.obstacles.push_back({gate.min_x, gate.max_y, gate.max_x, west.max_y, false});
+    if (narrow_exit)
+        scenario.obstacles.push_back({1.18f, -3.f, 4.f, -.5f, false});
+    scenario.siege_segments = {{breach, SiegeSegmentKind::Wall}, {gate, SiegeSegmentKind::Gate}};
+    auto &defender = scenario.regiments.front();
+    defender.pose.position = {14.f, 8.f, 0.f};
+    defender.speed = 0.f;
+    scenario.units.front().pose = defender.pose;
+    scenario.units.front().speed = 0.f;
+    auto &lead = scenario.regiments.back();
+    lead.pose.position = {-3.f, narrow_exit ? 1.5f : -1.5f, 0.f};
+    lead.formation = {1, .7f, .23f};
+    lead.speed = 3.f;
+    scenario.units.back().pose = lead.pose;
+    scenario.units.back().speed = 3.f;
+    const auto company = lead;
+    const auto figure = scenario.units.back();
+    for (unsigned id = 3; id <= 13; ++id) {
+        auto reserve = company;
+        reserve.id = {id};
+        reserve.pose.position = id == 3 ? Vec3{-3.f, narrow_exit ? .25f : 1.5f, 0.f} :
+            Vec3{-13.f - float(id), float(id - 4) - 5.f, 0.f};
+        auto soldier = figure;
+        soldier.id = {id};
+        soldier.regiment = reserve.id;
+        soldier.pose = reserve.pose;
+        scenario.regiments.push_back(reserve);
+        scenario.units.push_back(soldier);
+    }
+    auto made = CreateWorld(scenario, 8513);
+    REQUIRE(made);
+    auto &world = made.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    world.tick = 30;
+    for (auto &regiment : world.regiments)
+        if (regiment.team == 1)
+            regiment.siege_assault_release = world.tick;
+    auto &player = *FindRegiment(world, {4});
+    player.order = Order{.id = {world.next_order_id++}, .recipient = player.id, .type = OrderType::MoveTo,
+        .priority = PlayerOrderPriority, .point = {-22.f, -4.f, 0.f}, .status = OrderStatus::Active,
+        .player_direct = true};
+    REQUIRE(DamageSiegeSegment(world, 1, {2}, SiegeWallHits));
+    FlatNavigationService nav;
+    const auto assigned = [](const Order &order) {
+        return order.type == OrderType::MoveTo && order.point.x > 0.f && order.priority == SiegeAssaultPriority;
+    };
+    const auto sources = SiegePotentialDebug(world, false);
+    CHECK(std::ranges::count(sources, SiegePotentialKind::Breach, &SiegePotentialPoint::kind) ==
+          (narrow_exit ? 1 : 2));
+    PlanFortressAssault(world, nav);
+    REQUIRE(std::ranges::count_if(world.pending_orders, assigned) == (narrow_exit ? 1 : 2));
+    const auto planned = SiegePassageAssignmentsDebug(world);
+    REQUIRE(planned.size() == (narrow_exit ? 1 : 2));
+    CHECK(std::ranges::all_of(planned, [](const auto &lane) { return lane.pending && lane.segment == 1; }));
+    if (!narrow_exit)
+        CHECK(std::abs(planned[0].exit.y - planned[1].exit.y) >= .46f);
+    CHECK(std::ranges::any_of(world.pending_orders, [&](const Order &order) {
+        return order.recipient == RegimentId{2} && assigned(order);
+    }));
+    if (!narrow_exit)
+        CHECK(std::ranges::any_of(world.pending_orders, [&](const Order &order) {
+            return order.recipient == RegimentId{3} && assigned(order);
+        }));
+    CHECK(std::ranges::none_of(world.pending_orders, [&](const Order &order) {
+        return order.recipient == player.id;
+    }));
+    PlanFortressAssault(world, nav);
+    CHECK(std::ranges::count_if(world.pending_orders, assigned) == (narrow_exit ? 1 : 2));
+
+    REQUIRE(Step(world, {}, {}, nav));
+    for (const auto &lane : planned) {
+        const auto *owner = FindRegiment(world, lane.regiment);
+        REQUIRE(owner->fortress_transit);
+        CHECK(owner->fortress_transit->entry == lane.entry);
+        CHECK(owner->fortress_transit->exit == lane.exit);
+    }
+}

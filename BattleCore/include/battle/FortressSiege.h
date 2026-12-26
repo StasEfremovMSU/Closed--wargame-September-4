@@ -53,6 +53,14 @@ struct SiegeClimbJam {
     bool going_up;
 };
 std::vector<SiegeClimbJam> SiegeClimbJamsDebug(const World &);
+struct SiegePassageAssignment {
+    RegimentId regiment;
+    uint32_t segment;
+    Vec3 entry, exit;
+    Pose assembly;
+    bool pending;
+};
+std::vector<SiegePassageAssignment> SiegePassageAssignmentsDebug(const World &);
 // Ground values range from 0 to 100. Only terrain samples have nonzero spacing.
 // Rampart values are ranks, with 1 the highest priority.
 std::vector<SiegePotentialPoint> SiegePotentialDebug(const World &, SiegePotentialLayer);

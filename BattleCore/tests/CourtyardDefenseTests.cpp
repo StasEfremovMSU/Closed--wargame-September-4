@@ -238,3 +238,20 @@ TEST_CASE("fortress.potential an emplaced ladder draws an idle reserve to its la
     CAPTURE(ReserveOrder(world)->point.y);
     CHECK(ReserveOrder(world)->point == post->position);
 }
+
+TEST_CASE("fortress.courtyard a pending relief assignment already covers an open gate") {
+    const auto fort = MarchFortressLayout({360, 260}, MarchTerrain::AntiqueFortress);
+    auto scenario = CourtPenetration(MarchTerrain::AntiqueFortress, fort.center, {-80.f, 0.f, 0.f});
+    scenario.rules.tactical_command = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    REQUIRE(ReserveOrder(world));
+    const auto relief = ReserveOrder(world)->id;
+    PlanFortressAssault(world, nav);
+    CHECK(std::ranges::count(world.pending_orders, RegimentId{1}, &Order::recipient) == 1);
+    CHECK(ReserveOrder(world)->id == relief);
+}
