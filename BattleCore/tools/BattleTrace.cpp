@@ -441,6 +441,8 @@ Result<bool> BattleTraceWriter::Begin(const std::filesystem::path &directory, co
         Json header = {{"version", 1}, {"start_tick", initial.tick}, {"seed", initial.seed},
                        {"group_policy", config.group_policy},
                        {"group_order_commitment", config.group_order_commitment}};
+        if (initial.paced_playback)
+            header["paced_playback"] = true;
         if (config.grid) {
             const auto &grid = *config.grid;
             header["grid"] = {{"cell_m", grid.cell_m}, {"width", grid.width},
@@ -716,6 +718,7 @@ Result<BattleTracePrefix> ReadTrace(const std::filesystem::path &directory,
             header.at("seed") != world.seed)
             return TraceError<BattleTracePrefix>("recording does not match the starting snapshot");
 
+        world.paced_playback = header.value("paced_playback", false);
         FlatNavigationService flat;
         std::optional<GridNavigationService> grid;
         if (header.contains("grid")) {

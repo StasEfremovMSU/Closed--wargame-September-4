@@ -493,3 +493,39 @@ TEST_CASE("replay.intent_stall_reports_real_fortress_throughput") {
     }
     CHECK(progressed);
 }
+
+TEST_CASE("replay.battle_trace_replays_paced_melee_from_disk") {
+    const test::TempDir temp;
+    auto scenario = test::Duel();
+    scenario.regiments[0].pose.position.x = 0.f;
+    scenario.regiments[1].pose.position.x = 1.f;
+    for (size_t i = 0; i < scenario.units.size(); ++i) {
+        auto &unit = scenario.units[i];
+        unit.pose = scenario.regiments[i].pose;
+        unit.health = 100.f;
+        unit.weapon.range = 2.f;
+        unit.weapon.windup_ticks = 6;
+        unit.weapon.cooldown_ticks = 20;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.paced_playback = true;
+    const FlatNavigationService nav;
+    io::BattleTraceWriter trace;
+    REQUIRE(trace.Begin(temp.path, world, {}));
+    REQUIRE(Step(world, {}, {}, nav));
+    const auto strike = std::ranges::find_if(world.events, [](const auto &event) {
+        return event.kind == EventKind::AttackLaunched && !event.projectile;
+    });
+    REQUIRE(strike != world.events.end());
+    CHECK(strike->due_tick == strike->tick + 4);
+    REQUIRE(trace.Record({}, world));
+    REQUIRE(trace.Finish(world));
+
+    const auto replay = io::ReplayBattleTrace(temp.path);
+    INFO((replay.diagnostics.empty() ? "" : replay.diagnostics.front().message));
+    REQUIRE(replay);
+    CHECK(replay.value.complete);
+    CHECK(replay.value.hash == StateHash(world));
+}
