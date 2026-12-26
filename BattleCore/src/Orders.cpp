@@ -1,7 +1,6 @@
 #include "battle/Orders.h"
 #include "battle/Control.h"
 #include "battle/Magic.h"
-#include "battle/Officers.h"
 #include "battle/World.h"
 #include "CommandBrainCommon.h"
 #include "FieldCombat.h"
@@ -47,13 +46,14 @@ Status SubmitOrder(World &w, const Order &input) {
     else
         w.next_order_id = std::max(w.next_order_id, o.id.value + 1);
     if (IsAttacking(o.type)) {
+        const bool search = w.scenario.rules.tactical_command && o.player_revision;
         bool target = true;
         if (o.target_unit) {
             auto *u = FindUnit(w, o.target_unit);
-            target = u && u->alive && UnitTeam(w, *u) != r->team;
+            target = u && (search || u->alive) && UnitTeam(w, *u) != r->team;
         } else if (o.target_regiment) {
             auto *t = FindRegiment(w, o.target_regiment);
-            target = t && !t->units.empty() && t->team != r->team;
+            target = t && (search || !t->units.empty()) && t->team != r->team;
         }
         if (!target) {
             o.status = OrderStatus::Failed;
@@ -194,34 +194,13 @@ void UpdatePersonalOrders(World &w) {
                 EndPersonalOrder(w, r, PersonalOrderEnd::Unreachable);
             continue;
         }
-        auto &order = *r.order;
+        const auto &order = *r.order;
         if (order.expiry_tick && order.expiry_tick <= w.tick) {
             EndPersonalOrder(w, r, PersonalOrderEnd::Expired);
             continue;
         }
         if (!left)
             continue;
-        if (personal.completion == PersonalCompletion::Attack) {
-            const auto *target = order.target_unit ? FindUnit(w, order.target_unit) : nullptr;
-            const auto enemy_id = target ? target->regiment : order.target_regiment;
-            const auto *enemy = FindRegiment(w, enemy_id);
-            if ((order.target_unit && (!target || !target->alive)) ||
-                (enemy_id && (!enemy || enemy->units.empty()))) {
-                order.status = OrderStatus::Completed;
-            } else if (order.status == OrderStatus::Active) {
-                constexpr float PursuitLimitM = 60.f;
-                const auto sight = ObserveRegiment(w, r);
-                const auto seen = std::ranges::find(sight.enemies, enemy_id, &Contact::id);
-                if (seen != sight.enemies.end()) {
-                    if (enemy->panic || Distance(seen->position, personal.objective) > PursuitLimitM)
-                        order.status = OrderStatus::Completed;
-                    else
-                        order.point = seen->position;
-                } else if (r.waypoint >= r.route.size() && Distance(r.pose.position, order.point) < .25f) {
-                    order.status = OrderStatus::Completed;
-                }
-            }
-        }
         if (order.status == OrderStatus::Failed || order.status == OrderStatus::Cancelled) {
             EndPersonalOrder(w, r, PersonalOrderEnd::Unreachable);
             continue;

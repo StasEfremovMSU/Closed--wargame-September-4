@@ -412,7 +412,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                 ApplyPersonalOrderResponse(w, order);
                 status = SubmitOrder(w, order);
             }
-            if (personal && status == Status::Ok) {
+            if (personal && !revision && status == Status::Ok) {
                 auto *recipient = FindRegiment(w, order.recipient);
                 CancelOfficerOrder(w, *recipient);
                 if (recipient->following_officer == source) {

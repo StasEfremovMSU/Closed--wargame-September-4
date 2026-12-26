@@ -758,6 +758,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         auto *r = FindRegiment(w, o.recipient);
         if (!r)
             continue;
+        if (o.expiry_tick && o.expiry_tick <= w.tick) {
+            Emit(w, EventKind::CommandRejected, r->id, "order expired before delivery");
+            continue;
+        }
         if (w.scenario.rules.tactical_command) {
             const auto &personal = r->personal_order;
             if (o.player_revision && personal &&
@@ -768,15 +772,11 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 continue;
             if (!o.player_revision && HasPersonalOrder(*r))
                 continue;
-            if (o.player_revision && HasPersonalOrder(*r) && InUnsafeOrderTransition(w, *r)) {
+            if (InUnsafeOrderTransition(w, *r)) {
                 o.delivery_tick = w.tick + 1;
                 w.pending_orders.push_back(o);
                 continue;
             }
-        }
-        if (o.expiry_tick && o.expiry_tick <= w.tick) {
-            Emit(w, EventKind::CommandRejected, r->id, "order expired before delivery");
-            continue;
         }
         if (RoutineOrderBlockedBySiegeEquipment(w, *r, o)) {
             Emit(w, EventKind::CommandRejected, r->id, "regiment assigned to siege equipment");
@@ -899,7 +899,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 continue;
             DetachFromInfantry(r);
         }
-        if (r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick)
+        const bool expired = r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick &&
+            !(w.scenario.rules.tactical_command && InUnsafeOrderTransition(w, r));
+        if (expired)
             r.fortress_transit.reset();
         else if (UpdateFortressTransit(w, r))
             continue;
@@ -952,7 +954,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             continue;
         }
         bool emergency = false;
-        if (r.ai_target) {
+        const bool personal_attack = w.scenario.rules.tactical_command && r.order &&
+            r.order->status == OrderStatus::Active && r.order->player_revision &&
+            IsAttacking(r.order->type) && HasPersonalOrder(r);
+        if (r.ai_target && !personal_attack) {
             auto *t = FindRegiment(w, r.ai_target);
             if (!t || t->units.empty()) {
                 r.ai_target = {};
@@ -964,7 +969,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     r.order->status = OrderStatus::Failed;
             }
         }
-        if (r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick) {
+        if (expired) {
             if (w.scenario.rules.regiment_tactics && IsTargetedPlayerHorseAttack(w, r))
                 r.decision_until = 0;
             r.order->status = OrderStatus::Cancelled;
@@ -1027,7 +1032,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             if (emergency)
                 r.decision_tick = 0;
         }
-        if (adaptive && active_order && IsAttacking(r.order->type) &&
+        if (adaptive && active_order && !personal_attack && IsAttacking(r.order->type) &&
             (r.order->target_unit || r.order->player_direct)) {
             const auto *target = r.order->target_unit ? FindUnit(w, r.order->target_unit) : nullptr;
             const auto *enemy = r.order->player_direct ?
@@ -1046,7 +1051,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
              r.order->type == OrderType::FallBack) &&
             Distance(r.pose.position, ordered_point) < .01f &&
             (!r.order->facing || std::abs(std::remainder(r.pose.yaw - *r.order->facing, 2 * Pi)) < .01f);
-        if (adaptive && !emergency && !completing_move && w.tick < r.decision_tick)
+        const bool at_attack_point = personal_attack && r.waypoint >= r.route.size() &&
+            Distance(r.pose.position, ordered_point) < .25f;
+        if (adaptive && !emergency && !completing_move && !at_attack_point && w.tick < r.decision_tick)
             continue;
         OfficerId commander = Commander(w, r.id);
         const auto *task = ActiveTaskForOrder(w, r);
@@ -1093,11 +1100,50 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             if (o.id == commander)
                 traits = {o.charisma, o.tactic_mind, o.lead_skill, o.lead_dist};
         Order resolved;
+        bool searching_personal_attack = false;
         if (active) {
             resolved = *r.order;
             if (r.flight_capable && !IsAttacking(resolved.type))
                 resolved.point.z = r.pose.position.z;
-            if (resolved.target_unit) {
+            if (personal_attack) {
+                constexpr float PursuitLimitM = 60.f;
+                bool observed_defeat = false;
+                std::optional<Vec3> observed_position;
+                if (resolved.target_unit) {
+                    // A singled-out figure can be beyond sight while its regiment is visible.
+                    const auto *figure = FindUnit(w, resolved.target_unit);
+                    if (figure && Distance(r.pose.position, figure->pose.position) <= RegimentSightRange &&
+                        (!w.scenario.hill || HillHasLineOfSight(*w.scenario.hill, r.pose.position, figure->pose.position))) {
+                        observed_defeat = !figure->alive;
+                        if (figure->alive) {
+                            resolved.target_regiment = figure->regiment;
+                            observed_position = figure->pose.position;
+                        }
+                    }
+                } else {
+                    const auto contact = std::ranges::find(p.enemies, resolved.target_regiment, &Contact::id);
+                    if (contact != p.enemies.end()) {
+                        observed_position = contact->position;
+                        observed_defeat = FindRegiment(w, contact->id)->panic;
+                    }
+                }
+                const bool outside_authority = observed_position &&
+                    Distance(*observed_position, r.personal_order->objective) > PursuitLimitM;
+                searching_personal_attack = !observed_position || outside_authority;
+                if (w.controlled != r.personal_order->officer &&
+                    (observed_defeat || outside_authority || (searching_personal_attack && at_attack_point))) {
+                    r.order->status = OrderStatus::Completed;
+                    r.route.clear();
+                    r.waypoint = 0;
+                    r.ai_action = OrderType::HoldLine;
+                    r.ai_target = {};
+                    continue;
+                }
+                if (!searching_personal_attack)
+                    resolved.point = r.order->point = *observed_position;
+                if (r.flight_capable && searching_personal_attack)
+                    resolved.point.z = ordered_point.z;
+            } else if (resolved.target_unit) {
                 if (auto *u = FindUnit(w, resolved.target_unit); u && u->alive)
                     resolved.target_regiment = u->regiment;
                 else {
@@ -1106,7 +1152,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     emergency = true;
                 }
             }
-            if (active && IsAttacking(resolved.type) && resolved.player_direct) {
+            if (active && !personal_attack && IsAttacking(resolved.type) && resolved.player_direct) {
                 const auto *target = FindRegiment(w, resolved.target_regiment);
                 if (!target || target->units.empty()) {
                     r.order->status = OrderStatus::Failed;
@@ -1162,6 +1208,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             Order attack;
             attack.type = OrderType::Attack;
             d = Evaluate(p, traits, &attack);
+        } else if (searching_personal_attack) {
+            d.regiment = r.id;
+            d.action = OrderType::Hold;
+            d.point = resolved.point;
         } else
             d = Evaluate(p, traits, active ? &resolved : nullptr);
         // A Bansrot company can break a much larger line. Do not price it out
@@ -1497,7 +1547,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     FormationRouteSegmentClear(w, r, r.route[r.waypoint]);
                 if (!existing_route)
                     d.path = FindSupportRoute(nav, w, r, d.point,
-                                              approach_report ? resolved.target_regiment : RegimentId{});
+                        approach_report && !searching_personal_attack ? resolved.target_regiment : RegimentId{});
                 if (!existing_route && d.path.status != Status::Ok) {
                     d.path = {Status::Ok, {}};
                     d.reason = line_fire ? "wait for a clear route to a firing position"

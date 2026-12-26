@@ -468,6 +468,11 @@ void CancelOfficerOrder(World &w, RegimentState &r) {
         ResetRegimentDecision(w, r);
     }
     if (state.movement_order) {
+        if (w.scenario.rules.tactical_command && r.order && r.order->id == state.movement_order &&
+            InUnsafeOrderTransition(w, r)) {
+            ClearActiveState(state);
+            return;
+        }
         std::erase_if(w.pending_orders, [&](const Order &order) { return order.id == state.movement_order; });
         if (r.order && r.order->id == state.movement_order && r.order->status != OrderStatus::Completed) {
             r.order.reset();

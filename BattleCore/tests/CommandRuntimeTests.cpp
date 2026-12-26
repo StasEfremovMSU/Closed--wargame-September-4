@@ -4,6 +4,7 @@
 #include "../src/CommandBrainCommon.h"
 #include "ReplayIo.h"
 #include "battle/Snapshot.h"
+#include "battle/Control.h"
 #include "battle/Officers.h"
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
@@ -708,6 +709,86 @@ TEST_CASE("runtime.tactical_handoff_matches_batched_and_streamed_input") {
     const auto *own = FindRegiment(streamed.value, {1});
     REQUIRE(own->personal_order);
     CHECK(own->personal_order->end == PersonalOrderEnd::Completed);
+}
+
+TEST_CASE("runtime.personal_attack_searches_the_last_observed_position") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = scenario.rules.adaptive_battle = true;
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &company = *FindRegiment(world, {1});
+    auto &enemy = *FindRegiment(world, {2});
+    const auto reported = enemy.pose.position;
+    const UnitId captain{1};
+    Command attack;
+    attack.kind = CommandKind::IssueOrder;
+    attack.unit = captain;
+    attack.order = {.issuer = {1}, .recipient = company.id, .type = OrderType::Attack,
+                    .priority = PlayerOrderPriority, .point = reported};
+    SUBCASE("regiment destroyed while out of sight") { attack.order.target_regiment = enemy.id; }
+    SUBCASE("figure destroyed while out of sight") { attack.order.target_unit = enemy.units.front(); }
+    const CommandEnvelope input[]{
+        {world.tick, 1, {.kind = CommandKind::AcquireControl, .unit = captain}},
+        {world.tick, 2, attack}
+    };
+    FlatNavigationService nav;
+    REQUIRE(Step(world, input, {}, nav));
+    REQUIRE(company.order);
+    REQUIRE(company.order->status == OrderStatus::Active);
+    REQUIRE(HasPersonalOrder(company));
+    const auto last_observed_position = company.order->point;
+    REQUIRE(ReleaseControl(world, captain) == Status::Ok);
+    for (const auto id : enemy.units) {
+        auto *unit = FindUnit(world, id);
+        unit->pose.position.x += 120.f;
+        unit->alive = false;
+        unit->health = 0.f;
+        unit->control = ControlMode::Dead;
+    }
+    enemy.pose.position.x += 120.f;
+    enemy.units.clear();
+    for (unsigned tick = 0; tick < 25; ++tick) {
+        REQUIRE(c::UpdateCommand(world, nav).status == c::StubStatus::Ready);
+        UpdateOfficers(world, nav);
+        ++world.tick;
+    }
+    CHECK(HasPersonalOrder(company));
+    REQUIRE(company.order);
+    CHECK(company.order->status == OrderStatus::Active);
+    CHECK(company.order->point == last_observed_position);
+    CHECK(company.ai_action == OrderType::MoveTo);
+    REQUIRE_FALSE(company.route.empty());
+    CHECK(company.route.back().position == last_observed_position);
+}
+
+TEST_CASE("runtime.positional_personal_attack_finishes_on_the_designated_line") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.tactical_command = scenario.rules.adaptive_battle = true;
+    auto created = CreateWorld(scenario, 52);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &company = *FindRegiment(world, {1});
+    const Vec3 line{-10.f, 3.f, 0.f};
+    Command attack;
+    attack.kind = CommandKind::IssueOrder;
+    attack.unit = {1};
+    attack.order = {.issuer = {1}, .recipient = company.id, .type = OrderType::Attack,
+                    .priority = PlayerOrderPriority, .point = line};
+    const CommandEnvelope input[]{
+        {0, 1, {.kind = CommandKind::AcquireControl, .unit = {1}}},
+        {0, 2, attack},
+        {1, 3, {.kind = CommandKind::AcquireControl, .unit = {2}}}
+    };
+    FlatNavigationService nav;
+    REQUIRE(Step(world, input, {}, nav));
+    REQUIRE(HasPersonalOrder(company));
+    CHECK(company.order->status == OrderStatus::Active);
+    for (unsigned tick = 0; tick < 140 && HasPersonalOrder(company); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(company.personal_order);
+    CHECK(company.personal_order->end == PersonalOrderEnd::Completed);
+    CHECK(Distance(company.pose.position, line) < .75f);
 }
 
 TEST_CASE("runtime.courier_route_and_death_are_checked") {

@@ -789,11 +789,16 @@ TEST_CASE("fortress.autonomous attackers keep a firing battery back and send inf
 TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
     bool player_egress = false;
     bool cancel = false;
+    bool tactical = false;
+    bool voice = false;
     SUBCASE("autonomous ingress") {}
     SUBCASE("ordered egress") { player_egress = true; }
     SUBCASE("replacement order stops the passage") { player_egress = cancel = true; }
+    SUBCASE("first personal order waits for an autonomous crossing") { player_egress = tactical = true; }
+    SUBCASE("replacement waits for a voice movement crossing") { player_egress = tactical = voice = true; }
     auto scenario = test::Duel(24);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.tactical_command = scenario.rules.local_player_signals = tactical;
     scenario.units.erase(scenario.units.begin(), scenario.units.begin() + 23);
     InstallFortress(scenario);
     const auto west = scenario.obstacles[2];
@@ -828,6 +833,9 @@ TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
     sapper.pose.position = {-28.f, 15.f, 0.f};
     scenario.units.push_back(sapper);
     scenario.officers.push_back({{1}, sapper.id, 1});
+    const UnitId crossing_officer{48};
+    if (tactical)
+        scenario.officers.push_back({{2}, crossing_officer, 2});
     auto created = CreateWorld(scenario, 460);
     REQUIRE(created);
     auto &world = created.value;
@@ -841,13 +849,14 @@ TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
         advance.type = OrderType::MoveTo;
         advance.point = {-14.f, -3.f, 0.f};
         advance.priority = PlayerOrderPriority;
-        advance.player_direct = true;
+        advance.player_direct = !tactical;
         REQUIRE(SubmitOrder(world, advance) == Status::Ok);
     }
     const GridNavigationService nav(world.scenario.obstacles, .8f, 120, 70, {-40.f, -28.f, 0.f});
     const auto all_crossed = [&] {
         return std::ranges::all_of(std::span(world.units).subspan(1, 24), [&](const UnitState &unit) {
-            return unit.alive && (player_egress ? unit.pose.position.x < -4.f : unit.pose.position.x > 4.f);
+            return (tactical && unit.id == crossing_officer) ||
+                (unit.alive && (player_egress ? unit.pose.position.x < -4.f : unit.pose.position.x > 4.f));
         });
     };
     const auto assembled = [&] {
@@ -867,6 +876,49 @@ TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
             CHECK(StateHash(restored.value) == StateHash(world));
             world = std::move(restored.value);
             restored_midpassage = true;
+            if (tactical) {
+                const CommandEnvelope acquire{world.tick, 1, {
+                    .kind = CommandKind::AcquireControl, .unit = crossing_officer}};
+                REQUIRE(Step(world, {&acquire, 1}, {}, nav));
+                auto &regiment = *FindRegiment(world, {2});
+                REQUIRE(regiment.fortress_transit);
+                REQUIRE(regiment.order);
+                const auto crossing = regiment.order->id;
+                if (voice) {
+                    const command::IssueRevision revision{acquire.tick, acquire.sequence};
+                    regiment.order->issuer = {2};
+                    regiment.order->player_direct = true;
+                    regiment.order->player_revision = revision;
+                    regiment.officer_order = {.action = OfficerOrderAction::Advance, .issuer = crossing_officer,
+                        .movement_order = crossing, .started_tick = world.tick, .active_until = world.tick + 55};
+                    regiment.officer_order.ready_ticks[size_t(OfficerOrderAction::Advance) - 1] = world.tick + 200;
+                    regiment.personal_order = PersonalOrder{revision, crossing_officer, crossing,
+                        PersonalCompletion::Arrive, PersonalOrderEnd::None, regiment.order->point};
+                }
+                Command hold;
+                hold.kind = CommandKind::IssueOrder;
+                hold.unit = crossing_officer;
+                hold.order = {.issuer = {2}, .recipient = {2}, .type = OrderType::HoldLine,
+                    .priority = PlayerOrderPriority, .point = opposite_side.position};
+                const CommandEnvelope replacement{world.tick, 2, hold};
+                REQUIRE(Step(world, {&replacement, 1}, {}, nav));
+                REQUIRE(regiment.fortress_transit);
+                CHECK(regiment.fortress_transit->order == crossing);
+                REQUIRE(regiment.order);
+                CHECK(regiment.order->id == crossing);
+                CHECK(std::ranges::any_of(world.pending_orders, [&](const auto &order) {
+                    return order.recipient == regiment.id && order.type == OrderType::HoldLine;
+                }));
+                for (unsigned wait = 0; wait < 1600 && regiment.fortress_transit; ++wait)
+                    REQUIRE(Step(world, {}, {}, nav));
+                CHECK_FALSE(regiment.fortress_transit);
+                CHECK(all_crossed());
+                for (unsigned wait = 0; wait < 20 && regiment.order->id == crossing; ++wait)
+                    REQUIRE(Step(world, {}, {}, nav));
+                CHECK(regiment.order->type == OrderType::HoldLine);
+                CHECK(regiment.order->id != crossing);
+                return;
+            }
             if (cancel) {
                 Order hold;
                 hold.recipient = {2};
