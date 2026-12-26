@@ -22,6 +22,8 @@ struct PathRequest {
     bool face_travel{};
     bool smooth_fallback{};
     bool rolling_wheel{};
+    // Zero retains exhaustive routing. A limited preflight never caches an unproven failure.
+    uint32_t search_expansion_limit{};
 };
 struct PathResult {
     Status status{Status::Ok};
@@ -32,6 +34,7 @@ class NavigationService {
   public:
     virtual ~NavigationService() = default;
     virtual PathResult FindPath(const PathRequest &) const = 0;
+    virtual bool MatchesTerrain(std::span<const Obstacle>) const { return false; }
 };
 class FlatNavigationService : public NavigationService {
   public:
@@ -63,6 +66,7 @@ class GridNavigationService : public NavigationService {
                                    uint32_t width = 256, uint32_t height = 256,
                                    Vec3 origin = {-256, -256, 0});
     NavigationGridGeometry Geometry() const { return {cell_m_, width_, height_, origin_}; }
+    bool MatchesTerrain(std::span<const Obstacle>) const override;
     bool CanTraverse(Pose from, Pose to, FormationFootprint,
                      std::span<const FormationBlock> occupied = {}) const;
     PathResult FindPath(const PathRequest &) const override;

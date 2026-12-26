@@ -2920,6 +2920,16 @@ FieldPotential InspectFieldAssignment(const World &world, const NavigationServic
                                        *requested, lead, observations, {}, {}, support_goal);
     if (!own_live)
         return result;
+    if (own->action == TaskKind::Flank && own->intent.flank_waypoint) {
+        result.selected.reset();
+        const auto lane = std::ranges::find_if(result.candidates, [&](const auto &candidate) {
+            return IsFieldManeuver(candidate.sector) && candidate.rejection == FieldRejection::None &&
+                   candidate.pose == *own->intent.flank_waypoint;
+        });
+        if (lane != result.candidates.end())
+            result.selected = size_t(lane - result.candidates.begin());
+        return result;
+    }
     std::optional<FieldSector> dispatched;
     switch (own->action) {
     case TaskKind::Attack: dispatched = FieldSector::Front; break;

@@ -677,6 +677,12 @@ PathResult PlanFlankRoute(const NavigationService &navigation, const World &worl
     };
     PathResult best{Status::NoPath, {}};
     float best_length = std::numeric_limits<float>::infinity();
+    // The grid already sweeps those same terrain obstacles through its spatial
+    // index. Keep the world sweep for custom services or a different terrain map.
+    const bool grid_covers_terrain = observed && !sinena && navigation.MatchesTerrain(world.scenario.obstacles);
+    const auto constraint = observed && !grid_covers_terrain
+        ? std::function<bool(Pose, Pose)>(terrain) : segment_clear;
+    constexpr uint32_t ObservedExpansionLimit = 384;
     const auto right = Right(goal.yaw);
     const float turn_clearance = .5f * (std::hypot(size.width_m, size.depth_m) - size.width_m) + 1.f;
     const float toward_mover = Dot(moving.pose.position - staging.position, right) >= 0.f ? 1.f : -1.f;
@@ -685,9 +691,10 @@ PathResult PlanFlankRoute(const NavigationService &navigation, const World &worl
         const Pose turn{staging.position + right * shift, staging.yaw};
         if (!clear(turn, staging))
             continue;
-        const PathRequest request{moving.pose, turn.position, size, turn.yaw, padded,
-                                  world.scenario.rules.adaptive_battle || observed, false,
-                                  observed ? std::function<bool(Pose, Pose)>(terrain) : segment_clear};
+        PathRequest request{moving.pose, turn.position, size, turn.yaw, padded,
+                            world.scenario.rules.adaptive_battle || observed, false, constraint};
+        if (observed)
+            request.search_expansion_limit = ObservedExpansionLimit;
         auto route = sinena ? FindSinenaLane(request, radius, padded_clear) : navigation.FindPath(request);
         if (sinena && has_fire_wall && route.status == Status::NoPath)
             route = navigation.FindPath(request);
@@ -1589,6 +1596,10 @@ void GridNavigationService::BuildObstacleNode(size_t first, size_t count) {
     obstacle_nodes_[node_index].after_subtree = obstacle_nodes_.size();
 }
 
+bool GridNavigationService::MatchesTerrain(std::span<const Obstacle> obstacles) const {
+    return std::ranges::equal(obstacles_, obstacles);
+}
+
 bool GridNavigationService::CanTraverse(Pose a, Pose b, FormationFootprint fp,
                                         std::span<const FormationBlock> occupied) const {
     if (!Finite(a) || !Finite(b) || !std::isfinite(fp.width_m) || !std::isfinite(fp.depth_m) ||
@@ -1858,6 +1869,7 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     // Let cheap routes finish before trying the reverse proof. Only geometry is
     // queried in reverse, so any real route still observes the original callback order.
     int before_reverse_check = 1024;
+    uint32_t expanded = 0;
     while (!open.empty()) {
         const auto [estimate, negative_cost, n] = open.top();
         open.pop();
@@ -1869,6 +1881,8 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
             found = n;
             break;
         }
+        if (r.search_expansion_limit && expanded++ == r.search_expansion_limit)
+            return fail();
         if (before_reverse_check > 0 && --before_reverse_check == 0 && goal_is_unreachable()) {
             negative.Remember();
             return fail();

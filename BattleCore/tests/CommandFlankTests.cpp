@@ -549,3 +549,40 @@ TEST_CASE("runtime.field_readback_does_not_select_an_unreachable_dispatched_fron
     CHECK(FieldOption(preview, FieldSector::Front).rejection != FieldRejection::None);
     CHECK_FALSE(preview.selected);
 }
+
+TEST_CASE("runtime.field_readback_does_not_replace_a_still_dispatched_flank_with_a_fallback") {
+    auto scenario = OpenField();
+    AddFieldRegiment(scenario, {2}, {4}, {{-95.f, 0, 0}, 0});
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 121, 81, {-100, -40, 0});
+    c::TaskId dispatched;
+    for (unsigned tick = 0; tick < 100 && !dispatched; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        const auto &orders = world.command_state->nodes.front().sent_tasks;
+        const auto wing = std::ranges::find(orders, c::NodeId{12}, &c::CommandTask::recipient);
+        if (wing != orders.end() && wing->action == c::TaskKind::Flank)
+            dispatched = wing->id;
+    }
+    REQUIRE(dispatched);
+    const auto before = InspectFieldPotential(world, navigation, RegimentId{3});
+    REQUIRE(before.selected);
+    REQUIRE(before.candidates[*before.selected].sector == FieldSector::RearLeft);
+    auto *reserve = FindRegiment(world, RegimentId{4});
+    REQUIRE(reserve);
+    const Vec3 advance{87.f, 0, 0};
+    reserve->pose.position = reserve->pose.position + advance;
+    for (const auto id : reserve->units) {
+        auto *unit = FindUnit(world, id);
+        unit->pose.position = unit->pose.position + advance;
+    }
+    const auto after = InspectFieldPotential(world, navigation, RegimentId{3});
+    CHECK(FieldOption(after, FieldSector::RearLeft).rejection == FieldRejection::RearScreened);
+    CHECK_FALSE(after.selected);
+    const auto &orders = world.command_state->nodes.front().sent_tasks;
+    const auto wing = std::ranges::find(orders, c::NodeId{12}, &c::CommandTask::recipient);
+    REQUIRE(wing != orders.end());
+    CHECK(wing->id == dispatched);
+    CHECK(wing->action == c::TaskKind::Flank);
+}

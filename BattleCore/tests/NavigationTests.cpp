@@ -604,3 +604,17 @@ TEST_CASE("navigation.nearest_enemy_prunes") {
     CHECK(nearest->id == UnitId{1});
     CHECK(checks < 100);
 }
+
+TEST_CASE("navigation.speculative_search_budget_does_not_cache_an_unproven_failure") {
+    const std::vector<Obstacle> terrain{{-1.f, -4.f, 1.f, 4.f}};
+    const GridNavigationService navigation(terrain, 1.f, 41, 31, {-20.f, -15.f, 0.f});
+    const std::array occupied{FormationBlock{{{0.f, 12.f, 0.f}, 0.f}, {2.f, 2.f}}};
+    PathRequest approach{{{-10.f, 0.f, 0.f}, 0.f}, {10.f, 0.f, 0.f}, {2.f, 2.f}, 0.f, occupied};
+    approach.search_expansion_limit = 1;
+    CHECK(navigation.FindPath(approach).status == Status::NoPath);
+    approach.search_expansion_limit = 0;
+    const auto full = navigation.FindPath(approach);
+    REQUIRE(full.status == Status::Ok);
+    REQUIRE_FALSE(full.waypoints.empty());
+    CHECK(full.waypoints.back().position == approach.goal);
+}
