@@ -625,7 +625,9 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     ObserveExecutionPhase(w, ExecutionPhase::OfficerOrders, false);
     UpdateOfficerOrders(w);
     ObserveExecutionPhase(w, ExecutionPhase::OfficerOrders, true);
+    ObserveExecutionPhase(w, ExecutionPhase::FlightMovement, false);
     AdvancePegasusFlight(w);
+    ObserveExecutionPhase(w, ExecutionPhase::FlightMovement, true);
     if (!w.scenario.rules.regiment_tactics)
         UpdateMorale(w);
     ObserveExecutionPhase(w, ExecutionPhase::Command, false);
@@ -683,18 +685,25 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     ObserveExecutionPhase(w, ExecutionPhase::FormationMovement, false);
     AdvanceFormations(w, .05f, contact ? &*contact : nullptr);
     ObserveExecutionPhase(w, ExecutionPhase::FormationMovement, true);
+    ObserveExecutionPhase(w, ExecutionPhase::InfantryAttachment, false);
     for (auto [figure, member, previous] : figure_moves) {
         if (AttachedInfantry(*figure))
             AdvanceInfantryAttachment(w, *figure, .05f, nav, contact ? &*contact : nullptr);
         else
             UpdateInfantryAttachment(w, *figure, *member, previous);
     }
+    ObserveExecutionPhase(w, ExecutionPhase::InfantryAttachment, true);
     auto *controlled = FindUnit(w, w.controlled);
     const bool jumping = controlled && controlled->jump_started_tick;
     const bool dodging = controlled && w.tick < controlled->personal_combat.dodge_until;
     const auto controlled_circle = ControlledMagicCircleRegiment(w);
+    ObserveExecutionPhase(w, ExecutionPhase::ControlledMovement, false);
     AdvanceControlled(w, .05f, rear_rank, &nav, contact ? &*contact : nullptr);
+    ObserveExecutionPhase(w, ExecutionPhase::ControlledMovement, true);
+    ObserveExecutionPhase(w, ExecutionPhase::MagicSupport, false);
     AdvanceAutomaticMagicSupport(w, .05f, nav);
+    ObserveExecutionPhase(w, ExecutionPhase::MagicSupport, true);
+    ObserveExecutionPhase(w, ExecutionPhase::ControlledMovement, false);
     if (contact && !controlled_circle && !dodging) {
         if (controlled && controlled->alive &&
             !FortressDeckMeleePath(w, controlled->pose.position, controlled->pose.position)) {
@@ -704,17 +713,23 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                 controlled->pose.position.z = destination.z;
         }
     }
+    ObserveExecutionPhase(w, ExecutionPhase::ControlledMovement, true);
     ObserveExecutionPhase(w, ExecutionPhase::SiegeEquipment, false);
     AdvanceFortressEquipment(w);
     ObserveExecutionPhase(w, ExecutionPhase::SiegeEquipment, true);
     std::optional<FinalGroundIndex> final_positions;
+    ObserveExecutionPhase(w, ExecutionPhase::Shoves, false);
     if (contact)
         contact->ApplyShoves(w);
+    ObserveExecutionPhase(w, ExecutionPhase::Shoves, true);
+    ObserveExecutionPhase(w, ExecutionPhase::FireWallConstraint, false);
     for (const auto &[id, position_before_movement] : before_fire_walls)
         ConstrainFireWallMovement(w, *FindUnit(w, id), position_before_movement);
+    ObserveExecutionPhase(w, ExecutionPhase::FireWallConstraint, true);
     ObserveExecutionPhase(w, ExecutionPhase::GateWatch, false);
     AdvanceFortressGateWatch(w, contact ? &*contact : nullptr);
     ObserveExecutionPhase(w, ExecutionPhase::GateWatch, true);
+    ObserveExecutionPhase(w, ExecutionPhase::MeleeRecovery, false);
     if (contact) {
         // Fire-wall crossings may have changed the roster.
         if (before_fire_walls.empty() && w.units.size() >= 2048 &&
@@ -727,6 +742,8 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
         contact->Refresh(w, final_positions ? &*final_positions : nullptr);
         AdvanceOfficerMeleeRecovery(w);
     }
+    ObserveExecutionPhase(w, ExecutionPhase::MeleeRecovery, true);
+    ObserveExecutionPhase(w, ExecutionPhase::ControlledMovement, false);
     if (controlled && controlled->alive &&
         (controlled->dragon_body_wound_limit || IsIndependentMeleeFigure(w, *controlled))) {
         if (auto *carrier = FindRegiment(w, controlled->regiment)) {
@@ -735,7 +752,10 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
                 carrier->slots.front() = controlled->pose;
         }
     }
+    ObserveExecutionPhase(w, ExecutionPhase::ControlledMovement, true);
+    ObserveExecutionPhase(w, ExecutionPhase::ArtillerySupply, false);
     AdvanceArtillerySupply(w, nav);
+    ObserveExecutionPhase(w, ExecutionPhase::ArtillerySupply, true);
     mark(&StepProfile::movement_ms);
     std::vector<UnitId> moving_siege;
     for (const auto &[id, pose] : siege_before_movement) {
@@ -761,7 +781,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
         PrepareKneelingFire(w, attacks);
     mark(&StepProfile::targeting_ms);
     CommitCombatEvents(w, attacks, contact ? &*contact : nullptr);
-    ObserveExecutionPhase(w, ExecutionPhase::Combat, true, attacks);
+    ObserveExecutionPhase(w, ExecutionPhase::Combat, true);
     UpdateOfficerOrders(w);
     for (auto &regiment : w.regiments) {
         if (!regiment.fire_directive.target)

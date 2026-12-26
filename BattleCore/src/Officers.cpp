@@ -9,6 +9,7 @@
 #include "CavalryTuning.h"
 #include "Fortress.h"
 #include "battle/Control.h"
+#include "battle/command/CommandAudit.h"
 #include "battle/command/Services.h"
 #include "FieldCombat.h"
 #include "LocalMelee.h"
@@ -710,6 +711,8 @@ void ApplyDecision(World &w, OfficerId officer, const Decision &d) {
     auto *r = FindRegiment(w, d.regiment);
     if (!r || (officer && Commander(w, r->id) != officer))
         return;
+    if (auto *observer = command::CurrentExecutionObserver())
+        observer->Decision(r->id, r->order ? r->order->id : OrderId{}, d.reason);
     const bool changed = r->ai_action != d.action || r->ai_target != d.target ||
         (!d.keep_route && r->route != d.path.waypoints);
     r->ai_action = d.action;

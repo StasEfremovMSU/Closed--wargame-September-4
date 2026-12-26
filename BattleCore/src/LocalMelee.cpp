@@ -1,4 +1,5 @@
 #include "LocalMelee.h"
+#include "battle/command/CommandAudit.h"
 #include "CombatGeometry.h"
 #include "MagicRules.h"
 #include "battle/Combat.h"
@@ -1991,6 +1992,9 @@ void LocalMelee::ShoveUnit(World &world, size_t index, Vec3 direction, float dis
             clearance = SweepShove(unit, direction, distance);
         }
     }
+    if (auto *observer = command::CurrentExecutionObserver())
+        observer->UnitLimit(unit.regiment, unit.id, clearance.distance,
+                            clearance.blocker ? world.units[*clearance.blocker].id : UnitId{});
     if (clearance.distance < .0001f)
         return;
     unit.pose.position = unit.pose.position + direction * clearance.distance;

@@ -48,6 +48,8 @@ class BattleTraceWriter {
         size_t passed_in_window{};
         float passage_remaining{};
         std::string decision;
+        std::string legacy_decision;
+        Tick legacy_decision_tick{}, order_change_tick{};
     };
     std::ofstream ticks_;
     std::vector<Sample> samples_;

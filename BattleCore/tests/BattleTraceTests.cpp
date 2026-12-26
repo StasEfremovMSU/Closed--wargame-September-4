@@ -32,7 +32,7 @@ TEST_CASE("replay.battle_trace_replays_actual_command_batches_from_a_snapshot") 
     REQUIRE(AcquireControl(world, {1}) == Status::Ok);
 
     io::BattleTraceWriter trace;
-    REQUIRE(trace.Begin(temp.path, world, {nav.Geometry(), {}, true}));
+    REQUIRE(trace.Begin(temp.path, world, {nav.Geometry(), {}, true, {{1}}}));
     for (unsigned i = 0; i < 32; ++i) {
         std::vector<CommandEnvelope> commands;
         if (i == 3 || i == 20) {
@@ -42,7 +42,11 @@ TEST_CASE("replay.battle_trace_replays_actual_command_batches_from_a_snapshot") 
             move.velocity = i == 3 ? Vec3{1.f, 0, 0} : Vec3{};
             commands.push_back({world.tick, i + 1, move});
         }
-        REQUIRE(Step(world, commands, {50, 1, nullptr, true}, nav));
+        {
+            const auto observer = trace.Observer();
+            const command::ScopedExecutionObserver capture(observer.get());
+            REQUIRE(Step(world, commands, {50, 1, nullptr, true}, nav));
+        }
         if (i == 31) {
             world.outcome = BattleOutcome::Victory;
             world.winner_team = 0;
@@ -62,6 +66,16 @@ TEST_CASE("replay.battle_trace_replays_actual_command_batches_from_a_snapshot") 
     CHECK(replay.value.complete);
     CHECK(replay.value.tick == world.tick);
     CHECK(replay.value.hash == StateHash(world));
+    const auto row = TraceRow(temp.path, 7);
+    REQUIRE(row.contains("execution"));
+    const auto &events = row.at("execution");
+    const auto movement = std::ranges::find_if(events, [](const auto &event) {
+        return event.at("source") == "controlled_movement";
+    });
+    REQUIRE(movement != events.end());
+    CHECK(movement->at("after").at("figures_moved") == 1);
+    CHECK(movement->at("after").at("max_figure_step_m").get<float>() > 0.f);
+    CHECK(movement->at("after").at("center_step_m") == 0.f);
 }
 
 TEST_CASE("replay.battle_trace_reports_a_stationary_regiment_with_an_active_march") {
@@ -276,10 +290,97 @@ TEST_CASE("replay.intent_stall_phase_observer_is_filtered_and_preserves_every_st
         CHECK(formation->at("after").at("available_step_m").get<float>() > 0.f);
         CHECK(formation->at("after").at("blocking_regiment").is_null());
         CHECK(formation->at("after").contains("reachable_targets"));
+        CHECK(formation->at("after").at("center_step_m").get<float>() > 0.f);
+    }
+    const auto periodic = TraceRow(temp.path, 20).at("execution");
+    for (const auto *source : {"infantry_attachment", "controlled_movement", "magic_support",
+                               "shoves", "fire_wall_constraint"}) {
+        const auto phase = std::ranges::find_if(periodic, [=](const auto &event) {
+            return event.at("source") == source;
+        });
+        REQUIRE(phase != periodic.end());
+        CHECK(phase->at("after").at("available_step_m").is_null());
+        CHECK(phase->at("after").at("figures_moved").is_number());
     }
     const auto replay = io::ReplayBattleTrace(temp.path);
     REQUIRE(replay);
     CHECK(replay.value.hash == StateHash(unobserved));
+}
+
+TEST_CASE("replay.intent_stall_does_not_inherit_the_replaced_orders_decision") {
+    const test::TempDir temp;
+    auto created = CreateWorld(test::Duel(), 315);
+    REQUIRE(created);
+    auto &world = created.value;
+    io::BattleTraceWriter trace;
+    REQUIRE(trace.Begin(temp.path, world, {}));
+    auto &regiment = world.regiments.front();
+    regiment.order = Order{.id = {1}, .recipient = {1}, .type = OrderType::Attack,
+                           .target_regiment = {2}, .status = OrderStatus::Active};
+    for (unsigned i = 1; i <= 80; ++i) {
+        world.tick = i;
+        world.events.clear();
+        if (i == 2)
+            world.events.push_back({{1}, 1, EventKind::DecisionTrace, {}, {}, {1}, 0, "old attack reasoning"});
+        if (i == 41)
+            regiment.order->id = {2};
+        REQUIRE(trace.Record({}, world));
+    }
+    REQUIRE(trace.Finish(world));
+    const auto previous = TraceRow(temp.path, 40);
+    REQUIRE(previous.contains("stalls"));
+    CHECK(previous.at("stalls").at(0).at("last_decision") == "old attack reasoning");
+    const auto row = TraceRow(temp.path, 80);
+    REQUIRE(row.contains("stalls"));
+    CHECK(row.at("stalls").at(0).at("revision") == 2);
+    CHECK_FALSE(row.at("stalls").at(0).contains("last_decision"));
+}
+
+TEST_CASE("replay.intent_stall_combat_reports_reach_during_cooldown") {
+    const test::TempDir temp;
+    auto scenario = test::Duel();
+    bool ranged = false;
+    SUBCASE("local melee") {}
+    SUBCASE("tactical ranged") { ranged = true; }
+    scenario.rules.local_melee = !ranged;
+    scenario.rules.regiment_tactics = ranged;
+    scenario.regiments[0].pose.position.x = ranged ? -4.f : -.45f;
+    scenario.regiments[1].pose.position.x = ranged ? 4.f : .45f;
+    for (size_t i = 0; i < scenario.units.size(); ++i) {
+        scenario.units[i].pose = scenario.regiments[i].pose;
+        scenario.units[i].speed = 0.f;
+        scenario.units[i].archer = ranged;
+        scenario.units[i].weapon.range = ranged ? 24.f : 2.f;
+    }
+    auto created = CreateWorld(scenario, 315);
+    REQUIRE(created);
+    auto &world = created.value;
+    FindUnit(world, {1})->ready_tick = 60;
+    FindUnit(world, {2})->ready_tick = 60;
+    io::BattleTraceConfig config;
+    config.detailed_regiments = {{1}};
+    io::BattleTraceWriter trace;
+    REQUIRE(trace.Begin(temp.path, world, config));
+    const FlatNavigationService nav;
+    auto unobserved = world;
+    const auto observer = trace.Observer();
+    {
+        const command::ScopedExecutionObserver capture(observer.get());
+        REQUIRE(Step(world, {}, {}, nav));
+    }
+    REQUIRE(Step(unobserved, {}, {}, nav));
+    CHECK(StateHash(world) == StateHash(unobserved));
+    REQUIRE(trace.Record({}, world));
+    REQUIRE(trace.Finish(world));
+    const auto row = TraceRow(temp.path, 1);
+    REQUIRE(row.contains("execution"));
+    const auto &events = row.at("execution");
+    const auto combat = std::ranges::find_if(events, [](const auto &event) {
+        return event.at("source") == "combat";
+    });
+    REQUIRE(combat != events.end());
+    CHECK(combat->at("after").at("reachable_targets") == nlohmann::json::array({2}));
+    CHECK(combat->at("after").at("launched_targets").empty());
 }
 
 TEST_CASE("replay.intent_stall_reports_the_officers_actual_no_approach_decision") {
@@ -324,6 +425,13 @@ TEST_CASE("replay.intent_stall_reports_the_officers_actual_no_approach_decision"
     REQUIRE(row.contains("stalls"));
     CHECK(row.at("stalls").at(0).at("regiment") == 1);
     CHECK(row.at("stalls").at(0).at("last_decision") == "wait for a clear approach to the enemy line");
+    const auto first = TraceRow(temp.path, 1);
+    REQUIRE(first.contains("execution"));
+    const auto &events = first.at("execution");
+    CHECK(std::ranges::any_of(events, [](const auto &event) {
+        return event.at("source") == "officers" && event.contains("evaluated_decision") &&
+            event.at("evaluated_decision") == "wait for a clear approach to the enemy line";
+    }));
 }
 
 TEST_CASE("replay.intent_stall_reports_real_fortress_throughput") {

@@ -7,6 +7,7 @@
 #include "battle/Orders.h"
 #include "battle/command/GroupPolicy.h"
 #include <bit>
+#include <map>
 #include <memory>
 #include <sstream>
 
@@ -128,13 +129,21 @@ const char *PhaseSource(command::ExecutionPhase phase) {
     using enum command::ExecutionPhase;
     switch (phase) {
     case OfficerOrders: return "officer_orders";
+    case FlightMovement: return "flight_movement";
     case Command: return "command";
     case FortressPlan: return "fortress_plan";
     case FieldPosture: return "field_posture";
     case Officers: return "officers";
     case FormationMovement: return "formation_movement";
+    case InfantryAttachment: return "infantry_attachment";
+    case ControlledMovement: return "controlled_movement";
+    case MagicSupport: return "magic_support";
     case SiegeEquipment: return "siege_equipment";
+    case Shoves: return "shoves";
+    case FireWallConstraint: return "fire_wall_constraint";
     case GateWatch: return "gate_watch";
+    case MeleeRecovery: return "melee_recovery";
+    case ArtillerySupply: return "artillery_supply";
     case Combat: return "combat";
     }
     return "unknown";
@@ -147,6 +156,7 @@ struct ExecutionState {
     OrderType action{};
     Vec3 goal{};
     RegimentId target{};
+    UnitId target_unit{};
     command::TaskId task{};
     Tick retry{};
     size_t route_points{}, waypoint{};
@@ -163,6 +173,7 @@ ExecutionState CaptureExecutionState(const World &world, const RegimentState &re
     ExecutionState state;
     state.pose = regiment.pose;
     state.phase = IntentPhase(world, regiment);
+    state.order = regiment.order ? regiment.order->id : OrderId{};
     state.action = regiment.ai_action;
     state.target = regiment.ai_target;
     state.retry = regiment.decision_tick;
@@ -170,9 +181,9 @@ ExecutionState CaptureExecutionState(const World &world, const RegimentState &re
     state.waypoint = regiment.waypoint;
     state.goal = regiment.route.empty() ? regiment.pose.position : regiment.route.back().position;
     if (const auto *order = ActiveOrder(regiment)) {
-        state.order = order->id;
         state.action = order->type;
         state.goal = order->point;
+        state.target_unit = order->target_unit;
         if (order->target_regiment)
             state.target = order->target_regiment;
     }
@@ -217,13 +228,26 @@ ExecutionState CaptureExecutionState(const World &world, const RegimentState &re
 Json ExecutionJson(const ExecutionState &state) {
     return {{"position", state.pose.position}, {"yaw", state.pose.yaw}, {"phase", state.phase},
             {"revision", state.order.value}, {"task", state.task.value},
-            {"action", state.action}, {"target", state.target.value}, {"goal", state.goal},
+            {"action", state.action}, {"target", state.target.value}, {"target_unit", state.target_unit.value},
+            {"goal", state.goal},
             {"decision_tick", state.retry}, {"waypoint", state.waypoint}, {"route_points", state.route_points},
             {"route_revision", state.route_revision}, {"remaining_route_m", state.remaining_m},
             {"segment", state.gate}, {"queue", state.passage.queue}, {"passed", state.passage.passed},
             {"available_step_m", nullptr}, {"blocking_regiment", nullptr},
-            {"blocking_unit", state.blocking_unit.value}, {"yielding_to", state.yielding_to.value},
-            {"reachable_targets", Json::array()}};
+            {"blocking_unit", state.blocking_unit ? Json(state.blocking_unit.value) : Json(nullptr)},
+            {"yielding_to", state.yielding_to.value}, {"reachable_targets", nullptr}, {"launched_targets", nullptr}};
+}
+
+RegimentId EventRegiment(const World &world, const BattleEvent &event) {
+    if (event.regiment)
+        return event.regiment;
+    const auto *source = FindUnit(world, event.source);
+    return source ? source->regiment : RegimentId{};
+}
+
+void SortTargets(std::vector<uint64_t> &targets) {
+    std::ranges::sort(targets);
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
 }
 } // namespace
 
@@ -236,8 +260,11 @@ class BattleTraceWriter::Detail final : public command::ExecutionObserver {
             regiments_.push_back({.id = id});
     }
 
-    void Phase(const World &world, command::ExecutionPhase source, bool after,
-               std::span<const BattleEvent> attacks) noexcept override {
+    bool Tracks(RegimentId id) const noexcept override {
+        return std::ranges::binary_search(regiments_, id, {}, &Entry::id);
+    }
+
+    void Phase(const World &world, command::ExecutionPhase source, bool after) noexcept override {
         if (failed)
             return;
         try {
@@ -245,6 +272,7 @@ class BattleTraceWriter::Detail final : public command::ExecutionObserver {
             if (tick != observed_tick) {
                 observed_tick = tick;
                 rows = Json::array();
+                decisions.clear();
             }
             if (!after)
                 previous_events_ = world.events.size();
@@ -256,34 +284,76 @@ class BattleTraceWriter::Detail final : public command::ExecutionObserver {
                 const auto state = CaptureExecutionState(world, *regiment);
                 if (!after) {
                     entry.before = state;
+                    entry.positions.clear();
+                    for (const auto id : regiment->units)
+                        if (const auto *unit = FindUnit(world, id); unit && unit->alive)
+                            entry.positions.emplace_back(id, unit->pose.position);
                     entry.step.reset();
                     entry.blocker = {};
+                    entry.unit_limits.clear();
+                    entry.probed_melee = entry.probed_ranged = false;
+                    entry.reachable.clear();
                     continue;
                 }
-                std::vector<uint64_t> reachable;
-                for (const auto &attack : attacks)
-                    if (attack.regiment == entry.id && attack.target)
-                        reachable.push_back(attack.target.value);
-                std::ranges::sort(reachable);
-                reachable.erase(std::unique(reachable.begin(), reachable.end()), reachable.end());
-                Json decisions = Json::array();
+                size_t figures_moved = 0;
+                float max_figure_step = 0.f;
+                for (const auto &[id, from] : entry.positions) {
+                    if (const auto *unit = FindUnit(world, id); unit && unit->alive) {
+                        const float step = Distance(from, unit->pose.position);
+                        figures_moved += step > 0.f;
+                        max_figure_step = std::max(max_figure_step, step);
+                    }
+                }
+                const bool combat = source == command::ExecutionPhase::Combat;
+                std::vector<uint64_t> launched;
+                Json decision_events = Json::array();
                 for (size_t i = previous_events_; i < world.events.size(); ++i) {
                     const auto &event = world.events[i];
+                    if (combat && event.kind == EventKind::AttackLaunched && event.target &&
+                        EventRegiment(world, event) == entry.id)
+                        launched.push_back(event.target.value);
                     if (event.regiment == entry.id && (event.kind == EventKind::OrderChanged ||
                         event.kind == EventKind::CommandRejected || event.kind == EventKind::DecisionTrace))
-                        decisions.push_back(event.reason);
+                        decision_events.push_back(event.reason);
                 }
-                if (!periodic && state == entry.before && !entry.blocker && reachable.empty() && decisions.empty())
+                const auto decision = source == command::ExecutionPhase::Officers
+                    ? decisions.find({entry.id, state.order}) : decisions.end();
+                const bool probed_reach = entry.probed_melee || entry.probed_ranged;
+                const bool step_blocked = entry.step && *entry.step == 0.f;
+                if (!periodic && state == entry.before && !figures_moved && !entry.blocker && !step_blocked &&
+                    entry.unit_limits.empty() && !probed_reach && launched.empty() &&
+                    decision_events.empty() && decision == decisions.end())
                     continue;
                 auto result = ExecutionJson(state);
+                result["center_step_m"] = Distance(entry.before.pose.position, state.pose.position);
+                result["figures_moved"] = figures_moved;
+                result["max_figure_step_m"] = max_figure_step;
                 if (entry.step)
                     result["available_step_m"] = *entry.step;
                 if (entry.blocker)
                     result["blocking_regiment"] = entry.blocker.value;
-                result["reachable_targets"] = std::move(reachable);
-                rows.push_back({{"tick", tick}, {"regiment", entry.id.value}, {"source", PhaseSource(source)},
-                                {"before", ExecutionJson(entry.before)}, {"after", std::move(result)},
-                                {"decisions", std::move(decisions)}});
+                if (probed_reach) {
+                    SortTargets(entry.reachable);
+                    result["reachable_targets"] = entry.reachable;
+                    Json probes = Json::array();
+                    if (entry.probed_melee)
+                        probes.push_back("autonomous_local_melee");
+                    if (entry.probed_ranged)
+                        probes.push_back("tactical_ranged");
+                    result["reach_probes"] = std::move(probes);
+                }
+                if (combat) {
+                    SortTargets(launched);
+                    result["launched_targets"] = std::move(launched);
+                }
+                if (!entry.unit_limits.empty())
+                    result["unit_limits"] = entry.unit_limits;
+                Json row = {{"tick", tick}, {"regiment", entry.id.value}, {"source", PhaseSource(source)},
+                            {"before", ExecutionJson(entry.before)}, {"after", std::move(result)},
+                            {"decisions", std::move(decision_events)}};
+                if (decision != decisions.end())
+                    row["evaluated_decision"] = decision->second;
+                rows.push_back(std::move(row));
             }
         } catch (...) {
             failed = true;
@@ -291,14 +361,46 @@ class BattleTraceWriter::Detail final : public command::ExecutionObserver {
     }
 
     void Sweep(RegimentId regiment, float step_m, float fraction, RegimentId blocker) noexcept override {
-        const auto entry = std::ranges::lower_bound(regiments_, regiment, {}, &Entry::id);
-        if (entry != regiments_.end() && entry->id == regiment) {
+        if (auto *entry = Track(regiment)) {
             entry->step = step_m * fraction;
             entry->blocker = blocker;
         }
     }
 
+    void UnitLimit(RegimentId regiment, UnitId unit, float step_m, UnitId blocker) noexcept override {
+        if (auto *entry = Track(regiment)) {
+            try {
+                entry->unit_limits.push_back({{"unit", unit.value}, {"available_step_m", step_m},
+                    {"blocking_unit", blocker ? Json(blocker.value) : Json(nullptr)}});
+            } catch (...) {
+                failed = true;
+            }
+        }
+    }
+
+    void Decision(RegimentId regiment, OrderId order, std::string_view reason) noexcept override {
+        try {
+            decisions.insert_or_assign({regiment, order}, reason);
+        } catch (...) {
+            failed = true;
+        }
+    }
+
+    void CombatReach(RegimentId regiment, UnitId target, bool ranged) noexcept override {
+        if (auto *entry = Track(regiment)) {
+            (ranged ? entry->probed_ranged : entry->probed_melee) = true;
+            if (target) {
+                try {
+                    entry->reachable.push_back(target.value);
+                } catch (...) {
+                    failed = true;
+                }
+            }
+        }
+    }
+
     Json rows = Json::array();
+    std::map<std::pair<RegimentId, OrderId>, std::string> decisions;
     Tick observed_tick{};
     bool failed{};
 
@@ -306,9 +408,17 @@ class BattleTraceWriter::Detail final : public command::ExecutionObserver {
     struct Entry {
         RegimentId id{};
         ExecutionState before{};
+        std::vector<std::pair<UnitId, Vec3>> positions;
         std::optional<float> step;
         RegimentId blocker{};
+        Json unit_limits = Json::array();
+        bool probed_melee{}, probed_ranged{};
+        std::vector<uint64_t> reachable;
     };
+    Entry *Track(RegimentId id) noexcept {
+        const auto entry = std::ranges::lower_bound(regiments_, id, {}, &Entry::id);
+        return entry != regiments_.end() && entry->id == id ? &*entry : nullptr;
+    }
     std::vector<Entry> regiments_;
     Tick first_tick_;
     size_t previous_events_{};
@@ -336,9 +446,8 @@ Result<bool> BattleTraceWriter::Begin(const std::filesystem::path &directory, co
             header["grid"] = {{"cell_m", grid.cell_m}, {"width", grid.width},
                               {"height", grid.height}, {"origin", grid.origin}};
         }
-        detail_.reset();
+        detail_ = std::make_shared<Detail>(config.detailed_regiments, initial.tick);
         if (!config.detailed_regiments.empty()) {
-            detail_ = std::make_shared<Detail>(config.detailed_regiments, initial.tick);
             header["detailed_regiments"] = config.detailed_regiments;
         }
         ticks_.open(directory / "ticks.jsonl", std::ios::binary | std::ios::trunc);
@@ -376,17 +485,18 @@ Result<bool> BattleTraceWriter::Record(std::span<const CommandEnvelope> commands
         const bool sample = after.tick - sample_tick_ >= SampleInterval;
         Json stalls = Json::array(), summary = Json::array(), recoveries = Json::array();
         for (const auto &event : after.events) {
-            if (event.kind != EventKind::DecisionTrace && event.kind != EventKind::AttackLaunched)
+            if (event.kind != EventKind::DecisionTrace && event.kind != EventKind::AttackLaunched &&
+                event.kind != EventKind::OrderChanged)
                 continue;
-            auto regiment = event.regiment;
-            if (!regiment && event.kind == EventKind::AttackLaunched)
-                if (const auto *source = FindUnit(after, event.source))
-                    regiment = source->regiment;
+            const auto regiment = EventRegiment(after, event);
             const auto entry = std::ranges::lower_bound(samples_, regiment, {}, &Sample::id);
             if (entry == samples_.end() || entry->id != regiment)
                 continue;
-            if (event.kind == EventKind::DecisionTrace)
-                entry->decision = event.reason;
+            if (event.kind == EventKind::DecisionTrace) {
+                entry->legacy_decision = event.reason;
+                entry->legacy_decision_tick = after.tick;
+            } else if (event.kind == EventKind::OrderChanged)
+                entry->order_change_tick = after.tick;
             else
                 entry->last_attack_tick = after.tick;
         }
@@ -399,6 +509,16 @@ Result<bool> BattleTraceWriter::Record(std::span<const CommandEnvelope> commands
                 phase != "magic_immobilized" && phase != "passage_queue" && phase != "blocked_passage")
                 phase = "active_combat";
             const uint64_t revision = regiment->order ? regiment->order->id.value : 0;
+            if (revision != entry.revision)
+                entry.decision.clear();
+            if (revision == entry.revision && entry.legacy_decision_tick == after.tick &&
+                entry.order_change_tick != after.tick)
+                entry.decision = entry.legacy_decision;
+            if (detail_ && detail_->observed_tick == after.tick) {
+                const auto decision = detail_->decisions.find({entry.id, OrderId{revision}});
+                if (decision != detail_->decisions.end())
+                    entry.decision = decision->second;
+            }
             const bool moving = Distance(entry.pose.position, regiment->pose.position) >= .15f ||
                 std::abs(std::remainder(regiment->pose.yaw - entry.pose.yaw, 2.f * Pi)) >= .08f ||
                 entry.waypoint != regiment->waypoint;

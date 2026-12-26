@@ -84,16 +84,20 @@ class ScopedCommandAudit {
 };
 
 enum class ExecutionPhase : uint8_t {
-    OfficerOrders, Command, FortressPlan, FieldPosture, Officers, FormationMovement,
-    SiegeEquipment, GateWatch, Combat
+    OfficerOrders, FlightMovement, Command, FortressPlan, FieldPosture, Officers, FormationMovement,
+    InfantryAttachment, ControlledMovement, MagicSupport, SiegeEquipment, Shoves, FireWallConstraint,
+    GateWatch, MeleeRecovery, ArtillerySupply, Combat
 };
 
 class ExecutionObserver {
   public:
     virtual ~ExecutionObserver() = default;
-    virtual void Phase(const World &, ExecutionPhase, bool after,
-                       std::span<const BattleEvent> attacks) noexcept = 0;
+    virtual bool Tracks(RegimentId) const noexcept = 0;
+    virtual void Phase(const World &, ExecutionPhase, bool after) noexcept = 0;
     virtual void Sweep(RegimentId, float step_m, float fraction, RegimentId blocker) noexcept = 0;
+    virtual void UnitLimit(RegimentId, UnitId unit, float step_m, UnitId blocker) noexcept = 0;
+    virtual void Decision(RegimentId, OrderId, std::string_view) noexcept = 0;
+    virtual void CombatReach(RegimentId, UnitId target, bool ranged) noexcept = 0;
 };
 
 namespace detail {
@@ -117,10 +121,9 @@ class ScopedExecutionObserver {
 
 inline ExecutionObserver *CurrentExecutionObserver() noexcept { return detail::execution_observer; }
 
-inline void ObserveExecutionPhase(const World &world, ExecutionPhase phase, bool after,
-                                  std::span<const BattleEvent> attacks = {}) noexcept {
+inline void ObserveExecutionPhase(const World &world, ExecutionPhase phase, bool after) noexcept {
     if (auto *observer = CurrentExecutionObserver())
-        observer->Phase(world, phase, after, attacks);
+        observer->Phase(world, phase, after);
 }
 
 } // namespace battle::command
