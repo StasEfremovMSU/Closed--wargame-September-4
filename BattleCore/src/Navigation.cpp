@@ -801,6 +801,61 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
             }
         }
     }
+    if (world.scenario.rules.tactical_command && !world.scenario.fortress && !moving.wall_detachment &&
+        !moving.flight_capable && !moving.fortress_transit && !ContainsSpecialGroundBody(world, moving) &&
+        observed_enemy.position.z == moving.pose.position.z) {
+        struct Approach {
+            Pose end;
+            float cost;
+        };
+        std::vector<Approach> approaches;
+        const auto forward = Forward(observed_enemy.yaw);
+        const auto right = Right(observed_enemy.yaw);
+        const auto append = [&](Vec3 normal, Vec3 tangent, float depth, float frontage) {
+            const float edge = .5f * (depth + moving_size.depth_m);
+            const float distance = Dot(offset, normal);
+            if (distance + .02f < edge)
+                return;
+            // Keep the lane that reaches the near files. Either wing can be the
+            // first to strike a longer line, even with its centre well off axis.
+            const float overlap = std::min({moving_size.width_m, frontage, moving.formation.spacing_m});
+            const float limit = .5f * (frontage + moving_size.width_m) - overlap;
+            const float lateral = std::clamp(Dot(offset, tangent), -limit, limit);
+            const Pose contact{observed_enemy.position + normal * std::min(distance, edge + .12f) +
+                                   tangent * lateral,
+                               std::atan2(-normal.y, -normal.x)};
+            const float rotation = std::abs(std::remainder(contact.yaw - moving.pose.yaw, 2 * Pi));
+            const float cost = Distance(moving.pose.position, contact.position) +
+                .25f * rotation * std::hypot(moving_size.width_m, moving_size.depth_m);
+            approaches.push_back({contact, cost});
+        };
+        append(forward, right, enemy_size.depth_m, enemy_size.width_m);
+        append(forward * -1.f, right, enemy_size.depth_m, enemy_size.width_m);
+        append(right, forward, enemy_size.width_m, enemy_size.depth_m);
+        append(right * -1.f, forward, enemy_size.width_m, enemy_size.depth_m);
+        std::stable_sort(approaches.begin(), approaches.end(),
+            [](const Approach &a, const Approach &b) { return a.cost < b.cost; });
+        const auto slope = HillConstraint(world, moving);
+        const auto occupied = FormationBlocks(world, moving);
+        const auto clear = [&](Pose from, Pose to) {
+            if (world.scenario.field_bounds) {
+                const auto inset = TerrainFieldInset(*world.scenario.field_bounds, to.yaw,
+                    moving_size.depth_m * .5f, moving_size.width_m * .5f);
+                if (std::abs(to.position.x) > inset.x || std::abs(to.position.y) > inset.y)
+                    return false;
+            }
+            return (!slope || slope(from, to)) && ClearTerrain(from, to, moving_size, world) &&
+                ClearFormationBlocks(from, to, moving_size, occupied) &&
+                (world.magic_effects.empty() || FireWallMovementLimit(world, from, to, moving_size) >= .99999f);
+        };
+        for (const auto &approach : approaches) {
+            auto route = DirectPath({.start = moving.pose, .goal = approach.end.position,
+                .footprint = moving_size, .arrival_yaw = approach.end.yaw, .prefer_direct = true,
+                .rolling_wheel = true}, clear);
+            if (route.status == Status::Ok)
+                return route;
+        }
+    }
     std::array<float, 4> sides{0.f, Pi / 2, Pi, -Pi / 2};
     std::stable_sort(sides.begin(), sides.end(), [&](float a, float b) {
         return Dot(offset, Forward(a)) > Dot(offset, Forward(b));

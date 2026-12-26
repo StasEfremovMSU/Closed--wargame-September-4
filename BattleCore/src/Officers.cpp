@@ -1573,8 +1573,15 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 const bool closing_straight = d.action == OrderType::MeleeAssault &&
                     r.waypoint + 1 == r.route.size() && r.route.back().yaw == r.pose.yaw &&
                     std::abs(Dot(r.route.back().position - r.pose.position, Right(r.pose.yaw))) < .01f;
+                bool contact_lane = !closing_straight;
+                if (tactical && r.waypoint < r.route.size()) {
+                    const auto end = r.route.back();
+                    const Pose reach{end.position + Forward(end.yaw) *
+                        std::max(2.f, r.formation.spacing_m), end.yaw};
+                    contact_lane = SweepLimit(end, reach, a, enemy->pose, b) < .99999f;
+                }
                 existing_route = same_attack && (r.melee_engaged ||
-                    (!new_assault && !closing_straight && r.waypoint < r.route.size() &&
+                    (!new_assault && contact_lane && r.waypoint < r.route.size() &&
                      Distance(r.route.back().position, enemy->pose.position) <= contact_radius + 1 &&
                      FormationRouteSegmentClear(w, r, r.route[r.waypoint])));
                 if (!existing_route)
